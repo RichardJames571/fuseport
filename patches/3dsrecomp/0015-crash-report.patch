@@ -1,0 +1,148 @@
+--- a/runtime/core.cpp
++++ b/runtime/core.cpp
+@@ -23,10 +23,27 @@
+ 
+ u64 g_frame;
+ 
++#ifdef _WIN32
++// (from the crash handler: the crashed thread may hold the log's lock, so it writes without waiting for it)
++static void log_crash(const char *text) {
++    const bool locked = log_mutex.try_lock();
++    fprintf(stderr, "%6llu %s", (unsigned long long)g_frame, text);
++    if (log_file) {
++        fprintf(log_file, "%6llu %s", (unsigned long long)g_frame, text);
++        fflush(log_file);
++    }
++    if (locked) log_mutex.unlock();
++}
++#endif
++
+ void rt_log_open(const std::string &path) {
+     std::lock_guard<std::mutex> lk(log_mutex);
+     rename(path.c_str(), (path + ".prev").c_str());
+     log_file = fopen(path.c_str(), "w");
++#ifdef _WIN32
++    platform::install_crash_report(log_crash);
++    if (getenv("RECOMP_CRASH_TEST")) *(volatile int *)nullptr = 0;  // (checks the report)
++#endif
+ }
+ 
+ void rt_log(const char *fmt, ...) {
+--- a/runtime/platform.h
++++ b/runtime/platform.h
+@@ -65,4 +65,9 @@
+ // the host has it (RECOMP_WATCH's exact write log)
+ bool can_single_step();
+ void set_single_step(void *ucontext, bool on);
++#ifdef _WIN32
++// A crash (access violation and the like) writes a report through `write` before the process ends: the error, the
++// module and offset it happened at, the thread's name and the return addresses on its stack (players' bug reports)
++void install_crash_report(void (*write)(const char *text));
++#endif
+ }  // namespace platform
+--- a/runtime/platform_win32.cpp
++++ b/runtime/platform_win32.cpp
+@@ -8,6 +8,8 @@
+ #include <fcntl.h>
+ #include <stdlib.h>
+ 
++#include <cstdio>
++#include <cstring>
+ #include <string>
+ 
+ #include "uiview.h"
+@@ -71,7 +73,10 @@
+     else Sleep((DWORD)std::max<uint64_t>(ns / 1000000, 1));
+ }
+ 
++static thread_local char t_thread_name[16];  // (for crash reports)
++
+ void set_thread_name(const char *name) {
++    snprintf(t_thread_name, sizeof t_thread_name, "%s", name);
+     // (SetThreadDescription: Windows 10 1607 and later, looked up so older systems still start)
+     using SetDesc = HRESULT(WINAPI *)(HANDLE, PCWSTR);
+     static const auto set_desc =
+@@ -92,6 +97,83 @@
+ bool can_single_step() { return false; }
+ void set_single_step(void *, bool) {}
+ 
++// ---- crash reports
++static void (*crash_write)(const char *);
++
++// "fuseport.exe+0x1a2b3c" (the module holding the address, by its file name), or the bare address
++static void describe_address(uint64_t a, char *out, size_t n) {
++    HMODULE m = nullptr;
++    char path[MAX_PATH] = "";
++    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                           (LPCSTR)a, &m) && m && GetModuleFileNameA(m, path, sizeof path)) {
++        const char *base = strrchr(path, '\\');
++        snprintf(out, n, "%s+0x%llx", base ? base + 1 : path, (unsigned long long)(a - (uint64_t)m));
++    } else {
++        snprintf(out, n, "0x%llx", (unsigned long long)a);
++    }
++}
++
++static const char *exception_name(DWORD code) {
++    switch (code) {
++    case EXCEPTION_ACCESS_VIOLATION: return "access violation";
++    case EXCEPTION_ILLEGAL_INSTRUCTION: return "illegal instruction (a CPU feature this processor lacks?)";
++    case EXCEPTION_STACK_OVERFLOW: return "stack overflow";
++    case EXCEPTION_INT_DIVIDE_BY_ZERO: return "division by zero";
++    case EXCEPTION_IN_PAGE_ERROR: return "page could not be read";
++    case EXCEPTION_PRIV_INSTRUCTION: return "privileged instruction";
++    default: return "exception";
++    }
++}
++
++static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
++    static volatile LONG once;
++    if (InterlockedExchange(&once, 1)) return EXCEPTION_CONTINUE_SEARCH;  // (a crash while reporting one)
++    const EXCEPTION_RECORD *er = ep->ExceptionRecord;
++    char where[MAX_PATH + 32], line[MAX_PATH + 256];
++    describe_address((uint64_t)er->ExceptionAddress, where, sizeof where);
++    snprintf(line, sizeof line, "CRASH: %s (0x%08lx) at %s, thread %s\n", exception_name(er->ExceptionCode),
++             (unsigned long)er->ExceptionCode, where, t_thread_name[0] ? t_thread_name : "(unnamed)");
++    crash_write(line);
++    if (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && er->NumberParameters >= 2) {
++        const ULONG_PTR kind = er->ExceptionInformation[0];
++        snprintf(line, sizeof line, "CRASH: %s address 0x%llx\n", kind == 0 ? "reading" : kind == 1 ? "writing" : "executing",
++                 (unsigned long long)er->ExceptionInformation[1]);
++        crash_write(line);
++    }
++#if defined(_M_X64) || defined(__x86_64__)
++    // the return addresses on the stack, by unwinding the crashed context (x64 unwind tables; no symbols needed)
++    CONTEXT ctx = *ep->ContextRecord;
++    std::string stack = "CRASH: stack";
++    for (int i = 0; i < 16 && ctx.Rip; i++) {
++        DWORD64 image = 0;
++        PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(ctx.Rip, &image, nullptr);
++        if (i) {
++            describe_address(ctx.Rip, where, sizeof where);
++            stack += " ";
++            stack += where;
++        }
++        if (fn) {
++            void *handler_data;
++            DWORD64 frame;
++            RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, ctx.Rip, fn, &ctx, &handler_data, &frame, nullptr);
++        } else {  // a leaf function: the return address is on top of the stack
++            ctx.Rip = *(DWORD64 *)ctx.Rsp;
++            ctx.Rsp += 8;
++        }
++    }
++    stack += "\n";
++    crash_write(stack.c_str());
++#endif
++    crash_write("CRASH: please attach this whole log.txt to a bug report\n");
++    return EXCEPTION_CONTINUE_SEARCH;  // (Windows ends the process as before)
++}
++
++void install_crash_report(void (*write)(const char *text)) {
++    if (crash_write) return;
++    crash_write = write;
++    SetUnhandledExceptionFilter(crash_filter);
++}
++
+ }  // namespace platform
+ 
+ namespace uiview {

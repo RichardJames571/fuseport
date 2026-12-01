@@ -4,6 +4,8 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
 ## Unreleased
 
+- Windows: if the game crashes, `log.txt` now ends with a short crash report (the error, where it happened and the
+  call stack), so bug reports can say what went wrong.
 - Xbox and PlayStation pads: A / cross confirms and B / circle goes back, and the on-screen prompts say so.
 - Title screen: the logo with "Press Start" first, then the main menu.
 - Pause menu: one screen (energy on the left, menu on the right over the field) for every save, also with all
