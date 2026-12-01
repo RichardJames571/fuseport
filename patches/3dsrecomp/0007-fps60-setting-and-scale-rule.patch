@@ -1,0 +1,194 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index 022043d..6967047 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -342,6 +342,7 @@ void frontend_init() {
+     if (scale_mode == 0 && g_settings.scale) frontend_set_scale_mode(g_settings.scale);
+     if (g_settings.tex_filter && !getenv("GPU_TEX_FILTER")) gpu::set_texture_filter(g_settings.tex_filter);
+     if (!g_settings.texture_pack && !getenv("RECOMP_TEXPACK")) texpack::set_enabled(false);
++    if (const char *e = getenv("RECOMP_FPS60")) g_settings.fps60 = atoi(e) != 0;  // (for tests)
+     audio::set_volume(g_settings.volume / 100.0f);
+     menu::init(window, renderer);
+     touch::init(window, renderer);
+@@ -847,6 +848,7 @@ static void place_screens() {
+     const ScreenLayout &l = layouts[shown_layout()];
+     placement = {l.top, l.bottom, -1, 1};
+     profile::set_runtime("single", single_layout());
++    profile::set_runtime("fps60", g_settings.fps60);
+     static const bool debug = getenv("RECOMP_PROFILE_DEBUG");  // (a "debug" runtime flag for writing profiles)
+     profile::set_runtime("debug", debug);
+     if (!single_layout()) {
+diff --git a/runtime/menu.cpp b/runtime/menu.cpp
+index aa718b3..d4644da 100644
+--- a/runtime/menu.cpp
++++ b/runtime/menu.cpp
+@@ -376,6 +376,10 @@ std::vector<Row> rows(Page p) {
+                      s.speed == 100 ? "The 3DS's own pace (60 screen refreshes a second)."
+                                     : "Everything runs at this pace, music included.",
+                      [&s](int d) { cycle(s.speed, {50, 75, 100, 150, 200, 300}, d); }});
++        if (profile::uses_runtime("fps60"))
++            r.push_back({"60 fps", onoff(s.fps60), "Experimental: the game drawn 60 times a second instead of 30. "
++                                                    "Some animations or effects may run at the wrong speed.",
++                         [&s](int) { s.fps60 = !s.fps60; }});
+         r.push_back({"Frame rate counter", onoff(s.show_fps), "", [&s](int) { s.show_fps = !s.show_fps; }});
+         r.push_back({"Volume", s.volume ? std::to_string(s.volume) + "%" : "Muted", "", [&s](int d) {
+                          s.volume = std::clamp(s.volume + d * 10, 0, 100);
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index 0fd1d44..9119b95 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -32,10 +32,17 @@
+ //       pointer makes the value absent, and every condition using it false). Numbers: decimal or 0x hex.
+ //   value <name> = runtime <flag>
+ //       A number the runtime sets: "single" is 1 while one screen is shown (the single-screen layouts),
+-//       "bottom_dark" the share (percent) of the bottom screen's picture that is dark and opaque.
++//       "bottom_dark" the share (percent) of the bottom screen's picture that is dark and opaque, "fps60" is 1
++//       while the user's "60 fps" setting is on (the setting shows for the games whose profile reads it: the
++//       profile's "set" lines then change the game's own frame rate).
+ //   set <value> = <number> [when <condition>]
+ //       Writes the number to the value's place in guest memory every frame while the condition holds (data
+ //       changes only: e.g. a layout pane's visible flag).
++//   scale <function> <register> <offset> <count> <percent> [when <condition>]
++//       As a thread dispatches to <function> (an indirect call, such as a virtual method), the <count> floats at
++//       <register> (r0 to r12) + <offset> are multiplied by <percent> / 100, while the condition holds: e.g. the
++//       distance a game moves its characters each frame, halved while it runs at twice its frame rate. Up to
++//       four dispatch hooks in all (rt_add_dispatch_hook).
+ //   focus top|bottom|both|panel [after <frames>] [when <condition>]
+ //       Which screen matters (first rule that holds wins; none: the user's own layout). "both": the top
+ //       screen with the bottom one shown beside it (picture in picture). "panel": in the single-screen layouts,
+@@ -198,6 +205,7 @@ struct Value {
+ struct Term { int value; std::string op; s64 n; bool or_next = false; };  // or_next: "or" follows
+ struct Cond { std::vector<Term> terms; bool state = false; };
+ struct SetRule { int value; s64 n; int cond; };
++struct ScaleRule { u32 fn; int reg; u32 off; u32 count; float factor; int cond; };
+ struct FocusRule { Focus f; int cond; int after = 0; int held = 0; };  // (after: frames the condition must hold)
+ 
+ bool is_loaded;
+@@ -212,6 +220,7 @@ int keyboard_cond = -2;  // -2: no keyboard
+ std::map<std::string, std::pair<int, int>> keys;  // a character (UTF-8) or a named key -> bottom-screen pixel
+ std::vector<UnsavedMark> marks;
+ std::vector<SetRule> set_rules;
++std::vector<ScaleRule> scale_rules;  // (fixed once the profile is loaded: the game's threads read them)
+ std::vector<Bind> bind_list;
+ std::vector<HubEntry> hub_list;
+ std::vector<MapArea> map_list;
+@@ -627,6 +636,20 @@ bool parse_line(const std::string &line, std::string &err) {
+         set_rules.push_back({v, n, c});
+         return true;
+     }
++    if (d == "scale") {
++        s64 fn, off, count, pct;
++        int reg = -1;
++        if (t.size() >= 3 && t[2].size() >= 2 && t[2][0] == 'r') reg = atoi(t[2].c_str() + 1);
++        if (t.size() < 6 || !num(t[1], fn) || reg < 0 || reg > 12 || !num(t[3], off) || !num(t[4], count) || count < 1 ||
++            count > 16 || !num(t[5], pct)) {
++            err = "expected 'scale <function> r<n> <offset> <count> <percent>'";
++            return false;
++        }
++        const int c = when(t, 6, err);
++        if (c == -2) return false;
++        scale_rules.push_back({(u32)fn & ~1u, reg, (u32)off, (u32)count, (float)pct / 100.0f, c});
++        return true;
++    }
+     if (d == "onescreen") {
+         one_screen = true;
+         return true;
+@@ -1090,6 +1113,26 @@ bool parse_line(const std::string &line, std::string &err) {
+     return false;
+ }
+ 
++// (on a game thread, as it dispatches to a "scale" rule's function)
++void scale_hook(CPU *c) {
++    const u32 pc = c->pc & ~1u;
++    for (const ScaleRule &r : scale_rules) {
++        if (r.fn != pc || !(r.cond < 0 || conds[r.cond].state)) continue;
++        const u32 at = c->r[r.reg] + r.off;
++        // (the object the game is about to work on; only a plausible heap or data address is touched)
++        if (!((at >= 0x08000000u && at < 0x10000000u) || (at >= 0x14000000u && at < 0x1c000000u) ||
++              (at >= 0x30000000u && at < 0x38000000u) ||
++              (at >= g_game.data_addr && at < g_game.data_addr + g_game.data_size + g_game.bss_size)))
++            continue;
++        for (u32 i = 0; i < r.count; i++) {
++            float f;
++            memcpy(&f, g_mem + at + i * 4, 4);
++            f *= r.factor;
++            memcpy(g_mem + at + i * 4, &f, 4);
++        }
++    }
++}
++
+ void read_value(Value &v) {
+     v.ok = false;
+     if (v.type == 'r') {
+@@ -1168,6 +1211,14 @@ bool load() {
+             err.clear();
+         }
+     if (const char *t = getenv("RECOMP_PROFILE_TRACE")) trace_every = atoi(t);
++    {
++        std::vector<u32> hooked;
++        for (const ScaleRule &r : scale_rules)
++            if (std::find(hooked.begin(), hooked.end(), r.fn) == hooked.end()) {
++                hooked.push_back(r.fn);
++                rt_add_dispatch_hook(r.fn, scale_hook);
++            }
++    }
+     is_loaded = true;
+     LOG("[profile] %s: %zu values, %zu focus rules, %s, %zu icons, %zu buttons\n", path.c_str(), values.size(),
+         focus_rules.size(), hud_cond == -2 ? "no HUD" : "HUD", icon_list.size(), buttons.size());
+@@ -1239,6 +1290,11 @@ bool value(int i, s64 &v) {
+     return true;
+ }
+ void set_runtime(const std::string &flag, s64 v) { runtime_flags[flag] = v; }
++bool uses_runtime(const std::string &flag) {
++    for (const Value &v : values)
++        if (v.type == 'r' && v.flag == flag) return true;
++    return false;
++}
+ const std::vector<Bind> &binds() { return bind_list; }
+ const std::vector<HubEntry> &hub() { return hub_list; }
+ const std::vector<MapArea> &map_areas() { return map_list; }
+diff --git a/runtime/profile.h b/runtime/profile.h
+index 1770176..37ddb92 100644
+--- a/runtime/profile.h
++++ b/runtime/profile.h
+@@ -136,6 +136,7 @@ const Button *button();   // the HUD action button, if it applies now
+ bool keyboard_active();   // the game's own keyboard is up ("keyboard when ...")
+ bool key(const std::string &k, int &x, int &y);  // where a character or named key is on the bottom screen
+ const std::vector<UnsavedMark> &unsaved_marks();
++bool uses_runtime(const std::string &flag);        // the profile has a value reading that flag
+ void set_runtime(const std::string &flag, s64 v);  // a "value <name> = runtime <flag>" (read at the next update)
+ bool onescreen();         // "onescreen": no corner screen in the single-screen layouts
+ const std::vector<Bind> &binds();
+diff --git a/runtime/settings.cpp b/runtime/settings.cpp
+index 0790359..a1e5b7a 100644
+--- a/runtime/settings.cpp
++++ b/runtime/settings.cpp
+@@ -62,6 +62,7 @@ void settings_load() {
+     num("hud", s.hud);
+     num("tex_filter", s.tex_filter);
+     num("texture_pack", s.texture_pack);
++    num("fps60", s.fps60);
+     num("item_stacks", s.stack_items);  // (a new key: on by default, whatever "stack_items" said)
+     num("free_camera", s.free_camera);
+     num("camera_invert_y", s.camera_invert_y);
+@@ -91,7 +92,7 @@ void settings_save() {
+       << "\nforgive_unsaved=" << s.forgive_unsaved
+       << "\npip=" << s.pip << "\npip_corner=" << s.pip_corner << "\npip_x=" << s.pip_x << "\npip_y=" << s.pip_y
+       << "\npip_size=" << s.pip_size << "\nauto_focus=" << s.auto_focus << "\nhud=" << s.hud
+-      << "\ntex_filter=" << s.tex_filter << "\ntexture_pack=" << s.texture_pack << "\nitem_stacks=" << s.stack_items << "\naim_speed=" << s.aim_speed
++      << "\ntex_filter=" << s.tex_filter << "\ntexture_pack=" << s.texture_pack << "\nfps60=" << s.fps60 << "\nitem_stacks=" << s.stack_items << "\naim_speed=" << s.aim_speed
+       << "\nfree_camera=" << s.free_camera << "\ncamera_invert_y=" << s.camera_invert_y << "\n";
+ }
+ 
+diff --git a/runtime/settings.h b/runtime/settings.h
+index 4903d2f..6016cfd 100644
+--- a/runtime/settings.h
++++ b/runtime/settings.h
+@@ -20,6 +20,7 @@ struct Settings {
+     int geom[4] = {}, geom2[4] = {};  // window positions and sizes (x, y, w, h; w 0: not saved yet)
+     int speed = 100;        // game speed in percent of the 3DS's (VBlank and audio clocks)
+     int volume = 100;       // percent
++    bool fps60 = false;     // the game at 60 frames a second, for games whose profile can (its "fps60" flag)
+     bool show_fps = false;  // frame rate counter in the corner
+     int aim_speed = 100;    // percent: aiming with the right stick and the mouse (games with an "aim" profile)
+     s64 clock_offset = 0;   // seconds added to the Mac's clock for the 3DS clock

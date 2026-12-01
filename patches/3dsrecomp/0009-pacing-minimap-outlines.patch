@@ -1,0 +1,2650 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index c006cae..cfed93e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -155,6 +155,7 @@ elseif(WIN32)
+   target_include_directories(${APP} BEFORE PRIVATE runtime/win32)
+   target_compile_options(${APP} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/win32/compat.h)
+   target_compile_definitions(${APP} PRIVATE _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
++  target_link_options(${APP} PRIVATE -mwindows)  # (a window only, no console: the log is in the save folder's log.txt)
+ else()
+   # Linux: the executable's symbols are exported (-rdynamic) for game modules, lazily recompiled code and the
+   # thread dumps' symbol names (dladdr)
+diff --git a/runtime/core.cpp b/runtime/core.cpp
+index ed3cc53..894146c 100644
+--- a/runtime/core.cpp
++++ b/runtime/core.cpp
+@@ -262,7 +262,7 @@ static void trace(CPU *c, const char *why) {
+     }
+ }
+ 
+-constexpr int kHooks = 4;
++constexpr int kHooks = 8;
+ static struct {
+     u32 addr;
+     void (*fn)(CPU *);
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index b877d7e..e6dc836 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -47,10 +47,26 @@ static std::mutex wake_m;
+ static std::condition_variable wake_cv;
+ static bool wake_flag;
+ static SDL_Gamepad *pad;
++// tells the texture code which button prompts to show (texpack::set_pad)
++static void pad_changed() {
++    std::string kind;
++    if (pad) {
++        switch (SDL_GetGamepadType(pad)) {
++        case SDL_GAMEPAD_TYPE_PS3: case SDL_GAMEPAD_TYPE_PS4: case SDL_GAMEPAD_TYPE_PS5: kind = "playstation"; break;
++        case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO: case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
++        case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT: case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: break;  // the 3DS's labels
++        default: kind = "xbox"; break;  // (most other pads are labelled like one)
++        }
++    }
++    if (const char *e = getenv("RECOMP_PAD_KIND")) kind = e;
++    texpack::set_pad(kind);
++}
+ static int scale = 2;
++std::string g_screens_shot;  // set by a profile's snapshot rule: both screens as <it>_top.ppm / _bottom.ppm at the next frame
+ static u32 shot_frame = 0, shot_from = 0;  // RECOMP_SHOT every n frames, from RECOMP_SHOT_FROM
+ static u64 frame_count = 0;
+ static u64 game_frames = 0;  // new top-screen images (the game's frame rate)
++static u32 frame_gap[4];  // game frames that came 1, 2, 3, 4+ VBlanks after the one before (stats)
+ static std::atomic<bool> paused;  // the menu is open: no VBlank, no audio frames, no input
+ // Screen layouts (F2 or the menu): the logical canvas and where each screen goes on it (w 0: not shown)
+ struct ScreenLayout {
+@@ -312,6 +328,7 @@ void frontend_init() {
+         SDL_JoystickID *ids = SDL_GetGamepads(&n);
+         if (n > 0) pad = SDL_OpenGamepad(ids[0]);
+         SDL_free(ids);
++        pad_changed();
+     }
+     if (const char *s = getenv("RECOMP_SCALE")) scale = atoi(s);
+     layout = std::clamp(g_settings.layout, 0, frontend_layout_count() - 1);
+@@ -342,7 +359,9 @@ void frontend_init() {
+     if (scale_mode == 0 && g_settings.scale) frontend_set_scale_mode(g_settings.scale);
+     if (g_settings.tex_filter && !getenv("GPU_TEX_FILTER")) gpu::set_texture_filter(g_settings.tex_filter);
+     if (!g_settings.texture_pack && !getenv("RECOMP_TEXPACK")) texpack::set_enabled(false);
++    texpack::set_ui(g_settings.pack_ui);
+     if (const char *e = getenv("RECOMP_FPS60")) g_settings.fps60 = atoi(e) != 0;  // (for tests)
++    if (const char *e = getenv("RECOMP_OUTLINES")) g_settings.outlines = atoi(e) != 0;
+     audio::set_volume(g_settings.volume / 100.0f);
+     menu::init(window, renderer);
+     touch::init(window, renderer);
+@@ -555,6 +574,27 @@ static void write_ppm(const char *path, const u32 *px, int w, int h) {
+     fclose(f);
+ }
+ 
++// Single points' colours of a screen's picture for profiles: "bottom_px_<x>_<y>" (320x240 coordinates) and
++// "top_px_<x>_<y>" (400x240), as 0xRRGGBB, or 0x1000000 where the picture is transparent there
++static void sample_points(int screen, const u32 *img, int w, int h, int pitch) {
++    struct Px { std::string flag; int x, y; };
++    static std::vector<Px> px[2];
++    static bool init[2];
++    const char *prefix = screen ? "bottom_px_" : "top_px_";
++    const int W = screen ? 320 : 400;
++    if (!init[screen]) {
++        init[screen] = true;
++        for (const std::string &f : profile::runtime_used(prefix)) {
++            int x, y;
++            if (sscanf(f.c_str() + strlen(prefix), "%d_%d", &x, &y) == 2 && x >= 0 && x < W && y >= 0 && y < 240) px[screen].push_back({f, x, y});
++        }
++    }
++    for (const Px &q : px[screen]) {
++        const u32 c = img[(size_t)(q.y * h / 240) * pitch + q.x * w / W];
++        profile::set_runtime(q.flag, (c >> 24) > 32 || (c >> 24) == 1 ? (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255) : 0x1000000);  // (transparent)
++    }
++}
++
+ // The bottom screen's picture, sampled on a grid: how much the game drew (alpha: with its background hidden by the
+ // profile, the rest is transparent). In one-screen play black is keyed out (a screen left black shows nothing, a
+ // dialog's choices on it float): by the GPU in its display images (gpu::set_key_black_bottom; cheap, so the UI
+@@ -564,19 +604,26 @@ static void write_ppm(const char *path, const u32 *px, int w, int h) {
+ // picture stays (nullptr: keep the texture as it is). One that stays is a page of its own.
+ // (pitch: pixels from one row to the next; set to w when the picture returned is a copy)
+ static const u32 *bottom_stats(const u32 *img, int w, int h, int &pitch) {
+-    int cover = 0, opaque = 0, dark = 0, shade = 0, n = 0;
++    int cover = 0, opaque = 0, dark = 0, shade = 0, green = 0, n = 0;
+     for (int y = h / 60; y < h; y += h / 30)
+         for (int x = w / 80; x < w; x += w / 40, n++) {
+-            const u32 p = img[(size_t)y * pitch + x], a = p >> 24;
++            const u32 p = img[(size_t)y * pitch + x], a = p >> 24, ac = a == 1 ? 255 : a;  // (ac: 1 is keyed green)
+             const u32 m = std::max({p & 255, p >> 8 & 255, p >> 16 & 255});
+             cover += a > 32;
+             opaque += a > 240;
+-            dark += a > 32 && m < 12;
+-            shade += a > 240 && m < 100;
++            dark += ac > 32 && m < 12;
++            shade += ac > 240 && m < 100;
++            green += ac > 32 && (p >> 8 & 255) > 80 && (p >> 8 & 255) > 2 * (p & 255) && (p >> 8 & 255) > 2 * (p >> 16 & 255);
+         }
+     // the share of dark opaque samples (percent), for profiles: "value <name> = runtime bottom_dark" (a dialog's
+     // list of choices is a dark box on a light page)
+     profile::set_runtime("bottom_dark", n ? shade * 100 / n : 0);
++    // ... and of black ones: "bottom_black" (an empty screen, where a dark picture such as a map is not)
++    profile::set_runtime("bottom_black", n ? dark * 100 / n : 0);
++    // ... and of clearly green ones: "bottom_green" (Dragon Ball Fusions' radar map)
++    profile::set_runtime("bottom_green", n ? green * 100 / n : 0);
++    // ... and single points' colours: "bottom_px_<x>_<y>"
++    sample_points(1, img, w, h, pitch);
+     constexpr int kWipeFrames = 14;  // (Animal Crossing's last 8)
+     static int full_run;             // pictures in a row covering the whole screen
+     static bool seen_partial;        // one that did not since one-screen play began
+@@ -635,6 +682,7 @@ static SDL_Texture *upload_screen(SDL_Renderer *r, int screen, ScreenTex &hires,
+     const u32 fb = f.valid ? mem::vaddr_to_paddr(f.addr_left) : 0;
+     const u64 ver = !fb ? 0 : gpu::use_display_image(fb, f.stride, screen ? 320 : 400, hires.tex ? shown[screen] : 0, [&](const gpu::ScreenImage &si) {
+         int pitch = si.pitch;
++        if (screen == 0) sample_points(0, si.px, si.w, si.h, pitch);
+         const u32 *img = screen == 1 ? bottom_stats(si.px, si.w, si.h, pitch) : si.px;
+         if (!img) return;  // (keeps the texture as it is)
+         const bool on_gpu = si.copy_to && img == si.px && on_device(r);
+@@ -667,12 +715,21 @@ static SDL_Texture *upload_screen(SDL_Renderer *r, int screen, ScreenTex &hires,
+         if (!hires.image || !si.copy_to(hires.image)) update_screen_tex(hires.tex, img, si.w, si.h, pitch);
+     });
+     static u32 last_fb;
+-    if (screen == 0 && (ver ? ver != shown[0] : f.addr_left != last_fb)) game_frames++;  // a new image: the game's fps
++    if (screen == 0) {  // a new image: the game's fps (and after how many VBlanks it came, for the stats)
++        static u32 since;
++        since++;
++        if (ver ? ver != shown[0] : f.addr_left != last_fb) {
++            game_frames++;
++            frame_gap[std::min(since, 4u) - 1]++;
++            since = 0;
++        }
++    }
+     if (screen == 0) last_fb = f.addr_left;
+     shown[screen] = ver;
+     if (ver) return hires.tex;
+     convert_fb(f, width, buf);
+     int pitch = width;
++    if (screen == 0) sample_points(0, buf, width, 240, pitch);
+     const u32 *pic = screen == 1 ? bottom_stats(buf, width, 240, pitch) : buf;  // (opaque: no alpha in guest memory)
+     if (pic) update_screen_tex(native, pic, width, 240, pitch);
+     return native;
+@@ -853,7 +910,10 @@ static void place_screens() {
+     const ScreenLayout &l = layouts[shown_layout()];
+     placement = {l.top, l.bottom, -1, 1};
+     profile::set_runtime("single", single_layout());
++    static const long fps60_from = getenv("RECOMP_FPS60_FROM") ? atol(getenv("RECOMP_FPS60_FROM")) : -1;
++    if (fps60_from >= 0 && (long)frame_count >= fps60_from) g_settings.fps60 = true;  // (tests: the setting turned on mid-game)
+     profile::set_runtime("fps60", g_settings.fps60);
++    profile::set_runtime("outlines", g_settings.outlines);
+     static const bool debug = getenv("RECOMP_PROFILE_DEBUG");  // (a "debug" runtime flag for writing profiles)
+     profile::set_runtime("debug", debug);
+     if (!single_layout()) {
+@@ -895,17 +955,33 @@ static void place_screens() {
+     const int main = focused_screen(), other = main ^ 1;
+     (main ? placement.bottom : placement.top) = fit(main);
+     (other ? placement.bottom : placement.top) = {};
++    if (const profile::MapArea &sp = profile::pip(); sp.w > 0 && sp.y == 4 && auto_focus() == profile::FOCUS_BOTH) {
++        // the profile's "side": both screens side by side, as large as they fit, with a small gap
++        const float gap = area.w * 0.01f, k = std::min((area.w - gap) / 720.0f, area.h / 240.0f);
++        const float x0 = area.x + (area.w - gap - 720 * k) / 2, y0 = area.y + (area.h - 240 * k) / 2;
++        placement.top = {x0, y0, 400 * k, 240 * k};
++        placement.bottom = {x0 + 400 * k + gap, y0, 320 * k, 240 * k};
++        pip_rect = pip_grip = pip_handle = {};
++        pip_alpha = 1;
++        placement.pip = -1;
++        placement.alpha = 1;
++        return;
++    }
+     // the corner screen
+     const Uint64 now = SDL_GetTicks();
+     if (g_settings.pip == 1) {
+         if (screen_changed(other)) pip_active_until = now + 3000;
+         if (screen_blank) pip_active_until = 0;
+     }
+-    const float ph = std::min(area.h * g_settings.pip_size / 100.0f, area.w * 240.0f / (other ? 320 : 400)),
++    const profile::MapArea &pp = profile::pip();
++    const bool forced = pp.w > 0 && auto_focus() == profile::FOCUS_BOTH;
++    const float ph = std::min(area.h * (forced ? pp.x : g_settings.pip_size) / 100.0f, area.w * 240.0f / (other ? 320 : 400)),
+                 pw = ph * (other ? 320 : 400) / 240.0f, m = area.h * 0.025f;
+-    const int c = g_settings.pip_corner;
++    const int c = forced ? pp.y : g_settings.pip_corner;
+     SDL_FRect r{area.x + (c == 1 || c == 3 ? m : area.w - pw - m), area.y + (c >= 2 ? area.h - ph - m : m), pw, ph};
+-    if (g_settings.pip_x >= 0) {
++    if (const profile::MapArea &mm = profile::minimap(); mm.w > 0 && mm.h > 0 && c < 2)  // (the profile's minimap: below the top banners)
++        r.y = std::min(r.y + area.h * mm.h / 100.0f, area.y + area.h - ph - m);
++    if (g_settings.pip_x >= 0 && !forced) {
+         r.x = area.x + std::clamp(g_settings.pip_x * area.w / 1000.0f, 0.0f, area.w - pw);
+         r.y = area.y + std::clamp(g_settings.pip_y * area.h / 1000.0f, 0.0f, area.h - ph);
+     }
+@@ -925,9 +1001,12 @@ static void place_screens() {
+     }
+     auto in = [&](const SDL_FRect &q) { return lx >= q.x && lx < q.x + q.w && ly >= q.y && ly < q.y + q.h; };
+     pip_hover = pip_drag || (pip_alpha > 0.5f && (in(r) || in(pip_grip) || in(pip_handle)));
+-    const bool want = g_settings.pip == 2 || auto_focus() == profile::FOCUS_BOTH || pip_hover ||
+-                      (g_settings.pip == 1 && now < pip_active_until);
+-    pip_alpha = std::clamp(pip_alpha + (want ? 0.12f : -0.08f), 0.0f, 1.0f);
++    // (the profile's "focus top": the other screen has nothing worth a corner, even with the corner always on)
++    const bool top_only = auto_focus() == profile::FOCUS_TOP && !manual_flip;
++    const bool want = (g_settings.pip == 2 && !top_only) || auto_focus() == profile::FOCUS_BOTH || pip_hover ||
++                      (g_settings.pip == 1 && now < pip_active_until && !top_only);
++    // (dropped at once for "focus top": the other screen is empty or a fade to black there, a fading card shows a box)
++    pip_alpha = top_only && !want ? 0.0f : std::clamp(pip_alpha + (want ? 0.12f : -0.08f), 0.0f, 1.0f);
+     if (pip_alpha <= 0) {
+         pip_rect = pip_grip = pip_handle = {};
+         return;
+@@ -1174,6 +1253,82 @@ static void present() {
+         SDL_Texture *t = screen ? t_bottom : t_top;
+         if (!d.w || !t) return;
+         const bool corner = pl.pip == screen;
++        // pieces just went: the corner would show the whole bottom screen until the layout catches up
++        if (corner && screen == 1 && profile::pieces_recent() && !pip_hover) return;
++        if (corner && screen == 1 && profile::pieces_on() && !pip_hover) {
++            // the profile's pieces of the bottom screen, over the top one
++            const SDL_FRect &tp = pl.top;
++            const float k = tp.w / 400.0f, tw = (float)t->w / 320.0f, th = (float)t->h / 240.0f;
++            set_filter(t, tp.w * f * 320 / 400, t->w);
++            for (const profile::Piece &pc : profile::pieces()) {
++                if (!pc.on) continue;
++                const float dw = pc.dw * k, dh = dw * pc.sh / pc.sw;
++                const SDL_FRect dst{tp.x + pc.dx * k, tp.y + pc.dy * k, dw, dh};
++                if (pc.round) {
++                    const float rad = dw / 2, cx = dst.x + rad, cy = dst.y + rad, ring = std::max(1.5f, rad * 0.035f);
++                    const int kSeg = 72;
++                    std::vector<SDL_Vertex> v;
++                    std::vector<int> idx;
++                    auto fan = [&](SDL_Texture *tex, float r0, SDL_FColor col) {
++                        v.clear();
++                        idx.clear();
++                        for (int i = -1; i < kSeg; i++) {
++                            const float a = 2 * (float)M_PI * i / kSeg, ux = i < 0 ? 0 : std::cos(a), uy = i < 0 ? 0 : std::sin(a);
++                            v.push_back({{cx + ux * r0, cy + uy * r0}, col,
++                                         {(pc.sx + pc.sw / 2.0f + ux * pc.sw / 2.0f) / 320.0f, (pc.sy + pc.sh / 2.0f + uy * pc.sh / 2.0f) / 240.0f}});
++                        }
++                        for (int i = 1; i <= kSeg; i++) {
++                            idx.push_back(0);
++                            idx.push_back(i);
++                            idx.push_back(i % kSeg + 1);
++                        }
++                        SDL_RenderGeometry(renderer, tex, v.data(), (int)v.size(), idx.data(), (int)idx.size());
++                    };
++                    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
++                    fan(nullptr, rad + ring, {0, 0, 0, 0.55f});
++                    fan(nullptr, rad + ring * 0.45f, {1, 1, 1, 0.8f});
++                    fan(nullptr, rad, {0.05f, 0.35f, 0.05f, 1});  // (under the keyed-out backdrop)
++                    SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
++                    fan(t, rad, {1, 1, 1, 1});
++                    SDL_SetTextureBlendMode(t, SDL_BLENDMODE_NONE);
++                } else {
++                    const SDL_FRect src{pc.sx * tw, pc.sy * th, pc.sw * tw, pc.sh * th};
++                    SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
++                    SDL_RenderTexture(renderer, t, &src, &dst);
++                    SDL_SetTextureBlendMode(t, SDL_BLENDMODE_NONE);
++                }
++            }
++            return;
++        }
++        if (const profile::MapArea &mm = profile::minimap(); corner && screen == 1 && mm.w > 0 && !pip_hover) {
++            // the profile's minimap: a disc of the bottom screen, as tall as the corner picture, at its outer side
++            const float rad = d.h / 2, cx = d.x + d.w - rad, cy = d.y + rad, ring = std::max(1.5f, rad * 0.035f);
++            const int kSeg = 72;
++            std::vector<SDL_Vertex> v;
++            std::vector<int> idx;
++            auto fan = [&](SDL_Texture *tex, float r0, SDL_FColor col) {
++                v.clear();
++                idx.clear();
++                for (int i = -1; i < kSeg; i++) {
++                    const float a = 2 * (float)M_PI * i / kSeg, ux = i < 0 ? 0 : std::cos(a), uy = i < 0 ? 0 : std::sin(a);
++                    v.push_back({{cx + ux * r0, cy + uy * r0}, col, {(mm.x + ux * mm.w) / 320.0f, (mm.y + uy * mm.w) / 240.0f}});
++                }
++                for (int i = 1; i <= kSeg; i++) {
++                    idx.push_back(0);
++                    idx.push_back(i);
++                    idx.push_back(i % kSeg + 1);
++                }
++                SDL_RenderGeometry(renderer, tex, v.data(), (int)v.size(), idx.data(), (int)idx.size());
++            };
++            SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
++            fan(nullptr, rad + ring, {0, 0, 0, 0.55f * pl.alpha});
++            fan(nullptr, rad + ring * 0.45f, {1, 1, 1, 0.8f * pl.alpha});
++            set_filter(t, d.w * f, t->w);
++            SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
++            fan(t, rad, {1, 1, 1, 0.92f * pl.alpha});
++            SDL_SetTextureBlendMode(t, SDL_BLENDMODE_NONE);
++            return;
++        }
+         if (corner) {  // a thin dark frame
+             const float b = std::max(1.0f, d.h * 0.012f);
+             const SDL_FRect fr{d.x - b, d.y - b, d.w + 2 * b, d.h + 2 * b};
+@@ -1248,6 +1403,13 @@ static void present() {
+             write_ppm(name, a.data(), w, h);
+         }
+     }
++    if (!g_screens_shot.empty()) {
++        convert_fb(kernel::gsp_framebuffer(0), 400, top);
++        convert_fb(kernel::gsp_framebuffer(1), 320, bottom);
++        write_ppm((g_screens_shot + "_top.ppm").c_str(), top, 400, 240);
++        write_ppm((g_screens_shot + "_bottom.ppm").c_str(), bottom, 320, 240);
++        g_screens_shot.clear();
++    }
+ }
+ 
+ // scripted input for testing: RECOMP_INPUT="frame:BUTTONS:duration,..." (BUTTONS like A+START; T@x/y touches
+@@ -1417,6 +1579,7 @@ static void poll_input(u32 &buttons, s16 &cx, s16 &cy, bool &touch, u16 &tx, u16
+     const u32 host = host_input(rsx, rsy);
+     update_aim(rsx, rsy);
+     if (freecam::update(rsx, rsy)) rsx = rsy = 0;  // (the right stick turns the camera: no pointer, no binds)
++    buttons |= profile::rstick_buttons(rsx);
+     constexpr float CSTICK_RADIUS = 0x7FF;
+     const bool own = onescreen::active();
+     sx = own ? 0 : (s16)(rsx * CSTICK_RADIUS);
+@@ -1619,7 +1782,8 @@ static void hid_thread() {
+     auto next = steady_clock::now();
+     for (;;) {
+         next += period;
+-        std::this_thread::sleep_until(next);
++        if (const auto left = next - steady_clock::now(); left > nanoseconds(0))
++            platform::sleep_ns((u64)std::chrono::duration_cast<nanoseconds>(left).count());
+         hid_tick();
+     }
+ }
+@@ -1652,7 +1816,8 @@ static void audio_thread() {
+     auto next = steady_clock::now();
+     for (;;) {
+         next += nanoseconds(1000000000ll * 160 / 32728 * 100 / g_settings.speed);
+-        std::this_thread::sleep_until(next);
++        if (const auto left = next - steady_clock::now(); left > nanoseconds(0))
++            platform::sleep_ns((u64)std::chrono::duration_cast<nanoseconds>(left).count());
+         if (paused) {
+             next = steady_clock::now();
+             continue;
+@@ -1685,7 +1850,12 @@ void frontend_run() {
+             det_frame_wait();
+         } else {
+             if (now < next_vblank) {
+-                std::this_thread::sleep_until(next_vblank);
++                // (a host sleep is late by a timer tick or more: the last 2 ms are spent yielding, so the VBlank
++                // comes on time and a game running a frame per VBlank keeps its whole 16.7 ms)
++                if (next_vblank - now > milliseconds(2))
++                    platform::sleep_ns((u64)std::chrono::duration_cast<nanoseconds>(next_vblank - now - milliseconds(2)).count());
++                else
++                    std::this_thread::yield();
+                 continue;
+             }
+             // faster than the 3DS: the next VBlank waits until the game has finished its frame (for up to one 3DS
+@@ -1696,6 +1866,11 @@ void frontend_run() {
+                 continue;
+             }
+         }
++        if (!det) {
++            const u64 late = (u64)std::chrono::duration_cast<nanoseconds>(now - next_vblank).count();
++            kernel::gx_stats.vb_late_max = std::max(kernel::gx_stats.vb_late_max, late);
++            kernel::gx_stats.vb_late_n += late > 1000000;
++        }
+         // host events once per frame (pumping the macOS event loop is not free)
+         {
+             std::lock_guard<std::mutex> lk(live_text_m);
+@@ -1809,7 +1984,7 @@ void frontend_run() {
+                 if ((sc < SDL_SCANCODE_F1 && sc != SDL_SCANCODE_TAB) || (sc >= SDL_SCANCODE_KP_DIVIDE && sc <= SDL_SCANCODE_KP_PERIOD))
+                     continue;  // a character (its text comes as SDL_EVENT_TEXT_INPUT), not a shortcut
+             }
+-            if (ev.type == SDL_EVENT_GAMEPAD_ADDED && !pad) pad = SDL_OpenGamepad(ev.gdevice.which);
++            if (ev.type == SDL_EVENT_GAMEPAD_ADDED && !pad) pad = SDL_OpenGamepad(ev.gdevice.which), pad_changed();
+             if (ev.type == SDL_EVENT_GAMEPAD_REMOVED && pad && SDL_GetGamepadID(pad) == ev.gdevice.which) {
+                 SDL_CloseGamepad(pad);  // another one still connected takes over; else back to the touch controls
+                 int n = 0;
+@@ -1817,6 +1992,7 @@ void frontend_run() {
+                 pad = n > 0 ? SDL_OpenGamepad(ids[0]) : nullptr;
+                 SDL_free(ids);
+                 if (!pad) touch::gamepad(false);
++                pad_changed();
+             }
+             // Select + Start: the menu, for gamepads whose Home button the system keeps (iOS)
+             if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && pad && !menu::is_open() &&
+@@ -1879,6 +2055,12 @@ void frontend_run() {
+                 LOG("[diag] F12: %llu cmdlists, %llu display transfers so far\n",
+                     (unsigned long long)kernel::gx_stats.cmdlists, (unsigned long long)kernel::gx_stats.transfers);
+                 kernel::dump_threads();
++                // and a capture for making rules: both screens and the game's memory (capture<n>_* in the save folder)
++                static int captures = 0;
++                const std::string name = kernel::save_root() + "/capture" + std::to_string(++captures);
++                LOG("[diag] F12: capture %s\n", name.c_str());
++                kernel::dump_memory(name.c_str());
++                g_screens_shot = name;
+             }
+         }
+         if (touch::take_menu()) menu::toggle();
+@@ -1929,12 +2111,19 @@ void frontend_run() {
+             }
+             present();
+             static const char *peek = getenv("RECOMP_PEEK");
+-            if (peek) {
+-                static u32 last = 0xFFFFFFFF;
+-                u32 a = (u32)strtoul(peek, nullptr, 16);
+-                u32 v = r32(a);
+-                if (v != last) LOG("[peek] %08x = %08x\n", a, v);
+-                last = v;
++            if (peek) {  // "addr[,addr...]" (hex): logs each word when it changes
++                static std::vector<std::pair<u32, u32>> pk;
++                if (pk.empty())
++                    for (const char *q = peek; *q;) {
++                        char *end;
++                        pk.push_back({(u32)strtoul(q, &end, 16), 0xFFFFFFFF});
++                        q = *end ? end + 1 : end;
++                    }
++                for (auto &[a, last] : pk)
++                    if (const u32 v = r32(a); v != last) {
++                        LOG("[peek] %08x = %08x\n", a, v);
++                        last = v;
++                    }
+             }
+             watch_poll();  // (RECOMP_WATCH / WATCH: the writes logged this frame)
+             // RECOMP_MEMDUMP="f1,f2,...": guest memory snapshots (mem_<frame>_<address>.bin) for finding game state
+@@ -1985,6 +2174,26 @@ void frontend_run() {
+                         (unsigned long long)(frame_count - last_frames), span, (unsigned long long)(game_frames - last_games),
+                         (unsigned long long)(lists - last_lists), (unsigned long long)(xf - last_xfers),
+                         (ns - last_ns) / (span * 1e6));
++                    {
++                        static u64 last_copies, last_xns;
++                        const u64 cp = kernel::gx_stats.copies, xns = kernel::gx_stats.xfer_ns;
++                        LOG("[stats] frames 1/2/3/4+ VBlanks apart: %u/%u/%u/%u, %llu texture copies, display transfers %.1f ms/s\n",
++                            frame_gap[0], frame_gap[1], frame_gap[2], frame_gap[3], (unsigned long long)(cp - last_copies),
++                            (xns - last_xns) / (span * 1e6));
++                        memset(frame_gap, 0, sizeof frame_gap);
++                        last_copies = cp;
++                        last_xns = xns;
++                    }
++                    {
++                        kernel::GxStats &g = kernel::gx_stats;
++                        LOG("[stats] pacing: GX command %.2f ms (max %.1f, %llu over 4 ms), frame work %.1f ms (max %.1f, %llu over "
++                            "14 ms), VBlank late max %.1f ms (%llu over 1 ms)\n",
++                            g.lat_n ? g.lat_ns / 1e6 / g.lat_n : 0, g.lat_max / 1e6, (unsigned long long)g.lat_slow,
++                            g.work_n ? g.work_ns / 1e6 / g.work_n : 0, g.work_max / 1e6, (unsigned long long)g.work_slow,
++                            g.vb_late_max / 1e6, (unsigned long long)g.vb_late_n);
++                        g.lat_ns = g.lat_max = g.lat_n = g.lat_slow = g.work_ns = g.work_max = g.work_n = g.work_slow = 0;
++                        g.vb_late_max = g.vb_late_n = 0;
++                    }
+                     if (ui_times.frames) {
+                         const UiTimes &u = ui_times;
+                         LOG("[stats] UI: images %.1f ms (max %.1f), present %.1f ms (max %.1f), %d of %d with vsync\n",
+diff --git a/runtime/gpu/gpu.cpp b/runtime/gpu/gpu.cpp
+index 7c40e83..acb66cb 100644
+--- a/runtime/gpu/gpu.cpp
++++ b/runtime/gpu/gpu.cpp
+@@ -15,6 +15,10 @@ namespace gpu {
+ GpuState g;
+ bool g_stats = false, g_trace = false;
+ std::atomic<u64> g_frame{1};
++std::atomic<bool> skip_post{false};
++std::atomic<bool> key_green{false};
++std::atomic<bool> key_green_strict{false};
++std::atomic<bool> key_black{false};
+ void vblank() { g_frame.fetch_add(1, std::memory_order_relaxed); }
+ double g_t_shade = 0, g_t_setup = 0, g_t_flush = 0;
+ double now_ms() {
+@@ -474,6 +478,41 @@ void handle_special(u32 id, u32 value) {
+     case R::DRAW:
+     case R::DRAW_INDEXED:
+         if (g_trace) LOG("gpu trace: draw%s n=%u\n", id == R::DRAW_INDEXED ? " indexed" : "", regs[R::NUM_VERTICES]);
++        // "skippost": a quad whose two textures are the same picture in VRAM (an edge filter over a copy of the screen:
++        // Dragon Ball Fusions' character outlines)
++        if (skip_post.load(std::memory_order_relaxed) && regs[R::NUM_VERTICES] == 6 && (regs[R::TEX_CONFIG] & 3) == 3 &&
++            regs[R::TEX0 + 4] == regs[R::TEX1 + 4] && regs[R::TEX0 + 4] * 8 >= 0x18000000 && regs[R::TEX0 + 4] * 8 < 0x18600000)
++            break;
++        {
++            // GPU_DRAWLOG=<frame>: every draw of that frame (its target, its textures), numbered per target since
++            // the frame began; GPU_DRAWSKIP=<target address>:<first>-<last> leaves those out (to find which
++            // draws make a picture's background)
++            static const long log_frame = getenv("GPU_DRAWLOG") ? atol(getenv("GPU_DRAWLOG")) : -1;
++            static const long log_last = getenv("GPU_DRAWLOG") && strchr(getenv("GPU_DRAWLOG"), '-') ? atol(strchr(getenv("GPU_DRAWLOG"), '-') + 1) : log_frame;
++            static u32 skip_fb = 0, skip_a = 0, skip_b = 0;
++            static const bool skipping = getenv("GPU_DRAWSKIP") &&
++                                         sscanf(getenv("GPU_DRAWSKIP"), "%x:%u-%u", &skip_fb, &skip_a, &skip_b) == 3;
++            if (log_frame >= 0 || skipping) {
++                static u64 seen_frame = ~0ull;
++                static u32 fbs[8], counts[8], nfb;
++                if (seen_frame != g_frame) seen_frame = g_frame, nfb = 0;
++                const u32 fb = regs[R::COLOR_ADDR] * 8;
++                u32 k = 0;
++                while (k < nfb && fbs[k] != fb) k++;
++                if (k == nfb && nfb < 8) fbs[nfb] = fb, counts[nfb++] = 0;
++                const u32 n = k < 8 ? counts[k]++ : 0;
++                if ((long)g_frame >= log_frame && (long)g_frame <= log_last) {
++                    const u32 en = regs[R::TEX_CONFIG] & 7;
++                    LOG("gpu draw: g%llu fb %08x #%u n=%u tex %c%08x %ux%u f%u %c%08x %ux%u f%u blend %08x\n", (unsigned long long)g_frame, fb, n,
++                        regs[R::NUM_VERTICES], en & 1 ? '+' : '-', regs[R::TEX0 + 4] * 8, regs[R::TEX0 + 1] >> 16,
++                        regs[R::TEX0 + 1] & 0xffff, regs[R::TEX0_TYPE] & 15, en & 2 ? '+' : '-', regs[R::TEX1 + 4] * 8,
++                        regs[R::TEX1 + 1] >> 16, regs[R::TEX1 + 1] & 0xffff, regs[R::TEX1_TYPE] & 15, regs[0x101]);
++                    LOG("gpu draw:   cull %u depth %08x tev0 %08x %08x %08x const %08x\n", regs[0x40] & 3, regs[0x107],
++                        regs[0xC0], regs[0xC1], regs[0xC2], regs[0xC3]);
++                }
++                if (skipping && fb == skip_fb && n >= skip_a && n <= skip_b) break;
++            }
++        }
+         vtx_draw(id == R::DRAW_INDEXED);
+         break;
+     case R::GS + R::SH_BOOL:
+diff --git a/runtime/gpu/pica.h b/runtime/gpu/pica.h
+index 7d66040..bb6f5e4 100644
+--- a/runtime/gpu/pica.h
++++ b/runtime/gpu/pica.h
+@@ -168,6 +168,7 @@ struct TexEntry {
+     std::shared_ptr<texpack::Job> job;
+     const texpack::Image *rep = nullptr;
+     u64 pack_gen = 0;
++    bool hidden = false;  // hidden by the profile (texpack::set_hidden): its levels are transparent
+ };
+ 
+ // decode a whole texture level from guest memory (exposed for tests)
+diff --git a/runtime/gpu/texpack.cpp b/runtime/gpu/texpack.cpp
+index 8e84abc..084d92b 100644
+--- a/runtime/gpu/texpack.cpp
++++ b/runtime/gpu/texpack.cpp
+@@ -1,4 +1,5 @@
+ // Texture packs (texpack.h): finding the pack, the two texture hashes of Azahar's packs, loading the images.
++#include <atomic>
+ #include "gpu/texpack.h"
+ 
+ #include <algorithm>
+@@ -13,6 +14,7 @@
+ #include <unordered_set>
+ 
+ #include "cityhash/cityhash.h"
++#include "kernel.h"
+ #include "loader.h"
+ #include "platform.h"
+ #include "rt.h"
+@@ -37,25 +39,38 @@ namespace {
+ struct File {
+     std::string path;
+     std::weak_ptr<Job> job;  // while a texture holds it, the image is not loaded twice
++    bool text = false;       // a font sheet drawn again (the text folder), not a button prompt
+ };
+ std::mutex mu;  // the maps below (the GX thread looks up; set_enabled reloads from the window's thread)
+ std::unordered_map<u64, File> files;  // by hash
+ bool inited = false, on = true, new_hash = false, flip_png = true, forced_hash = false;
+ u32 other_hits = 0;
+ std::atomic<bool> have_pack{false};
++std::unordered_map<u64, File> glyphs;  // button prompt images for the connected gamepad, by hash (set_pad)
++std::atomic<bool> have_glyphs{false};
++std::string pad_kind;
++// a button prompt that shares its texture with other pictures: drawn over its own box of the texture (the pack's image
++// of it, or the game's own), from <game folder>/glyphs/<kind>/tex1_..._<fmt>@x,y,w,h.png (the box in game texels, top down)
++struct Patch { std::string path; u32 x, y, w, h; };
++struct Patched { std::vector<Patch> list; std::weak_ptr<Job> job; bool on_pack = false; };
++std::unordered_map<u64, Patched> patched;
+ std::atomic<u64> gen{1};
++std::atomic<bool> game_text{false};  // the game's own text (set_game_text): the text folder and letter caches unused
+ std::string dump_dir;
+ bool dump_legacy = false;  // RECOMP_TEXPACK_HASH=legacy: names for a pack without use_new_hash
+ std::unordered_set<u64> dumped;
+ u32 max_side = 4096;
++std::atomic<bool> ui_on{true};
+ 
+ // ---- the loader thread
+ struct Work {
+     std::shared_ptr<Job> job;
+     std::string path;
+     u32 w = 0, h = 0;          // the game's texture
+-    std::vector<u32> px;       // a dump: the decoded texture
++    std::vector<u32> px;       // a dump: the decoded texture (and for patches without a pack image, the game's)
++    std::vector<Patch> patches;
+     bool flip = true;
++    bool always = false;
+ };
+ std::mutex qmu;
+ std::condition_variable qcv;
+@@ -178,10 +193,51 @@ bool load_dds(const std::vector<u8> &d, int &w, int &h, std::vector<u32> &px) {
+     return true;
+ }
+ 
++void apply_patches(const Work &wk, Image &img) {
++    const u32 s = img.w / wk.w;
++    for (const Patch &pt : wk.patches) {
++        if (pt.x + pt.w > wk.w || pt.y + pt.h > wk.h) continue;  // (a box for a texture of another size)
++        const std::vector<u8> data = read_file(pt.path);
++        int iw = 0, ih = 0, comp = 0;
++        stbi_uc *p = data.empty() ? nullptr : stbi_load_from_memory(data.data(), (int)data.size(), &iw, &ih, &comp, 4);
++        if (!p || iw <= 0 || ih <= 0) {
++            LOG("texpack: cannot read %s\n", pt.path.c_str());
++            if (p) stbi_image_free(p);
++            continue;
++        }
++        std::vector<u32> px((size_t)iw * ih), tmp;
++        memcpy(px.data(), p, px.size() * 4);
++        stbi_image_free(p);
++        u32 cw = (u32)iw, ch = (u32)ih;
++        const u32 nw = pt.w * s, nh = pt.h * s;
++        while (cw >= nw * 2 && ch >= nh * 2) {
++            halve(px, cw, ch, tmp);
++            px.swap(tmp);
++            cw = std::max(1u, cw / 2);
++            ch = std::max(1u, ch / 2);
++        }
++        if (cw != nw || ch != nh) {
++            resize(px, cw, ch, tmp, nw, nh);
++            px.swap(tmp);
++        }
++        // (the whole box is replaced: what the old icon had there goes, where the new one is transparent too)
++        for (u32 y = 0; y < nh; y++) {
++            const u32 ty = pt.y * s + y;
++            if (ty >= img.h) break;
++            for (u32 x = 0; x < nw && pt.x * s + x < img.w; x++) img.px[(size_t)(img.h - 1 - ty) * img.w + pt.x * s + x] = px[(size_t)y * nw + x];
++        }
++    }
++}
++
+ void load(Work &wk) {
+-    const std::vector<u8> data = read_file(wk.path);
+     int iw = 0, ih = 0, comp = 0;
+     std::vector<u32> px;
++    if (wk.path.empty()) {  // patches over the game's own texture: it, four times as large
++        iw = (int)std::min(wk.w * 4, max_side);
++        ih = (int)std::max(1u, wk.h * (u32)iw / wk.w);
++        resize(wk.px, wk.w, wk.h, px, (u32)iw, (u32)ih);
++    } else {
++    const std::vector<u8> data = read_file(wk.path);
+     if (data.size() > 4 && memcmp(data.data(), "DDS ", 4) == 0) {
+         // (a DDS file's rows are already in the textures' order, bottom up: flip_png_files is about PNG only)
+         if (!load_dds(data, iw, ih, px)) {
+@@ -202,6 +258,7 @@ void load(Work &wk) {
+     for (int y = 0; y < ih; y++) memcpy(&px[(size_t)(wk.flip ? ih - 1 - y : y) * iw], p + (size_t)y * iw * 4, (size_t)iw * 4);
+     stbi_image_free(p);
+     }
++    }
+     // the size the renderer takes: the game's texture times a power of two
+     u32 ul = 0;
+     while (ul < 5 && ((wk.w << (ul + 1)) <= (u32)iw || (wk.h << (ul + 1)) <= (u32)ih) && (std::max(wk.w, wk.h) << (ul + 1)) <= max_side) ul++;
+@@ -211,6 +268,7 @@ void load(Work &wk) {
+     img->w = wk.w << ul;
+     img->h = wk.h << ul;
+     img->ul = ul;
++    img->always = wk.always;
+     if ((u32)iw == img->w && (u32)ih == img->h) {
+         img->px = std::move(px);
+     } else {
+@@ -226,6 +284,7 @@ void load(Work &wk) {
+         if (cw == img->w && ch == img->h) img->px = std::move(px);
+         else resize(px, cw, ch, img->px, img->w, img->h);
+     }
++    if (!wk.patches.empty()) apply_patches(wk, *img);
+     wk.job->img = img;
+     wk.job->state = 1;
+ }
+@@ -251,7 +310,7 @@ void worker() {
+             wk = std::move(queue.front());
+             queue.pop_front();
+         }
+-        if (wk.job) load(wk);
++        if (wk.job) load(wk);  // (a loaded image is only shown once state says so)
+         else write_dump(wk);
+     }
+ }
+@@ -424,6 +483,7 @@ u64 hash_legacy(const u8 *raw, u32 w, u32 h, u32 fmt, const u32 *decoded) {
+     return Common::CityHash64((const char *)lin.data(), lin.size());
+ }
+ 
++static void scan_glyphs();
+ void init() {
+     std::lock_guard<std::mutex> l(mu);
+     if (inited) return;
+@@ -444,10 +504,24 @@ void init() {
+         LOG("texpack: dumping textures to %s\n", dump_dir.c_str());
+     }
+     scan();
++    scan_glyphs();
+ }
+ 
+-bool active() { return have_pack; }
++bool active() { return have_pack || have_glyphs; }
+ bool dumping() { return !dump_dir.empty(); }
++void set_dump(bool v) {  // (a profile's texdump rule: the textures first seen while it holds, into <save>/texdump)
++    static bool from_env = !dump_dir.empty();
++    if (from_env) return;
++    std::lock_guard<std::mutex> l(mu);
++    if (v == !dump_dir.empty()) return;
++    if (v) {
++        dump_dir = kernel::save_root() + "/texdump";
++        std::error_code ec;
++        fs::create_directories(fs::path(dump_dir), ec);
++        LOG("texpack: dumping new textures to %s\n", dump_dir.c_str());
++        gen++;  // (the textures already in use are looked at again, and so dumped too)
++    } else dump_dir.clear();
++}
+ u64 generation() { return gen; }
+ bool enabled() { return on; }
+ size_t count() {
+@@ -465,9 +539,120 @@ void set_enabled(bool v) {
+     gen++;
+ }
+ 
++static std::vector<u64> hidden_list;
++static std::atomic<bool> hidden_any{false};
++void set_hidden(const std::vector<u64> &hashes) {
++    std::lock_guard<std::mutex> l(mu);
++    if (hashes == hidden_list) return;
++    hidden_list = hashes;
++    hidden_any = !hidden_list.empty();
++    gen++;  // (textures are looked at again)
++}
++// <game folder>/glyphs/<kind>/tex1_...png (drawn for the port, named as a dump names the icon they replace)
++// and <game folder>/text/tex1_...png: the game's font sheets drawn again at a higher resolution (sharp text, shown
++// whatever the pad and the pack's settings)
++static void scan_glyphs() {
++    glyphs.clear();
++    patched.clear();
++    have_glyphs = false;
++    if (g_game.dir.empty()) return;
++    auto scan_dir = [](const std::string &dir, bool text) {
++        size_t n = 0;
++        std::error_code ec;
++        for (fs::directory_iterator it(fs::path(dir), ec), end; !ec && it != end; it.increment(ec)) {
++            const std::string name = lower(it->path().filename().string());
++            unsigned w = 0, h = 0, fmt = 0;
++            unsigned long long hash = 0;
++            unsigned px = 0, py = 0, pw = 0, ph = 0;
++            if (lower(it->path().extension().string()) != ".png") continue;
++            if (!text && sscanf(name.c_str(), "tex1_%ux%u_%llx_%u@%u,%u,%u,%u", &w, &h, &hash, &fmt, &px, &py, &pw, &ph) == 8) {
++                if (pw && ph && w <= 8192 && h <= 8192 && px < w && py < h && pw <= w - px && ph <= h - py) {
++                    patched[hash].list.push_back({it->path().string(), px, py, pw, ph});
++                    n++;
++                } else LOG("texpack: %s: the box is outside the texture\n", name.c_str());
++            } else if (sscanf(name.c_str(), "tex1_%ux%u_%llx_%u", &w, &h, &hash, &fmt) == 4)
++                glyphs[hash].path = it->path().string(), glyphs[hash].text = text, n++;
++        }
++        return n;
++    };
++    const size_t text = scan_dir(g_game.dir + "/text", true);
++    const size_t pads = pad_kind.empty() ? 0 : scan_dir(g_game.dir + "/glyphs/" + pad_kind, false);
++    have_glyphs = !glyphs.empty() || !patched.empty();
++    if (pads) LOG("texpack: %zu button prompts for a %s gamepad\n", pads, pad_kind.c_str());
++    if (text) LOG("texpack: %zu font sheets drawn again (text folder)\n", text);
++}
++void set_pad(const std::string &kind) {
++    std::lock_guard<std::mutex> l(mu);
++    if (kind == pad_kind && inited) return;
++    pad_kind = kind;
++    if (!inited) return;  // (init scans)
++    scan_glyphs();
++    gen++;
++}
++bool ui() { return ui_on.load(std::memory_order_relaxed); }
++void set_game_text(bool on) {
++    if (game_text.exchange(on) != on) gen++;  // (textures are looked at again)
++}
++void set_ui(bool on) { ui_on = on; }
++bool any_hidden() { return hidden_any; }
++bool is_hidden(const u8 *raw, u32 raw_size, u32 w, u32 h, u32 fmt, const u32 *decoded) {
++    if (!hidden_any) return false;
++    const u64 a = hash_new(raw, raw_size), b = hash_legacy(raw, w, h, fmt, decoded);
++    std::lock_guard<std::mutex> l(mu);
++    for (u64 x : hidden_list)
++        if (x == a || x == b) return true;
++    return false;
++}
++
+ std::shared_ptr<Job> find(const u8 *raw, u32 raw_size, u32 w, u32 h, u32 fmt, const u32 *decoded) {
+-    if (!have_pack) return nullptr;
++    if (!have_pack && !have_glyphs) return nullptr;
+     std::lock_guard<std::mutex> l(mu);
++    if (have_glyphs) {  // the gamepad's button prompts come before the pack, and show whatever the pack's settings
++        auto g = glyphs.find(hash_new(raw, raw_size));
++        if (g == glyphs.end()) g = glyphs.find(hash_legacy(raw, w, h, fmt, decoded));
++        if (g != glyphs.end() && g->second.text && game_text) g = glyphs.end();
++        if (g != glyphs.end()) {
++            if (auto j = g->second.job.lock()) return j;
++            auto j = std::make_shared<Job>();
++            g->second.job = j;
++            Work wk;
++            wk.job = j;
++            wk.path = g->second.path;
++            wk.w = w;
++            wk.h = h;
++            wk.always = true;
++            post(std::move(wk));
++            return j;
++        }
++    }
++    if (have_glyphs && !patched.empty()) {
++        const u64 a = hash_new(raw, raw_size);
++        auto pt = patched.find(a);
++        if (pt == patched.end()) pt = patched.find(hash_legacy(raw, w, h, fmt, decoded));
++        if (pt != patched.end()) {
++            const File *base = nullptr;
++            if (have_pack && ui_on) {  // (the pack's image of it, where the pack is shown for menus)
++                auto f = files.find(new_hash ? a : hash_legacy(raw, w, h, fmt, decoded));
++                if (f == files.end() && !forced_hash) f = files.find(new_hash ? hash_legacy(raw, w, h, fmt, decoded) : a);
++                if (f != files.end()) base = &f->second;
++            }
++            if (auto j = pt->second.job.lock(); j && pt->second.on_pack == (base != nullptr)) return j;
++            auto j = std::make_shared<Job>();
++            pt->second.job = j;
++            pt->second.on_pack = base != nullptr;
++            Work wk;
++            wk.job = j;
++            wk.w = w;
++            wk.h = h;
++            wk.patches = pt->second.list;
++            wk.always = true;
++            if (base) wk.path = base->path, wk.flip = flip_png;
++            else wk.px.assign(decoded, decoded + (size_t)w * h);
++            post(std::move(wk));
++            return j;
++        }
++    }
++    if (!have_pack) return nullptr;
+     // the pack's hash first, then the other one (packs are not always labelled right, and a miss costs little)
+     u64 hv = new_hash ? hash_new(raw, raw_size) : hash_legacy(raw, w, h, fmt, decoded);
+     auto it = files.find(hv);
+@@ -513,4 +698,231 @@ void dump(const u8 *raw, u32 raw_size, u32 w, u32 h, u32 fmt, const u32 *decoded
+     post(std::move(wk));
+ }
+ 
++
++// ---- letter caches: the smaller text, whose sheets the game fills a letter at a time while it runs (RGBA textures
++// it writes on the CPU and moves into place with a display transfer). Redrawn from <game folder>/text/letters.png
++// (tools/make_text.py), each letter where the game put it: the game's own list of the letters a cache holds gives
++// each slot's character, the cache's object its grid.
++namespace {
++struct Letter { u32 x, y, w, h; float fx0 = 0, fy0 = 0, fx1 = 0, fy1 = 0; };  // (f: the fill's box, in the letter)
++std::mutex cmu;
++bool letters_tried = false;
++std::vector<u32> letters_px;  // RGBA top down (red: fill coverage, alpha: fill and outline)
++u32 letters_w = 0, letters_h = 0;
++std::unordered_map<u32, Letter> letters;          // by character code
++std::unordered_map<u32, u32> cache_src;           // a cache texture's guest paddr -> the buffer (vaddr) it comes from
++std::unordered_map<u32, u32> cache_obj;           // buffer vaddr -> the game's object for that cache
++std::atomic<u64> cache_ids{1ull << 56};
++
++bool in_linear(u32 a, u32 n = 4) { return a >= mem::LINEAR_BASE && a + n <= mem::LINEAR_BASE + mem::LINEAR_SIZE && a + n > a; }
++u32 rd32(u32 a) { u32 v = 0; if (in_linear(a)) memcpy(&v, gptr(a), 4); return v; }
++u16 rd16(u32 a) { u16 v = 0; if (in_linear(a, 2)) memcpy(&v, gptr(a), 2); return v; }
++
++void load_letters() {
++    letters_tried = true;
++    if (g_game.dir.empty()) return;
++    const std::string dir = g_game.dir + "/text/";
++    std::vector<u8> png = read_file(dir + "letters.png");
++    std::ifstream t(fs::path(dir + "letters.txt"));
++    if (png.empty() || !t) return;
++    int w, h, n;
++    u8 *p = stbi_load_from_memory(png.data(), (int)png.size(), &w, &h, &n, 4);
++    if (!p) return;
++    letters_px.assign((const u32 *)p, (const u32 *)p + (size_t)w * h);
++    stbi_image_free(p);
++    letters_w = w;
++    letters_h = h;
++    std::string line;
++    while (std::getline(t, line)) {
++        u32 c, x, y, lw, lh;
++        if (line.empty() || line[0] == '#' || sscanf(line.c_str(), "%u %u %u %u %u", &c, &x, &y, &lw, &lh) != 5) continue;
++        if (x + lw > letters_w || y + lh > letters_h || !lw || !lh) continue;
++        Letter L{x, y, lw, lh};
++        u32 a0 = lw, b0 = lh, a1 = 0, b1 = 0;  // the fill (red) without the outline: what is matched to the game's
++        for (u32 yy = 0; yy < lh; yy++)
++            for (u32 xx = 0; xx < lw; xx++)
++                if ((letters_px[(size_t)(y + yy) * letters_w + x + xx] & 255) > 128)
++                    a0 = std::min(a0, xx), b0 = std::min(b0, yy), a1 = std::max(a1, xx + 1), b1 = std::max(b1, yy + 1);
++        if (a1 <= a0 || b1 <= b0) a0 = 0, b0 = 0, a1 = lw, b1 = lh;
++        L.fx0 = (float)a0, L.fy0 = (float)b0, L.fx1 = (float)a1, L.fy1 = (float)b1;
++        letters[c] = L;
++    }
++    LOG("texpack: %zu letters for the letter caches\n", letters.size());
++}
++
++// the cache's object: holds the buffer at +0x0c, the grid's columns at +0x2c, a cell's width at +0x6c and height at
++// +0x70, its list of letters at +0x98 (entries at +8, their size at +0xc, their count at +0x10)
++bool valid_obj(u32 o, u32 buf) {
++    if (!in_linear(o, 0xa0) || rd32(o + 0xc) != buf) return false;
++    const u32 cols = rd32(o + 0x2c), cw = rd32(o + 0x6c), ch = rd32(o + 0x70), tbl = rd32(o + 0x98);
++    if (!cols || cols > 64 || cw < 4 || cw > 64 || ch < 4 || ch > 64 || !in_linear(tbl, 0x14)) return false;
++    const u32 st = rd32(tbl + 0xc), n = rd32(tbl + 0x10);
++    return (st == 4 || st == 8) && n && n <= 4096 && in_linear(rd32(tbl + 8), n * st);
++}
++u32 find_obj(u32 buf) {
++    auto it = cache_obj.find(buf);
++    if (it != cache_obj.end() && valid_obj(it->second, buf)) return it->second;
++    // (near the buffer: the object is made with it, and memory far from it may not be mapped)
++    const u32 lo = std::max(mem::LINEAR_BASE + 0xc, (buf & ~3u) - 0x100000), hi = std::min(mem::LINEAR_BASE + mem::LINEAR_SIZE - 4, (buf & ~3u) + 0x100000);
++    for (u32 a = lo; a < hi; a += 4)
++        if (rd32(a) == buf && valid_obj(a - 0xc, buf)) return cache_obj[buf] = a - 0xc;
++    cache_obj.erase(buf);
++    return 0;
++}
++}  // namespace
++
++void cache_note(u32 in_vaddr, u32 out_paddr) {
++    std::lock_guard<std::mutex> l(cmu);
++    if (!letters_tried) load_letters();
++    if (letters.empty()) return;
++    cache_src[out_paddr] = in_vaddr;
++}
++
++std::shared_ptr<Job> find_cache(u32 paddr, u32 w, u32 h, u32 fmt, const u32 *decoded) {
++    if (game_text) return nullptr;
++    std::lock_guard<std::mutex> l(cmu);
++    if (letters.empty() || fmt != 0 || w > 1024 || h > 1024) return nullptr;
++    auto src = cache_src.find(paddr);
++    if (src == cache_src.end()) return nullptr;
++    const u32 o = find_obj(src->second);
++    if (!o) return nullptr;
++    const u32 cols = rd32(o + 0x2c), cw = rd32(o + 0x6c), ch = rd32(o + 0x70), tbl = rd32(o + 0x98);
++    const u32 base = rd32(tbl + 8), st = rd32(tbl + 0xc), n = rd32(tbl + 0x10);
++    constexpr u32 K = 4;
++    const u32 W = w * K, H = h * K;
++    auto img = std::make_shared<Image>();
++    img->id = cache_ids++;
++    img->w = W;
++    img->h = H;
++    img->ul = 2;
++    img->always = true;
++    img->px.resize((size_t)W * H);
++    // the game's texels top down
++    auto texel = [&](u32 x, u32 y) { return decoded[(size_t)(h - 1 - y) * w + x]; };
++    // first the game's own picture, enlarged (bilinear): what is not redrawn stays as it was
++    for (u32 y = 0; y < H; y++) {
++        const float fy = std::clamp(((float)y + 0.5f) / K - 0.5f, 0.0f, (float)h - 1);
++        const u32 y0 = (u32)fy, y1 = std::min(h - 1, y0 + 1);
++        const float wy = fy - y0;
++        for (u32 x = 0; x < W; x++) {
++            const float fx = std::clamp(((float)x + 0.5f) / K - 0.5f, 0.0f, (float)w - 1);
++            const u32 x0 = (u32)fx, x1 = std::min(w - 1, x0 + 1);
++            const float wx = fx - x0;
++            const u32 a = texel(x0, y0), b = texel(x1, y0), c = texel(x0, y1), d = texel(x1, y1);
++            u32 out = 0;
++            for (u32 s = 0; s < 32; s += 8) {
++                const float v = ((a >> s & 255) * (1 - wx) + (b >> s & 255) * wx) * (1 - wy) + ((c >> s & 255) * (1 - wx) + (d >> s & 255) * wx) * wy;
++                out |= (u32)std::lround(v) << s;
++            }
++            img->px[(size_t)(H - 1 - y) * W + x] = out;
++        }
++    }
++    // one size for every letter of the cache (each fitted to its own box looked uneven): the game's capitals and
++    // digits over ours, the middle one
++    // sizes are matched by the letters' fill (bright, opaque), without the outline: the game's outline is thinner
++    auto is_fill = [](u32 p) { return (p >> 24) > 128 && std::max({p & 255, p >> 8 & 255, p >> 16 & 255}) > 100; };
++    std::vector<float> ks;
++    for (int pass = 0; pass < 2 && ks.empty(); pass++)  // (all letters only when there is no capital nor digit)
++        for (u32 i = 0; i < n; i++) {
++            const u32 code = rd16(base + i * st);
++            if (!pass && !((code >= 'A' && code <= 'Z') || (code >= '0' && code <= '9'))) continue;
++            auto lt = letters.find(code);
++            if (lt == letters.end()) continue;
++            const u32 cx = (i % cols) * cw, cy = (i / cols) * ch;
++            if (cx + cw > w || cy + ch > h) continue;
++            u32 top = ch, bot = 0;
++            for (u32 y = 0; y < ch; y++)
++                for (u32 x = 0; x < cw; x++)
++                    if (is_fill(texel(cx + x, cy + y))) top = std::min(top, y), bot = std::max(bot, y + 1);
++            if (bot > top) ks.push_back((float)(bot - top) * K / (lt->second.fy1 - lt->second.fy0));
++        }
++    if (ks.empty()) return nullptr;
++    std::nth_element(ks.begin(), ks.begin() + ks.size() / 2, ks.end());
++    // (the redrawn letters a touch under the game's own size, which reads as the same size: RECOMP_TEXT_SCALE)
++    static const float text_scale = getenv("RECOMP_TEXT_SCALE") ? (float)atof(getenv("RECOMP_TEXT_SCALE")) : 0.92f;
++    const float kcache = ks[ks.size() / 2] * text_scale;
++    u32 drawn = 0;
++    for (u32 i = 0; i < n; i++) {
++        const u32 code = rd16(base + i * st);
++        auto lt = letters.find(code);
++        if (lt == letters.end()) continue;
++        const u32 cx = (i % cols) * cw, cy = (i / cols) * ch;
++        if (cx + cw > w || cy + ch > h) continue;
++        // the game's letter: its ink's box, its fill and outline colours
++        u32 x0 = cw, y0 = ch, x1 = 0, y1 = 0, amax = 0, fillc = 0, linec = 0;
++        u32 gx0 = cw, gy0 = ch, gx1 = 0, gy1 = 0;  // its fill's box
++        int best = -1, worst = 1 << 30;
++        for (u32 y = 0; y < ch; y++)
++            for (u32 x = 0; x < cw; x++) {
++                const u32 p = texel(cx + x, cy + y), a = p >> 24;
++                if (a <= 8) continue;
++                amax = std::max(amax, a);
++                if (a > 128) x0 = std::min(x0, x), y0 = std::min(y0, y), x1 = std::max(x1, x + 1), y1 = std::max(y1, y + 1);
++                if (is_fill(p)) gx0 = std::min(gx0, x), gy0 = std::min(gy0, y), gx1 = std::max(gx1, x + 1), gy1 = std::max(gy1, y + 1);
++                if (a > 200) {
++                    const int lum = (int)(p & 255) + (int)(p >> 8 & 255) + (int)(p >> 16 & 255);
++                    if (lum > best) best = lum, fillc = p;
++                    if (lum < worst) worst = lum, linec = p;
++                }
++            }
++        if (x1 <= x0 || y1 <= y0 || best < 0) continue;
++        if (gx1 <= gx0 || gy1 <= gy0) gx0 = x0, gy0 = y0, gx1 = x1, gy1 = y1;
++        const Letter &g = lt->second;
++        const float bw = (float)(x1 - x0) * K, bh = (float)(y1 - y0) * K;
++        // the cache's size, shrunk only for a letter that would leave its cell; its foot on the game's letter's
++        // (its top for signs that hang from the top of the line), centred across
++        // (across: the cache's size, the font having the game's widths; up: the game's letter's own height, within
++        // 15% of it, the font's ascenders and descenders being a little longer than the game's)
++        (void)bw, (void)bh;
++        const float kw = std::min(kcache, (float)cw * K / g.w);
++        const float gh = (float)(gy1 - gy0) * K, fh = g.fy1 - g.fy0;
++        const float kh = std::min(std::clamp(gh / fh * text_scale, 0.85f * kcache, 1.15f * kcache), (float)ch * K / g.h);
++        const float tw = g.w * kw, th = g.h * kh;
++        const bool hang = code == '\'' || code == '"' || code == '`' || code == '^' || code == '*';
++        const float ox = std::clamp((cx + (gx0 + gx1) * 0.5f) * K - (g.fx0 + g.fx1) * 0.5f * kw, (float)cx * K, (float)(cx + cw) * K - tw);
++        const float oy = std::clamp(hang ? (cy + gy0) * K - g.fy0 * kh : (cy + gy1) * K - g.fy1 * kh, (float)cy * K, (float)(cy + ch) * K - th);
++        // clear the cell, then the letter
++        for (u32 y = cy * K; y < (cy + ch) * K; y++)
++            for (u32 x = cx * K; x < (cx + cw) * K; x++) img->px[(size_t)(H - 1 - y) * W + x] = linec & 0xffffff;
++        for (u32 y = (u32)std::max(0.0f, oy); y < std::min((float)(cy + ch) * K, oy + th); y++)
++            for (u32 x = (u32)std::max(0.0f, ox); x < std::min((float)(cx + cw) * K, ox + tw); x++) {
++                const float sx = std::clamp((x + 0.5f - ox) / kw - 0.5f, 0.0f, (float)g.w - 1);
++                const float sy = std::clamp((y + 0.5f - oy) / kh - 0.5f, 0.0f, (float)g.h - 1);
++                const u32 ax = (u32)sx, ay = (u32)sy, bx = std::min(g.w - 1, ax + 1), by = std::min(g.h - 1, ay + 1);
++                const float fx = sx - ax, fy = sy - ay;
++                auto at = [&](u32 px, u32 py) { return letters_px[(size_t)(g.y + py) * letters_w + g.x + px]; };
++                float f = 0, a = 0;
++                const u32 q[4] = {at(ax, ay), at(bx, ay), at(ax, by), at(bx, by)};
++                const float k[4] = {(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy};
++                for (int j = 0; j < 4; j++) f += (q[j] & 255) * k[j], a += (q[j] >> 24) * k[j];
++                if (a < 0.5f) continue;
++                const float t = std::min(1.0f, f / a);
++                u32 out = 0;
++                for (u32 s = 0; s < 24; s += 8)
++                    out |= (u32)std::lround((linec >> s & 255) + ((float)(fillc >> s & 255) - (float)(linec >> s & 255)) * t) << s;
++                out |= (u32)std::lround(a * amax / 255.0f) << 24;
++                img->px[(size_t)(H - 1 - y) * W + x] = out;
++            }
++        drawn++;
++    }
++    if (!drawn) return nullptr;
++    if (getenv("RECOMP_CACHE_DUMP")) {  // (debug: the cache as redrawn, and the game's, as PPM-like raw RGBA)
++        char name[64];
++        snprintf(name, sizeof name, "cache_%08x_%llu.rgba", paddr, (unsigned long long)img->id);
++        if (FILE *f = fopen(name, "wb")) {
++            fwrite(img->px.data(), 4, img->px.size(), f);
++            fclose(f);
++        }
++        snprintf(name, sizeof name, "cache_%08x_%llu_game.rgba", paddr, (unsigned long long)img->id);
++        if (FILE *f = fopen(name, "wb")) {
++            fwrite(decoded, 4, (size_t)w * h, f);
++            fclose(f);
++        }
++    }
++    auto j = std::make_shared<Job>();
++    j->img = img;
++    j->state = 1;
++    return j;
++}
++
+ }  // namespace texpack
+diff --git a/runtime/gpu/texpack.h b/runtime/gpu/texpack.h
+index 71de3ed..bdf0960 100644
+--- a/runtime/gpu/texpack.h
++++ b/runtime/gpu/texpack.h
+@@ -19,6 +19,7 @@ struct Image {
+     u64 id = 0;                // unique
+     u32 w = 0, h = 0, ul = 0;  // ul: log2 of its size over the game's texture (w == game w << ul)
+     std::vector<u32> px;       // RGBA, rows bottom up (as the decoded textures)
++    bool always = false;       // a button prompt: shown in menus too, whatever the "pack for menus" setting
+ };
+ struct Job {
+     std::atomic<int> state{0};  // 0 loading, 1 loaded, 2 failed
+@@ -31,6 +32,7 @@ extern bool (*gpu_made)(u32 paddr, u32 size);
+ void init();            // finds the pack (once the game is loaded); harmless to call again
+ bool active();          // a pack is loaded
+ bool dumping();
++void set_dump(bool on);  // dump new textures into <save>/texdump (unless RECOMP_TEXDUMP already does)
+ u64 generation();       // changes when the pack is reloaded (set_enabled)
+ void set_enabled(bool on);
+ bool enabled();
+@@ -42,6 +44,24 @@ bool present();         // a pack folder exists (whether or not it is switched o
+ std::shared_ptr<Job> find(const u8 *raw, u32 raw_size, u32 w, u32 h, u32 fmt, const u32 *decoded);
+ void dump(const u8 *raw, u32 raw_size, u32 w, u32 h, u32 fmt, const u32 *decoded);
+ 
++// Textures the game's profile hides ("hidetex": a menu's backdrop, so that the menu floats over the other screen):
++// they decode as fully transparent. The list is of hashes as a dump names them (either kind).
++void set_hidden(const std::vector<u64> &hashes);
++bool any_hidden();
++// The kind of gamepad connected ("xbox", "playstation", "" for none or one with the 3DS's own labels): the game's
++// button icons are replaced with that gamepad's, from <game folder>/glyphs/<kind>/.
++void set_pad(const std::string &kind);
++bool ui();            // replacements also in draws without a depth test (menus, text): a setting
++void set_ui(bool on);
++// on: the game's own text (or the pack's) instead of the text folder's sheets and the redrawn letter caches (a
++// profile's "gametext" rule, for screens where the redrawn text does not fit, such as the title screen)
++void set_game_text(bool on);
++// Letter caches (the smaller text, filled a letter at a time): cache_note on each display transfer (the buffer's
++// virtual address, where it goes); find_cache gives a cache texture redrawn from <game folder>/text/letters.png.
++void cache_note(u32 in_vaddr, u32 out_paddr);
++std::shared_ptr<Job> find_cache(u32 paddr, u32 w, u32 h, u32 fmt, const u32 *decoded);
++bool is_hidden(const u8 *raw, u32 raw_size, u32 w, u32 h, u32 fmt, const u32 *decoded);
++
+ // the two hashes Azahar names textures with (exposed for tests)
+ u64 hash_new(const u8 *raw, u32 raw_size);
+ u64 hash_legacy(const u8 *raw, u32 w, u32 h, u32 fmt, const u32 *decoded);
+diff --git a/runtime/gpu/texture.cpp b/runtime/gpu/texture.cpp
+index 7b60661..5ed7e55 100644
+--- a/runtime/gpu/texture.cpp
++++ b/runtime/gpu/texture.cpp
+@@ -213,14 +213,36 @@ const TexEntry *texcache_get(u32 addr, u32 w, u32 h, u32 fmt, u32 levels) {
+         g_tex_decode_ms += now_ms() - t0;
+         g_tex_decodes++;
+     }
++    if ((decode || regen) && (e.hidden || texpack::any_hidden()) && w >= 8 && h >= 8) {
++        const u32 l0 = texture_level_bytes(w, h, fmt);
++        if (e.hidden && !decode) {  // (its texels again, to tell what it is and in case it is shown again)
++            u32 off = 0;
++            for (u32 l = 0; l < levels; l++) {
++                TexImage &im = e.lv[l];
++                if (im.w >= 8 && im.h >= 8) texture_decode(p + off, im.w, im.h, fmt, im.data.data());
++                off += texture_level_bytes(im.w, im.h, fmt);
++            }
++        }
++        const bool hide = texpack::is_hidden(p, l0, w, h, fmt, e.lv[0].data.data());
++        if (hide != e.hidden || hide) raster_flush();
++        e.hidden = hide;
++        if (hide)
++            for (auto &l : e.lv) std::fill(l.data.begin(), l.data.end(), 0u);
++    }
+     if (decode || regen) {
++        // (the old job is held until the lookup is done: find() hands back the same image while something holds it,
++        // instead of reading the file again after a generation change)
++        const auto old_job = std::move(e.job);
+         e.rep = nullptr;
+         e.job = nullptr;
+         e.pack_gen = texpack::generation();
+-        if (w >= 8 && h >= 8 && (texpack::active() || texpack::dumping()) &&
++        if (w >= 8 && h >= 8 && !e.hidden) e.job = texpack::find_cache(addr, w, h, fmt, e.lv[0].data.data());
++        if (e.job) {
++            e.rep = e.job->img.get();
++        } else if (w >= 8 && h >= 8 && !e.hidden && (texpack::active() || texpack::dumping()) &&
+             !(texpack::gpu_made && texpack::gpu_made(addr, e.size))) {
+             const u32 l0 = texture_level_bytes(w, h, fmt);
+-            if (decode) texpack::dump(p, l0, w, h, fmt, e.lv[0].data.data());
++            texpack::dump(p, l0, w, h, fmt, e.lv[0].data.data());  // (once per texture: on a regeneration too)
+             e.job = texpack::find(p, l0, w, h, fmt, e.lv[0].data.data());
+             if (e.job && e.job->state == 1) e.rep = e.job->img.get();
+         }
+diff --git a/runtime/gpu/transfer.cpp b/runtime/gpu/transfer.cpp
+index ab749c5..7f149ce 100644
+--- a/runtime/gpu/transfer.cpp
++++ b/runtime/gpu/transfer.cpp
+@@ -172,6 +172,9 @@ void display_transfer(u32 in_paddr, u32 out_paddr, u32 in_dims, u32 out_dims, u3
+     }
+     const u32 in_w = in_dims & 0xffff, in_h = in_dims >> 16;
+     const u32 out_w0 = out_dims & 0xffff, out_h0 = out_dims >> 16;
++    // GPU_XFERLOG=1: every display transfer (debugging: where a texture's pixels come from)
++    static const bool xferlog = getenv("GPU_XFERLOG");
++    if (xferlog) LOG("gpu xfer: %08x %ux%u -> %08x %ux%u flags %08x\n", in_paddr, in_w, in_h, out_paddr, out_w0, out_h0, flags);
+     if (!in_w || !in_h || !out_w0 || !out_h0) return;
+     const bool flip = flags & 1, crop = (flags >> 2) & 1;
+     const u32 in_fmt = (flags >> 8) & 7, out_fmt = (flags >> 12) & 7;
+diff --git a/runtime/gpu/vk_shaders.h b/runtime/gpu/vk_shaders.h
+index b2e9eea..1f1ef91 100644
+--- a/runtime/gpu/vk_shaders.h
++++ b/runtime/gpu/vk_shaders.h
+@@ -298,7 +298,7 @@ uvec4 g_decode_bytes(uint f, uint p0, uint p1, uint p2, uint p3) {
+         B[oo] = uint8_t(v & 255u); B[oo + 1u] = uint8_t((v >> 8) & 255u); } }
+ )";
+ 
+-// upright display image: p = texture width, rows used, flip (bit 0) and black keyed out (bit 1), first row
++// upright display image: p = texture width, rows used, flip (bit 0), black keyed out (bit 1), green keyed out (bit 2), first row
+ static const char *const kVkRotGLSL = R"(
+ layout(set = 0, binding = 4, rgba8) uniform readonly image2D src;
+ layout(std430, set = 0, binding = 0) writeonly buffer B0 { uint dst[]; };
+@@ -313,6 +313,19 @@ void main() {
+         a = min(255u, a * 17u / 10u);
+         a = min(a, uint(clamp((int(max(b.r, max(b.g, b.b))) - 3) * 64, 0, 255)));
+     }
++    // (keyed: the screen is drawn edge to edge, so what is not backdrop is solid; the alpha the game left in its
++    // target is how its blending wrote it, and would show the picture through the HUD's bars)
++    if ((p.z & 4u) != 0u) a = 255u;
++    // ("strict", 8: only the hue of a flat backdrop, next to no blue and little red, and only clear green fades:
++    // a green-skinned character over it stays solid)
++    const bool strict = (p.z & 8u) != 0u;
++    if ((p.z & 4u) != 0u && b.g >= 40u && (!strict || (b.r <= 48u && b.b <= 24u))) {
++        // the green backdrop keyed out: clear green (well above red and blue) goes; what is only partly green (a
++        // picture the game fades over the backdrop, a shadow) stays, see-through by how green it is
++        const int d = int(b.g) - int(max(b.r, b.b));
++        if (d >= 80) a = 1u;  // (1: keyed, its colour still read by the profile's samples)
++        else if (strict ? d > 50 : d > 30) a = max(33u, a * uint(80 - d) / (strict ? 30u : 50u));  // (over 32: still counted by the samples)
++    }
+     dst[gid.y * p.y + gid.x] = b.r | (b.g << 8) | (b.b << 16) | (a << 24);
+ }
+ )";
+diff --git a/runtime/gpu/vk_texfilter.cpp b/runtime/gpu/vk_texfilter.cpp
+index fece038..74c6c62 100644
+--- a/runtime/gpu/vk_texfilter.cpp
++++ b/runtime/gpu/vk_texfilter.cpp
+@@ -185,6 +185,46 @@ void main() {
+ }
+ )";
+ 
++// text and other one- or two-channel textures (luminance / alpha formats: glyph sheets): Catmull-Rom, then the edges
++// steepened around their midpoints, so that glyphs come out with clean outlines instead of a blur (a flat area,
++// such as a half transparent box, is left as it is)
++const char *const kTfText = R"(
++float tf_cr(float x) {
++    x = abs(x);
++    return x < 1.0 ? (1.5 * x - 2.5) * x * x + 1.0 : x < 2.0 ? ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0 : 0.0;
++}
++float tf_edge(float v, float lo, float hi) {
++    if (hi - lo < 0.25) return v;
++    return lo + (hi - lo) * smoothstep(0.22, 0.78, (v - lo) / (hi - lo));
++}
++void main() {
++    TF_RECT(P.dw, P.dh);
++    const vec2 p = (vec2(gid) + 0.5) / float(P.factor) - 0.5;
++    const vec2 fl = floor(p), f = p - fl;
++    const ivec2 b = ivec2(fl);
++    vec3 rgb = vec3(0.0);
++    float cs = 0.0, as = 0.0, ws = 0.0;
++    vec4 lo = vec4(1.0), hi = vec4(0.0);
++    for (int j = 0; j < 4; j++)
++        for (int i = 0; i < 4; i++) {
++            const vec4 c = tf_fetch(b + ivec2(i - 1, j - 1));
++            const float w = tf_cr(float(i - 1) - f.x) * tf_cr(float(j - 1) - f.y), wc = w * (c.a + kEps);
++            rgb += c.rgb * wc;
++            cs += wc;
++            as += c.a * w;
++            ws += w;
++            if (i >= 1 && i <= 2 && j >= 1 && j <= 2) {
++                lo = min(lo, c);
++                hi = max(hi, c);
++            }
++        }
++    vec4 o = vec4(abs(cs) > 1e-4 ? rgb / cs : lo.rgb, ws > 1e-4 ? as / ws : lo.a);
++    o = clamp(o, lo, hi);
++    o = vec4(tf_edge(o.r, lo.r, hi.r), tf_edge(o.g, lo.g, hi.g), tf_edge(o.b, lo.b, hi.b), tf_edge(o.a, lo.a, hi.a));
++    imageStore(dst, ivec2(gid), o);
++}
++)";
++
+ // mip level: alpha-weighted 2x2 average (src: the level above)
+ const char *const kTfDown = R"(
+ void main() {
+@@ -208,7 +248,7 @@ void main() {
+ 
+ const char *vk_texfilter_glsl(VkTfKernel k) {
+     static std::string src[kVkTfKernCount];
+-    const char *body[kVkTfKernCount] = {kTfSharp, kTfSmooth, kTfDown};
++    const char *body[kVkTfKernCount] = {kTfSharp, kTfSmooth, kTfDown, kTfText};
+     if (src[k].empty()) src[k] = std::string(kTfCommon) + body[k];
+     return src[k].c_str();
+ }
+diff --git a/runtime/gpu/vk_texfilter.h b/runtime/gpu/vk_texfilter.h
+index 8e93f68..9f92ff3 100644
+--- a/runtime/gpu/vk_texfilter.h
++++ b/runtime/gpu/vk_texfilter.h
+@@ -5,7 +5,7 @@
+ 
+ namespace gpu {
+ enum VkTexFilter { kVkTfOff = 0, kVkTfSharp = 1, kVkTfSmooth = 2, kVkTfCount = 3 };
+-enum VkTfKernel { kVkTfKernSharp = 0, kVkTfKernSmooth = 1, kVkTfKernDown = 2, kVkTfKernCount = 3 };
++enum VkTfKernel { kVkTfKernSharp = 0, kVkTfKernSmooth = 1, kVkTfKernDown = 2, kVkTfKernText = 3, kVkTfKernCount = 4 };
+ // The compute shader of a kernel: input texture2D at binding 0 (texelFetch), output rgba8 image2D at binding 1, the
+ // rectangles (uvec4 x, y, w, h; one per z of the grid) at binding 2, the parameters TFP (sw, sh, dw, dh, wrap_s,
+ // wrap_t, factor, pad) as push constants; 16x16 work groups.
+diff --git a/runtime/gpu/vulkan.cpp b/runtime/gpu/vulkan.cpp
+index 7782991..b710365 100644
+--- a/runtime/gpu/vulkan.cpp
++++ b/runtime/gpu/vulkan.cpp
+@@ -574,8 +574,11 @@ void tf_dispatch(VkCommandBuffer cb, VkTfKernel k, VkImageView in, VkImageView o
+ // the upscaling of src (level 0, w x h) by factor (2 or 4) into level 0 of dst, then dst's levels 1..log2(factor)-1
+ // by alpha-aware 2x2 reduction; as texfilter_encode (rects: source texels, all if none; mid: the sharp filter's 2x
+ // image at 4x, a partial update needing the previous one's). False without the kernels.
++// luminance / alpha formats (LA8, L8, A8, LA4, L4, A4): the game's glyph sheets, upscaled by the text kernel
++static const bool tf_no_text = getenv("GPU_TF_NOTEXT") != nullptr;
++inline bool tf_text_format(u32 fmt) { return fmt >= 5 && fmt <= 11 && fmt != 6 && !tf_no_text; }
+ bool tf_encode(int mode, Img &src, Img &dst, Img *mid, u32 factor, u32 wrap_s, u32 wrap_t, const TfRect *rects = nullptr,
+-               u32 nrects = 0) {
++               u32 nrects = 0, bool text = false) {
+     if (!tf_ok || (factor != 2 && factor != 4)) return false;
+     const u32 w = src.w, h = src.h;
+     const TfRect all = {0, 0, w, h};
+@@ -587,9 +590,9 @@ bool tf_encode(int mode, Img &src, Img &dst, Img *mid, u32 factor, u32 wrap_s, u
+     barrier(cb);
+     VkImageView top = level_view(dst, 0);
+     ImgP tmp;
+-    if (mode == kVkTfSmooth) {
++    if (mode == kVkTfSmooth || text) {
+         const TFP p = {w, h, w * factor, h * factor, wrap_s, wrap_t, factor, 0};
+-        tf_dispatch(cb, kVkTfKernSmooth, src.view, top, p, rects, nrects, factor, 1);
++        tf_dispatch(cb, text ? kVkTfKernText : kVkTfKernSmooth, src.view, top, p, rects, nrects, factor, 1);
+     } else {
+         // 2x, or 2x twice through the intermediate image mid
+         if (factor == 4 && !mid) {
+@@ -943,7 +946,10 @@ int tf_mode = 0;
+ u64 flush_no = 0;
+ size_t tf_bytes = 0;                      // upscaled textures' memory
+ constexpr size_t kTfBudget = 512u << 20;  // beyond: least recently used ones evicted, else no more upscaling
+-constexpr size_t kPackBudget = 1536u << 20;  // texture pack images: beyond, those not used lately are dropped
++constexpr size_t kPackBudget = (size_t)4096 << 20;  // texture pack images: beyond, those not used lately are dropped
++size_t pack_bytes = 0;                    // texture pack images' memory (counted apart: a large pack must not use up
++                                          // the upscaled textures' budget, nor be dropped to make room for them)
++u32 pack_dropped = 0;
+ u32 st_replaced = 0;
+ // box filter to half the size (each side at least 1)
+ void tp_halve(const std::vector<u32> &src, u32 w, u32 h, std::vector<u32> &dst) {
+@@ -965,16 +971,16 @@ double st_upload_ms = 0, st_upscale_ms = 0;
+ 
+ 
+ // upscale factor of a texture (0: not upscaled): 4x at internal scales above 2, else 2x, up to 1024x1024; never
+-// lookup / gradient tables (thin or tiny) or HILO8 (vectors, not colours)
++// lookup / gradient tables (thin or tiny; a wide strip 32 texels high or more is a line of text) or HILO8 (vectors, not colours)
+ u32 tf_factor(const TexEntry *e) {
+     const u32 w = e->w, h = e->h, n = w * h;
+-    if (e->fmt == 6 || n < 256 || w >= 8 * h || h >= 8 * w || n > 1024 * 1024) return 0;
++    if (e->fmt == 6 || n < 256 || ((w >= 8 * h || h >= 8 * w) && std::min(w, h) < 32) || n > 1024 * 1024) return 0;
+     return S > 2 ? 4 : 2;
+ }
+ u32 tf_wrap(u32 wrap) { return wrap == 2 || wrap == 6 || wrap == 7 ? 1 : wrap == 3 ? 2 : 0; }
+ void tf_drop_all() {
+     tex_cache.clear();
+-    tf_bytes = 0;
++    tf_bytes = pack_bytes = 0;
+ }
+ 
+ // The 8x8 tiles of an image (w x h texels) that differ between prev and cur, grown by one tile (the filters read up
+@@ -1062,7 +1068,7 @@ void verify_partial(const TexEntry *e, const VTex &m, u32 f, u32 u, u32 wraps) {
+     upload_levels(e, 1, *src);
+     ImgP mid = m.mid ? make_img(w * 2, h * 2, VK_FORMAT_R8G8B8A8_UNORM, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT)
+                      : nullptr;
+-    tf_encode(tf_mode, *src, *t, mid.get(), f, wraps & 3, wraps >> 2);
++    tf_encode(tf_mode, *src, *t, mid.get(), f, wraps & 3, wraps >> 2, nullptr, 0, tf_text_format(e->fmt));
+     VkCommandBuffer cb = rec();
+     barrier(cb);
+     VkImageCopy c{};
+@@ -1097,22 +1103,28 @@ void verify_partial(const TexEntry *e, const VTex &m, u32 f, u32 u, u32 wraps) {
+ }
+ 
+ // up: the unit sampling it, if it may be upscaled (2D / projected textures); *ul: log2 of the upscale factor
++bool draw_2d = false;  // the draw being set up has no depth test (an interface: "texture pack for menus" may be off)
++
+ const Img *get_texture(const TexEntry *e, const TexUnitState *up = nullptr, u32 *ul = nullptr) {
+     if (ul) *ul = 0;
+     if (!e || e->lv.empty() || e->lv[0].data.empty()) return nullptr;
++    const u64 ehash = e->hash ^ (e->hidden ? 0x9e3779b97f4a7c15ull : 0);  // (hidden: other texels, same memory)
+     char key[64];
+     snprintf(key, sizeof key, "%08x:%u:%u:%u:%u", e->addr, e->w, e->h, e->fmt, e->levels);
+     VTex &m = tex_cache[key];
+     const int want = up ? tf_mode : 0;
+-    const texpack::Image *rep = up && ul ? e->rep : nullptr;
++    // (with "pack for menus and text" off: none in draws without a depth test, nor for text-like textures anywhere,
++// such as the battle menu's prerendered lines, drawn with a depth test)
++    const texpack::Image *rep =
++        up && ul && e->rep && (e->rep->always || texpack::ui() || !(draw_2d || tf_text_format(e->fmt))) ? e->rep : nullptr;
+     const u64 rep_id = rep ? rep->id : 0;
+-    if (m.tex && m.hash == e->hash && m.req == want && m.rep == rep_id) {
++    if (m.tex && m.hash == ehash && m.req == want && m.rep == rep_id) {
+         m.last_use = flush_no;
+         if (ul) *ul = m.ul;
+         return m.tex.get();
+     }
+     const double t0 = log_timing ? now_ms() : 0;
+-    const bool changed = m.tex && m.hash != e->hash;
++    const bool changed = m.tex && m.hash != ehash;
+     if (changed) m.changes++;
+     m.last_use = flush_no;
+     u32 nl = 0;
+@@ -1139,14 +1151,22 @@ const Img *get_texture(const TexEntry *e, const TexUnitState *up = nullptr, u32
+                 src = &mips[l - 1];
+             }
+         }
+-        if (tf_bytes + total > kPackBudget)
++        if (pack_bytes + total > kPackBudget) {
+             for (auto it = tex_cache.begin(); it != tex_cache.end();)
+-                if (&it->second != &m && it->second.bytes && it->second.last_use + 120 < flush_no) {
+-                    tf_bytes -= it->second.bytes;
++                if (&it->second != &m && it->second.rep && it->second.bytes && it->second.last_use + 120 < flush_no) {
++                    pack_bytes -= it->second.bytes;
+                     it = tex_cache.erase(it);
++                    pack_dropped++;
+                 } else {
+                     ++it;
+                 }
++            static u64 told;
++            if (flush_no - told > 3600 || !told) {
++                told = flush_no;
++                LOG("gpu vulkan: texture pack images over %zu MB: %u dropped so far (they load again when used)\n",
++                    kPackBudget >> 20, pack_dropped);
++            }
++        }
+         ImgP t = make_img(rep->w, rep->h, VK_FORMAT_R8G8B8A8_UNORM, levels, kTexUsage);
+         const Slice s = arena(total);
+         std::vector<VkBufferImageCopy> cp;
+@@ -1163,15 +1183,15 @@ const Img *get_texture(const TexEntry *e, const TexUnitState *up = nullptr, u32
+         VkCommandBuffer cb = rec();
+         barrier(cb);
+         vkCmdCopyBufferToImage(cb, s.buf->b, t->img, VK_IMAGE_LAYOUT_GENERAL, (u32)cp.size(), cp.data());
+-        tf_bytes -= m.bytes;
++        (m.rep ? pack_bytes : tf_bytes) -= m.bytes;
+         m.tex = t;
+         m.bytes = total;
+-        tf_bytes += total;
++        pack_bytes += total;
+         m.ul = k;
+         m.req = want;
+         m.rep = rep_id;
+         m.wraps = wraps;
+-        m.hash = e->hash;
++        m.hash = ehash;
+         m.src = m.mid = nullptr;
+         m.prev.clear();
+         m.prev.shrink_to_fit();
+@@ -1201,7 +1221,7 @@ const Img *get_texture(const TexEntry *e, const TexUnitState *up = nullptr, u32
+                 VkCommandBuffer cb = rec();
+                 barrier(cb);
+                 vkCmdCopyBufferToImage(cb, sb.buf->b, m.src->img, VK_IMAGE_LAYOUT_GENERAL, (u32)cp.size(), cp.data());
+-                tf_encode(tf_mode, *m.src, *m.tex, m.mid.get(), f, wraps & 3, wraps >> 2, rc.data(), (u32)rc.size());
++                tf_encode(tf_mode, *m.src, *m.tex, m.mid.get(), f, wraps & 3, wraps >> 2, rc.data(), (u32)rc.size(), tf_text_format(e->fmt));
+                 std::vector<VkImageCopy> ic;  // the game's level 0
+                 for (const TfRect &r : rc) {
+                     VkImageCopy c{};
+@@ -1217,7 +1237,7 @@ const Img *get_texture(const TexEntry *e, const TexUnitState *up = nullptr, u32
+                                ic.data());
+                 if (tf_verify) verify_partial(e, m, f, u, wraps);
+             }
+-            m.hash = e->hash;
++            m.hash = ehash;
+             if (ul) *ul = u;
+             if (g_stats) LOG("gpu vulkan: texture %08x %ux%u: %u tiles upscaled again\n", e->addr, w, h, nt);
+             if (log_timing) {
+@@ -1236,13 +1256,13 @@ const Img *get_texture(const TexEntry *e, const TexUnitState *up = nullptr, u32
+         }
+         m.win_changes++;
+     }
+-    tf_bytes -= m.bytes;
++    (m.rep ? pack_bytes : tf_bytes) -= m.bytes;
+     m.bytes = 0;
+     m.ul = 0;
+     m.req = want;
+     m.rep = 0;
+     m.wraps = wraps;
+-    m.hash = e->hash;
++    m.hash = ehash;
+     m.src = m.mid = nullptr;
+     m.prev.clear();
+     m.prev.shrink_to_fit();
+@@ -1253,7 +1273,7 @@ const Img *get_texture(const TexEntry *e, const TexUnitState *up = nullptr, u32
+     if (keep) bytes += (size_t)w * h * 4 * (tf_mode == kVkTfSharp && f == 4 ? 5 : 1);
+     if (f && tf_bytes + bytes > kTfBudget) {
+         for (auto it = tex_cache.begin(); it != tex_cache.end();)
+-            if (it->second.bytes && it->second.last_use + 120 < flush_no) {
++            if (it->second.bytes && !it->second.rep && it->second.last_use + 120 < flush_no) {
+                 tf_bytes -= it->second.bytes;
+                 it = tex_cache.erase(it);
+             } else {
+@@ -1269,7 +1289,7 @@ const Img *get_texture(const TexEntry *e, const TexUnitState *up = nullptr, u32
+         ImgP mid = keep && tf_mode == kVkTfSharp && f == 4
+                        ? make_img(w * 2, h * 2, VK_FORMAT_R8G8B8A8_UNORM, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT)
+                        : nullptr;
+-        tf_encode(tf_mode, *src, *t, mid.get(), f, wraps & 3, wraps >> 2);
++        tf_encode(tf_mode, *src, *t, mid.get(), f, wraps & 3, wraps >> 2, nullptr, 0, tf_text_format(e->fmt));
+         std::vector<VkImageCopy> ic;
+         for (u32 l = 0; l < nl; l++) {
+             const TexImage &im = e->lv[l];
+@@ -2314,7 +2334,7 @@ bool vk_init() {
+     tf_verify = getenv("GPU_TF_VERIFY") != nullptr;
+     // texture filters
+     {
+-        const char *tfname[kVkTfKernCount] = {"texture filter (sharp)", "texture filter (smooth)", "texture filter (levels)"};
++        const char *tfname[kVkTfKernCount] = {"texture filter (sharp)", "texture filter (smooth)", "texture filter (levels)", "texture filter (text)"};
+         tf_ok = true;
+         for (int i = 0; i < kVkTfKernCount; i++)
+             tf_ok = (tf_pipe[i] = make_kernel(vk_texfilter_glsl((VkTfKernel)i), tfname[i], tf_layout)) && tf_ok;
+@@ -2666,6 +2686,7 @@ void vk_flush(const RTConfig &rt, const MBatch &mb) {
+         }
+         for (int f = 0; f < 5; f++) pr.fv[f] = black->view;
+         if (ds.need_shade) {
++            draw_2d = !ds.depth_test;
+             for (int k = 0; k < 3; k++) {
+                 const TexUnitState &t = ds.tex[k];
+                 if (!ds.need_tex[k] || t.null_tex) continue;
+@@ -3031,7 +3052,7 @@ void drop_displays(u32 paddr, u32 size, bool definite) {
+ // rows x TW (scaled) of a target as an upright image: TW its first columns (all of them, or fewer for a transfer
+ // keeping only those), from row row0 (1x)
+ void encode_rot(VkCommandBuffer cb, GRT &src, const Buf &dst, u32 rows, u32 TW, u32 flags, u32 row0) {
+-    const u32 key = key_black_bottom && rows == 320 * S ? 2 : 0;
++    const u32 key = rows == 320 * S ? (key_black_bottom || key_black.load(std::memory_order_relaxed) ? 2 : 0) | (key_green.load(std::memory_order_relaxed) ? 4 : 0) | (key_green_strict.load(std::memory_order_relaxed) ? 8 : 0) : 0;
+     const u32 prm[4] = {TW, rows, (flags & 1) | key, row0 * S};
+     dispatch(cb, K_ROT, {ki(4, *src.tex), kb(0, dst)}, prm, nullptr, rows, TW);
+ }
+diff --git a/runtime/gpu_iface.h b/runtime/gpu_iface.h
+index 168d211..5cc1dd8 100644
+--- a/runtime/gpu_iface.h
++++ b/runtime/gpu_iface.h
+@@ -2,12 +2,17 @@
+ #pragma once
+ #include "rt.h"
+ 
++#include <atomic>
+ #include <functional>
+ #include <string>
+ #include <vector>
+ 
+ namespace gpu {
+ void init();
++extern std::atomic<bool> key_black;  // the profile's "keyblack" holds: black is transparent in the bottom screen's picture
++extern std::atomic<bool> key_green;  // the profile's "keygreen" holds: green is transparent in the bottom screen's picture
++extern std::atomic<bool> key_green_strict;  // ("keygreen strict": only a flat backdrop's hue)
++extern std::atomic<bool> skip_post;  // the profile's "skippost" holds: full-screen self-filter passes are left out
+ void process_command_list(u32 paddr, u32 size_bytes);
+ void memory_fill(u32 start_paddr, u32 end_paddr, u32 value, u32 control);
+ void display_transfer(u32 in_paddr, u32 out_paddr, u32 in_dims, u32 out_dims, u32 flags);
+diff --git a/runtime/kernel.cpp b/runtime/kernel.cpp
+index c31d0b5..4e90e63 100644
+--- a/runtime/kernel.cpp
++++ b/runtime/kernel.cpp
+@@ -152,7 +152,23 @@ static void timeout_thread() {
+         u64 t = tq.q.begin()->first;
+         u64 n = now_ns();
+         if (t > n) {
+-            tq.cv.wait_for(lk, std::chrono::nanoseconds(to_real(t - n)));
++            // A host wait is late by a timer tick or more (1 to 2 ms on Windows, at best): a game that sleeps a
++            // millisecond a few times a frame, or waits for delayed completions, then misses its VBlank at 60 fps.
++            // So the wait proper ends 2 ms early and the rest is spent yielding, off the lock.
++            const u64 real = to_real(t - n);
++            constexpr u64 kSpin = 2000000;
++            if (real > kSpin) {
++                // (in steps of a millisecond at most, off the lock: a timed wait on the condition variable is as
++                // coarse as a plain sleep, and an earlier timeout may be added meanwhile)
++                lk.unlock();
++                platform::sleep_ns(std::min<u64>(real - kSpin, 1000000));
++                lk.lock();
++            } else {
++                const u64 until = real_ns() + real;
++                lk.unlock();
++                while (real_ns() < until) std::this_thread::yield();
++                lk.lock();
++            }
+             continue;
+         }
+         auto fn = std::move(tq.q.begin()->second);
+diff --git a/runtime/menu.cpp b/runtime/menu.cpp
+index d4644da..4d3bbe6 100644
+--- a/runtime/menu.cpp
++++ b/runtime/menu.cpp
+@@ -312,6 +312,13 @@ std::vector<Row> rows(Page p) {
+                              s.texture_pack = !s.texture_pack;
+                              texpack::set_enabled(s.texture_pack);
+                          }});
++        if (texpack::present() && s.texture_pack)
++            r.push_back({"Pack for menus and text", onoff(s.pack_ui), "Off: menus, text and other flat pictures keep the game's own "
++                         "images (sharpened by Upscale textures); the pack is used for the 3D scene only.",
++                         [&s](int) {
++                             s.pack_ui = !s.pack_ui;
++                             texpack::set_ui(s.pack_ui);
++                         }});
+ #if !TARGET_OS_IOS
+         r.push_back({"Separate windows", s.split ? "One per screen" : "Off",
+                      "Put each screen on its own display; F11 makes the window you are in fullscreen.", [&s](int) {
+@@ -376,6 +383,10 @@ std::vector<Row> rows(Page p) {
+                      s.speed == 100 ? "The 3DS's own pace (60 screen refreshes a second)."
+                                     : "Everything runs at this pace, music included.",
+                      [&s](int d) { cycle(s.speed, {50, 75, 100, 150, 200, 300}, d); }});
++        if (profile::uses_runtime("outlines"))
++            r.push_back({"Outlines", onoff(s.outlines), "The dark outline the game draws around characters. It is made at the "
++                         "game's own small resolution, so it looks jagged on a big picture: off removes it.",
++                         [&s](int) { s.outlines = !s.outlines; }});
+         if (profile::uses_runtime("fps60"))
+             r.push_back({"60 fps", onoff(s.fps60), "Experimental: the game drawn 60 times a second instead of 30. "
+                                                     "Some animations or effects may run at the wrong speed.",
+diff --git a/runtime/platform.h b/runtime/platform.h
+index 62002e1..734f762 100644
+--- a/runtime/platform.h
++++ b/runtime/platform.h
+@@ -6,6 +6,9 @@
+ // cloud.cpp, settings.cpp, gsp.cpp's dumps), loadable code (dlopen/dladdr in core.cpp, main.cpp, kernel.cpp), signals
+ // (watch.cpp), restarting the process (execv in frontend.cpp) and realpath (core.cpp).
+ #pragma once
++#include <chrono>
++#include <cstdint>
++#include <thread>
+ #if defined(__has_include)
+ #if __has_include(<TargetConditionals.h>)
+ #include <TargetConditionals.h>
+@@ -23,7 +26,6 @@
+ 
+ #include <pthread.h>
+ 
+-#include <cstdint>
+ #include <string>
+ 
+ namespace platform {
+@@ -40,6 +42,13 @@ void open_folder(const std::string &path);
+ std::string device_name();
+ // the calling thread serves the player directly (GPU commands, input, audio): scheduled ahead of others
+ void set_thread_interactive();
++// the calling thread sleeps that long, as exactly as the system can (Windows: a high-resolution timer; its plain
++// sleeps and timed waits end on a 15.6 ms tick however short they are)
++#ifdef _WIN32
++void sleep_ns(uint64_t ns);
++#else
++inline void sleep_ns(uint64_t ns) { std::this_thread::sleep_for(std::chrono::nanoseconds(ns)); }
++#endif
+ // names the calling thread for debuggers, profilers and top (at most 15 characters are kept)
+ void set_thread_name(const char *name);
+ // CPU time each named thread used since the last call, in ms per second of span_s, busiest first ("gx 312,
+diff --git a/runtime/platform_win32.cpp b/runtime/platform_win32.cpp
+index f1d5688..937e93b 100644
+--- a/runtime/platform_win32.cpp
++++ b/runtime/platform_win32.cpp
+@@ -15,6 +15,15 @@
+ // files are opened in binary mode (MinGW's default is text, which would mangle game data)
+ static const int binary_mode = (_fmode = _O_BINARY, 0);
+ 
++// Windows wakes sleeping threads on a 15.6 ms tick unless the process asks for a finer one: the kernel's timeouts
++// (a 1 ms completion delay, the game's own short sleeps), the VBlank and audio threads would all be late by up to a
++// whole frame, and a game running at 60 frames a second would miss VBlanks. Ask for 1 ms for the life of the process.
++static const int fine_timer = [] {
++    if (HMODULE winmm = LoadLibraryA("winmm.dll"))
++        if (auto begin = (UINT(WINAPI *)(UINT))(void *)GetProcAddress(winmm, "timeBeginPeriod")) begin(1);
++    return 0;
++}();
++
+ namespace platform {
+ 
+ std::string exe_path() {
+@@ -52,6 +61,16 @@ std::string device_name() {
+ 
+ void set_thread_interactive() { SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH); }
+ 
++void sleep_ns(uint64_t ns) {
++    // (one timer per thread; CREATE_WAITABLE_TIMER_HIGH_RESOLUTION: Windows 10 1803 and later)
++    static thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002, TIMER_ALL_ACCESS);
++    if (!ns) return;
++    LARGE_INTEGER due;
++    due.QuadPart = -(LONGLONG)std::max<uint64_t>(ns / 100, 1);
++    if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, INFINITE);
++    else Sleep((DWORD)std::max<uint64_t>(ns / 1000000, 1));
++}
++
+ void set_thread_name(const char *name) {
+     // (SetThreadDescription: Windows 10 1607 and later, looked up so older systems still start)
+     using SetDesc = HRESULT(WINAPI *)(HANDLE, PCWSTR);
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index 9119b95..cdb73f8 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -32,7 +32,11 @@
+ //       pointer makes the value absent, and every condition using it false). Numbers: decimal or 0x hex.
+ //   value <name> = runtime <flag>
+ //       A number the runtime sets: "single" is 1 while one screen is shown (the single-screen layouts),
+-//       "bottom_dark" the share (percent) of the bottom screen's picture that is dark and opaque, "fps60" is 1
++//       "bottom_dark" the share (percent) of the bottom screen's picture that is dark and opaque, "bottom_black"
++//       the share that is black (an empty screen; a dark picture such as a map is not), "bottom_green" the share that is clearly green, "bottom_px_<x>_<y>" (and "top_px_<x>_<y>", 400x240) the
++//       colour (0xRRGGBB) of the bottom screen's picture at that point of its 320x240, 0x1000000 where it is
++//       transparent (a screen told by a button
++//       or a bar it alone has), "fps60" is 1
+ //       while the user's "60 fps" setting is on (the setting shows for the games whose profile reads it: the
+ //       profile's "set" lines then change the game's own frame rate).
+ //   set <value> = <number> [when <condition>]
+@@ -42,9 +46,10 @@
+ //       As a thread dispatches to <function> (an indirect call, such as a virtual method), the <count> floats at
+ //       <register> (r0 to r12) + <offset> are multiplied by <percent> / 100, while the condition holds: e.g. the
+ //       distance a game moves its characters each frame, halved while it runs at twice its frame rate. Up to
+-//       four dispatch hooks in all (rt_add_dispatch_hook).
++//       eight dispatch hooks in all (rt_add_dispatch_hook).
+ //   focus top|bottom|both|panel [after <frames>] [when <condition>]
+-//       Which screen matters (first rule that holds wins; none: the user's own layout). "both": the top
++//       Which screen matters (first rule that holds wins; none: the user's own layout). "top": that one alone (no
++//       corner screen, even with the corner set to always show; a hover or Tab still shows it). "both": the top
+ //       screen with the bottom one shown beside it (picture in picture). "panel": in the single-screen layouts,
+ //       the bottom screen over the top one, as a card over the dimmed picture (or floating on its own
+ //       transparency when its background is hidden, see "set"), nothing when it shows nothing. "after": the
+@@ -62,6 +67,15 @@
+ //       character (the map's entry shows the map, the tools' entry the tool in hand).
+ //   map <x> <y> <w> <h> [when <condition>]
+ //       The map overlay: that part of the bottom screen, live and enlarged (first area whose condition holds).
++//   minimap <centre x> <centre y> <radius> [below <percent>] [when <condition>]
++//       With "focus both" in the single-screen layouts, the corner shows only that disc of the bottom screen (its
++//       pixels), round and without a frame: a game's map as a minimap (first rule whose condition holds).
++//       "below": in a top corner it sits that far (percent of the window's height) lower than the corner, clear of
++//       the game's own banners along the top (unless the player has moved the corner picture).
++//   pip <percent of the height> tl|tr|bl|br|side [when <condition>]
++//       With "focus both", the corner screen at that size in that corner instead of the player's own choice (a
++//       menu on the bottom screen that has to be read): first rule whose condition holds. "side": both screens
++//       side by side at the same height, nothing covered (the percent is ignored).
+ //   tools pockets <value> held <value> [empty <item>]
+ //   tools items <romfs file> record <bytes> first <item> category <offset> kinds <lo> <hi>
+ //   tools icon <size>
+@@ -123,6 +137,56 @@
+ //   clearbottom
+ //       Render targets are cleared to transparent after each display transfer (before they are drawn into again):
+ //       for games whose bottom screen's pass reuses the top screen's target under a background, which "set" hides.
++//   piece <x> <y> <w> <h> at <x> <y> <width> [round] [when <condition>]
++//       In the single-screen layouts, that part of the bottom screen (its pixels) is drawn over the top screen at
++//       that place of its 400x240, that wide ("round": as a disc, opaque), while the condition holds: a battle's
++//       bars and radar as a HUD. While any piece shows, the bottom screen does not show in the corner.
++//   uitop <layout loader> <file>[*] [<x> <y> <scale>] [hide when <condition>]
++//       A layout the game loads for the bottom screen (the loader's file name, or every name starting so with '*')
++//       is loaded for the top screen instead, so the game itself draws it there. With <x> <y> <scale> its root is
++//       placed with its centre at x,y of the top screen (400x240) at that scale, once the loader has built it.
++//       "hide when": the layout is not drawn while the condition holds. The value "runtime uitop<n>" is 1 while
++//       the layout of the n-th "uitop" rule (from 0) is drawn. (RECOMP_UITREE=1 logs each moved layout's nodes.)
++//   uinode <layout file> <node> <x> <y> [<scale>]
++//       Once a layout a "uitop" rule moved has been loaded, its node of that name (the first found) is placed at
++//       x,y of its parent (the game's own position, as the layout's objects give it; logged) and scaled.
++//   uihide <layout file> <node>...
++//       Those nodes of a layout a "uitop" rule moved are not drawn (their own visibility cleared once loaded).
++//   uipatch <function> <names> <index> <object> <offset> <value>
++//       A change to the game's own 2D layout data as it builds a layout object: on entering <function> (the
++//       game's object builder: r0 the layout, r1 the object's data), when the object's name (string number
++//       u32 [r1 + <index>] of the table of pointers at r0 + <names>) is <object>, the u32 at r1 + <offset> is set
++//       to <value>: e.g. a picture's colour made fully transparent, so the game itself no longer draws a
++//       backdrop (in place of keying its colour out of the picture). "<object>@<file>": only in the layouts
++//       whose table of files (from r0 + 0x30, before the names) has a name containing <file>.
++//   rstick <buttons when left> <buttons when right> [when <condition>]
++//       The right stick pushed left or right holds those 3DS buttons while the condition holds (first rule that
++//       does): a camera the game turns with L and R.
++//   keygreen [strict] [when <condition>]
++//       Green is transparent in the bottom screen's picture while the condition holds (a green backdrop behind the
++//       pieces; round pieces stay opaque). "strict": only the hue of a flat backdrop (next to no blue, little red),
++//       so green in the pictures over it (a green-skinned character) stays solid; the first rule that holds decides.
++//   keyblack [when <condition>]
++//       Black is transparent in the bottom screen's picture while the condition holds (soft: near-black fades
++//       out): a menu whose backdrop "hidetex" left black floats over the top screen through its pieces.
++//   snapshot <tag> <frames> [when <condition>]
++//       Saves a snapshot of the game's memory (snap_<tag><n>_<address>.bin, next to the save folder's log) once the
++//       condition has held for that many frames, at most twice a run, with both screens (_top.ppm, _bottom.ppm): for
++//       finding the game's own state in memory and seeing screens a test run cannot reach.
++//   texdump [when <condition>]
++//       Textures the game first uses while the condition holds are written to <save folder>/texdump (as
++//       RECOMP_TEXDUMP), for drawing replacements of screens a test run cannot reach.
++//   gametext [when <condition>]
++//       The game's own text (or the texture pack's) while the condition holds, instead of the font sheets drawn
++//       again (<game folder>/text): for screens it suits better, such as the title screen.
++//   skippost [when <condition>]
++//       Full-screen passes that filter one picture in VRAM with itself (a quad with the same texture twice) are
++//       left out while the condition holds: an outline or edge filter made at the game's own resolution. With
++//       "value <name> = runtime outlines" the menu shows an "Outlines" setting to hang it on.
++//   hidetex <hash> [when <condition>]
++//       The texture with that hash (16 hex digits, as a texture dump names it: RECOMP_TEXDUMP) is drawn fully
++//       transparent while the condition holds: a menu's backdrop, so that the menu floats over the other screen
++//       ("focus panel").
+ //   onescreen
+ //       In the single-screen layouts the bottom screen never shows in a corner: the profile's panel and overlays
+ //       (hub, map, tools) stand in for it.
+@@ -156,19 +220,22 @@
+ // Conditions: <value> <op> <number> [and|or ...], with op one of == != < <= > >= & (any bit set) !& (none set);
+ // "and" binds tighter than "or".
+ // RECOMP_PROFILE=<file> loads another profile; RECOMP_PROFILE_TRACE=<n> logs every value and the focus every
+-// n frames (for writing profiles).
++// n frames (for writing profiles); the line "trace <n>" in a profile does the same.
+ #include "profile.h"
++#include "gpu/texpack.h"
+ 
+ #include <algorithm>
+ #include <cctype>
+ #include <cmath>
+ #include <fstream>
+ #include <map>
++#include <mutex>
+ #include <sstream>
+ 
+ #include "gpu_iface.h"
+ #include "kernel.h"
+ #include "loader.h"
++extern std::string g_screens_shot;  // (frontend.cpp)
+ 
+ // the game's classes (tools/recomp/rtti.py), for symbols
+ #ifdef RECOMP_MODULES  // several games in one app: the loaded game's (set_game_classes)
+@@ -206,12 +273,29 @@ struct Term { int value; std::string op; s64 n; bool or_next = false; };  // or_
+ struct Cond { std::vector<Term> terms; bool state = false; };
+ struct SetRule { int value; s64 n; int cond; };
+ struct ScaleRule { u32 fn; int reg; u32 off; u32 count; float factor; int cond; };
++struct HideRule { u64 hash; int cond; };
+ struct FocusRule { Focus f; int cond; int after = 0; int held = 0; };  // (after: frames the condition must hold)
+ 
+ bool is_loaded;
+ std::vector<Value> values;
+ std::vector<Cond> conds;
+ std::vector<FocusRule> focus_rules;
++std::vector<HideRule> hide_rules;
++std::vector<int> skippost_rules;
++std::vector<int> keygreen_rules;
++std::vector<bool> keygreen_strict;  // (per rule: "keygreen strict")
++std::vector<int> keyblack_rules;
++std::vector<int> gametext_rules;
++struct SnapRule { std::string tag; u32 frames; int cond; u32 held = 0, taken = 0; };
++std::vector<SnapRule> snap_rules;
++std::vector<int> texdump_rules;
++struct RStick { u32 left, right; int cond; };
++std::vector<RStick> rstick_rules;
++u32 rstick_l = 0, rstick_r = 0;  // in force this frame
++std::vector<Piece> piece_list;
++bool piece_any = false;  // conditions (-1: always)
++int piece_since = 1 << 20;  // frames since a piece last showed
++bool piece_wait = false;  // the pieces went and the layout has not changed since (the corner would be the whole screen)
+ int hud_cond = -2;  // -2: no HUD, -1: always
+ std::vector<Element> elems;
+ std::vector<Icon> icon_list;
+@@ -220,10 +304,23 @@ int keyboard_cond = -2;  // -2: no keyboard
+ std::map<std::string, std::pair<int, int>> keys;  // a character (UTF-8) or a named key -> bottom-screen pixel
+ std::vector<UnsavedMark> marks;
+ std::vector<SetRule> set_rules;
++struct UiPatch { u32 fn, names, index; std::string object, file; u32 off, value; };
++std::vector<UiPatch> ui_patches;  // (fixed once the profile is loaded)
++struct UiTop { u32 fn; std::string file; bool place = false; float x = 0, y = 0, scale = 1; int hide = -1; };
++struct UiTopRoot { u32 root, vt; size_t rule; bool hidden = false; };
++struct UiNode { std::string file, node; float x, y, scale; bool hide = false; };
++std::vector<UiNode> ui_nodes;
++std::vector<UiTopRoot> ui_top_roots;  // placed roots (game thread adds, the frontend's update reads)
++std::mutex ui_top_roots_m;
++std::vector<UiTop> ui_tops;  // (fixed once the profile is loaded)
+ std::vector<ScaleRule> scale_rules;  // (fixed once the profile is loaded: the game's threads read them)
+ std::vector<Bind> bind_list;
+ std::vector<HubEntry> hub_list;
+ std::vector<MapArea> map_list;
++std::vector<MapArea> mini_list;  // "minimap": x, y the centre, w the radius
++MapArea mini_cur;                 // the one holding this frame (w 0: none)
++std::vector<MapArea> pip_list;   // "pip": x the percent, y the corner (0 tr, 1 tl, 2 br, 3 bl)
++MapArea pip_cur;
+ Tools tool_cfg;
+ Stacks stack_cfg;
+ Aim aim_cfg;
+@@ -232,6 +329,7 @@ std::map<std::string, s64> runtime_flags;
+ bool one_screen;
+ Focus cur_focus = FOCUS_NONE;
+ int trace_every;
++int layout_hold = 12;  // frames a new layout must hold (RECOMP_LAYOUT_HOLD)
+ u64 frames;
+ 
+ }  // namespace
+@@ -544,6 +642,14 @@ bool parse_line(const std::string &line, std::string &err) {
+         t.erase(t.begin(), t.begin() + 2);
+     }
+     const std::string &d = t[0];
++    if (d == "trace") {  // "trace <frames>": like RECOMP_PROFILE_TRACE, for players who start the game without a script
++        if (t.size() != 2) {
++            err = "expected 'trace <frames>'";
++            return false;
++        }
++        trace_every = atoi(t[1].c_str());
++        return true;
++    }
+     if (d == "symbol") {
+         s64 v;
+         if (t.size() < 4 || t[2] != "=") {
+@@ -636,6 +742,59 @@ bool parse_line(const std::string &line, std::string &err) {
+         set_rules.push_back({v, n, c});
+         return true;
+     }
++    if (d == "uitop") {
++        s64 fn;
++        size_t n = t.size();
++        for (size_t i = 3; i < t.size(); i++)
++            if (t[i] == "hide") n = i;
++        if ((n != 3 && n != 6) || !num(t[1], fn)) {
++            err = "expected 'uitop <layout loader> <layout file> [<x> <y> <scale>] [hide when <condition>]'";
++            return false;
++        }
++        UiTop r{(u32)fn & ~1u, t[2]};
++        if (n == 6) r.place = true, r.x = (float)atof(t[3].c_str()), r.y = (float)atof(t[4].c_str()), r.scale = (float)atof(t[5].c_str());
++        if (n < t.size()) {
++            if (!r.place) {
++                err = "uitop: hide needs <x> <y> <scale>";
++                return false;
++            }
++            if ((r.hide = when(t, n + 1, err)) < 0) {
++                if (r.hide == -1) err = "uitop: expected 'hide when <condition>'";
++                return false;
++            }
++        }
++        ui_tops.push_back(r);
++        return true;
++    }
++    if (d == "uinode") {
++        if (t.size() != 5 && t.size() != 6) {
++            err = "expected 'uinode <layout file> <node> <x> <y> [<scale>]'";
++            return false;
++        }
++        ui_nodes.push_back({t[1], t[2], (float)atof(t[3].c_str()), (float)atof(t[4].c_str()),
++                            t.size() == 6 ? (float)atof(t[5].c_str()) : 0.0f});
++        return true;
++    }
++    if (d == "uihide") {  // a node of a "uitop" layout that is never drawn (the rest of the layout is)
++        if (t.size() < 3) {
++            err = "expected 'uihide <layout file> <node>...'";
++            return false;
++        }
++        for (size_t i = 2; i < t.size(); i++) ui_nodes.push_back({t[1], t[i], 0, 0, 0, true});
++        return true;
++    }
++    if (d == "uipatch") {
++        s64 fn, names, index, off, value;
++        if (t.size() != 7 || !num(t[1], fn) || !num(t[2], names) || !num(t[3], index) || !num(t[5], off) ||
++            !num(t[6], value) || off < 0 || off > 0x1000 || names < 0 || names > 0x10000 || index < 0 || index > 0x1000) {
++            err = "expected 'uipatch <function> <names> <index> <object> <offset> <value>'";
++            return false;
++        }
++        std::string object = t[4], file;
++        if (const size_t at = object.find('@'); at != std::string::npos) file = object.substr(at + 1), object.resize(at);
++        ui_patches.push_back({(u32)fn & ~1u, (u32)names, (u32)index, object, file, (u32)off, (u32)value});
++        return true;
++    }
+     if (d == "scale") {
+         s64 fn, off, count, pct;
+         int reg = -1;
+@@ -650,6 +809,87 @@ bool parse_line(const std::string &line, std::string &err) {
+         scale_rules.push_back({(u32)fn & ~1u, reg, (u32)off, (u32)count, (float)pct / 100.0f, c});
+         return true;
+     }
++    if (d == "rstick") {
++        RStick r{};
++        if (t.size() < 3 || !(r.left = button_mask(t[1])) || !(r.right = button_mask(t[2])) || ((r.left | r.right) >> 28)) {
++            err = "expected 'rstick <buttons when left> <buttons when right>'";
++            return false;
++        }
++        if ((r.cond = when(t, 3, err)) == -2) return false;
++        rstick_rules.push_back(r);
++        return true;
++    }
++    if (d == "snapshot" && t.size() >= 3) {
++        SnapRule r;
++        r.tag = t[1];
++        r.frames = (u32)std::max(1, atoi(t[2].c_str()));
++        for (char ch : r.tag)
++            if (!isalnum((unsigned char)ch)) { err = "snapshot: a tag of letters and digits"; return false; }
++        if ((r.cond = when(t, 3, err)) == -2) return false;
++        snap_rules.push_back(r);
++        return true;
++    }
++    if (d == "texdump") {
++        const int c = when(t, 1, err);
++        if (c == -2) return false;
++        texdump_rules.push_back(c);
++        return true;
++    }
++    if (d == "gametext") {
++        const int c = when(t, 1, err);
++        if (c == -2) return false;
++        gametext_rules.push_back(c);
++        return true;
++    }
++    if (d == "keyblack") {
++        const int c = when(t, 1, err);
++        if (c == -2) return false;
++        keyblack_rules.push_back(c);
++        return true;
++    }
++    if (d == "keygreen") {
++        const bool strict = t.size() > 1 && t[1] == "strict";
++        const int c = when(t, strict ? 2 : 1, err);
++        if (c == -2) return false;
++        keygreen_rules.push_back(c);
++        keygreen_strict.push_back(strict);
++        return true;
++    }
++    if (d == "piece") {
++        s64 v[7];
++        bool ok = t.size() >= 9 && t[5] == "at";
++        for (int i = 0; ok && i < 7; i++) ok = num(t[i < 4 ? 1 + i : 2 + i], v[i]);
++        if (!ok || v[2] <= 0 || v[3] <= 0 || v[6] <= 0) {
++            err = "expected 'piece <x> <y> <w> <h> at <x> <y> <width> [round]'";
++            return false;
++        }
++        Piece pc{(int)v[0], (int)v[1], (int)v[2], (int)v[3], (int)v[4], (int)v[5], (int)v[6]};
++        size_t i = 9;
++        if (i < t.size() && t[i] == "round") pc.round = true, i++;
++        if ((pc.cond = when(t, i, err)) == -2) return false;
++        piece_list.push_back(pc);
++        return true;
++    }
++    if (d == "skippost") {
++        const int c = when(t, 1, err);
++        if (c == -2) return false;
++        skippost_rules.push_back(c);
++        return true;
++    }
++    if (d == "hidetex") {
++        if (t.size() < 2) {
++            err = "expected 'hidetex <hash> [when <condition>]'";
++            return false;
++        }
++        const u64 h = strtoull(t[1].c_str(), nullptr, 16);
++        const int c = when(t, 2, err);
++        if (c == -2 || !h) {
++            if (!h) err = "expected a texture's hash (16 hex digits, as a texture dump names it)";
++            return false;
++        }
++        hide_rules.push_back({h, c});
++        return true;
++    }
+     if (d == "onescreen") {
+         one_screen = true;
+         return true;
+@@ -718,6 +958,42 @@ bool parse_line(const std::string &line, std::string &err) {
+         map_list.push_back(m);
+         return true;
+     }
++    if (d == "pip") {
++        s64 pc;
++        static const char *corners[] = {"tr", "tl", "br", "bl", "side"};
++        int c = -1;
++        for (int i = 0; i < 5 && t.size() >= 3; i++)
++            if (t[2] == corners[i]) c = i;
++        if (t.size() < 3 || !num(t[1], pc) || pc < 15 || pc > 90 || c < 0) {
++            err = "expected 'pip <percent 15..90> tl|tr|bl|br|side'";
++            return false;
++        }
++        MapArea m{(int)pc, c, 1, 1, -1};
++        if ((m.cond = when(t, 3, err)) == -2) return false;
++        pip_list.push_back(m);
++        return true;
++    }
++    if (d == "minimap") {
++        s64 x, y, r;
++        if (t.size() < 4 || !num(t[1], x) || !num(t[2], y) || !num(t[3], r) || r <= 0) {
++            err = "expected 'minimap <centre x> <centre y> <radius>'";
++            return false;
++        }
++        MapArea m{(int)x, (int)y, (int)r, 0, -1};  // (h: how far below the top it sits, percent of the height)
++        size_t i = 4;
++        if (t.size() >= 6 && t[4] == "below") {
++            s64 b;
++            if (!num(t[5], b) || b < 0 || b > 60) {
++                err = "expected 'below <percent of the height>' (0 to 60)";
++                return false;
++            }
++            m.h = (int)b;
++            i = 6;
++        }
++        if ((m.cond = when(t, i, err)) == -2) return false;
++        mini_list.push_back(m);
++        return true;
++    }
+     if (d == "tools" && t.size() >= 2) {
+         Tools &c = tool_cfg;
+         auto val = [&](size_t i, int &out) {
+@@ -1113,16 +1389,181 @@ bool parse_line(const std::string &line, std::string &err) {
+     return false;
+ }
+ 
++// (on a game thread, as it dispatches to a "uitop" rule's function: the game loading a layout for a screen)
++// The loader takes the screen as r3 bit 24 (0x01000000: the bottom one), the two words on the stack (1, 1 for the
++// bottom) and its size in s0, s1: a bottom-screen layout named in the rule is loaded for the top screen instead.
++// a layout's node by name (+0x18; links as in ui_top_show below), 0 if none
++u32 ui_find_node(u32 root, const std::string &name) {
++    std::vector<u32> todo{root};
++    for (int count = 0; !todo.empty() && count < 8192; count++) {
++        const u32 n = todo.back();
++        todo.pop_back();
++        if (!n || !kernel::guest_readable(n, 0x1a8)) continue;
++        if (!strncmp((const char *)(g_mem + n + 0x18), name.c_str(), name.size() + 1)) return n;
++        if (const u32 next = r32(n + 0xc); next && n != root) todo.push_back(next - 4);
++        if (const u32 child = r32(n + 8)) todo.push_back(child - 4);
++    }
++    return 0;
++}
++
++void ui_top_hook(CPU *c) {
++    const u32 pc = c->pc & ~1u;
++    for (const UiTop &r : ui_tops) {
++        if (r.fn != pc) continue;
++        const u32 name = c->r[2];
++        // (a file name ending in '*' matches every file that starts with the rest)
++        const bool prefix = !r.file.empty() && r.file.back() == '*';
++        const u32 len = (u32)r.file.size() + (prefix ? -1 : 1);
++        if (!kernel::guest_readable(name, len) || memcmp(g_mem + name, r.file.c_str(), len)) continue;
++        if (!(c->r[3] & 0x01000000u) || !kernel::guest_readable(c->r[13], 8)) continue;
++        c->r[3] &= ~0x01000000u;
++        // (the first of the two stack words is 1 for the bottom screen too; the second, kept, is the layout's input:
++        // cleared, its buttons are drawn as inactive and do not take the A button)
++        const u32 zero = 0;
++        memcpy(g_mem + c->r[13], &zero, 4);
++        c->s[0] = 400.0f;
++        static int logged;
++        if (logged++ < 16) LOG("[profile] uitop: %s on the top screen\n", (const char *)(g_mem + name));
++        // the loader is run here, then the layout's root is placed and its "uinode" / "uihide" nodes are set
++        std::vector<const UiNode *> nodes;
++        for (const UiNode &n : ui_nodes)
++            if (!strcmp(n.file.c_str(), (const char *)(g_mem + name))) nodes.push_back(&n);
++        static const bool dump = getenv("RECOMP_UITREE") != nullptr;
++        static thread_local bool inside;
++        if ((!r.place && nodes.empty() && !dump) || inside) return;
++        inside = true;
++        const u32 layout = c->r[0];
++        const u32 result = rt_guest_call(c, pc, c->r[0], c->r[1], c->r[2], c->r[3]);
++        inside = false;
++        const u32 root = kernel::guest_readable(layout + 0x1c, 4) ? r32(layout + 0x1c) : 0;
++        const u32 sp = c->r[13], vec = sp - 0x20;
++        auto call = [&](u32 at, u32 slot, float a, float b) {
++            memcpy(g_mem + vec, &a, 4);
++            memcpy(g_mem + vec + 4, &b, 4);
++            c->r[13] = sp - 0x100;  // (the call's own frame below the pair)
++            rt_guest_call(c, r32(r32(at) + slot), at, vec);
++            c->r[13] = sp;
++        };
++        if (dump && root) {
++            std::vector<std::pair<u32, int>> todo{{root, 0}};
++            for (int count = 0; !todo.empty() && count < 4096; count++) {
++                const auto [n, depth] = todo.back();
++                todo.pop_back();
++                if (!n || !kernel::guest_readable(n, 0x1a8)) continue;
++                float f[6];
++                memcpy(f, g_mem + n + 0x68, 16), memcpy(f + 4, g_mem + n + 0x78, 8);
++                LOG("[uitree] %*s%.40s at %g,%g size %g,%g scale %g\n", depth * 2, "", (const char *)(g_mem + n + 0x18), f[0],
++                    f[1], f[2], f[3], f[4]);
++                if (const u32 next = r32(n + 0xc); next && n != root) todo.push_back({next - 4, depth});
++                if (const u32 child = r32(n + 8)) todo.push_back({child - 4, depth + 1});
++            }
++        }
++        if (r.place && root && kernel::guest_readable(root, 4) && kernel::guest_readable(r32(root) + 0x5c, 4)) {
++            call(root, 0x44, r.x, r.y);
++            call(root, 0x4c, r.scale, r.scale);
++            LOG("[profile] uitop: %s placed at %g,%g, %g of its size\n", r.file.c_str(), r.x, r.y, r.scale);
++        }
++        if (root && kernel::guest_readable(root, 0x1a8)) {  // (followed: "hide when", and the "uitop<n>" value)
++            std::lock_guard<std::mutex> lock(ui_top_roots_m);
++            ui_top_roots.push_back({root, r32(root), (size_t)(&r - ui_tops.data())});
++        }
++        for (const UiNode *n : nodes) {
++            const u32 at = ui_find_node(root, n->node);
++            if (!at) {
++                LOG("[profile] uinode: no %s in %s\n", n->node.c_str(), n->file.c_str());
++                continue;
++            }
++            if (n->hide) {
++                // (its own visibility, virtual 0x38 as for a root, set to false: it and its children are not drawn)
++                c->r[13] = sp - 0x100;
++                rt_guest_call(c, r32(r32(at) + 0x38), at, 0);
++                c->r[13] = sp;
++                LOG("[profile] uihide: %s\n", n->node.c_str());
++                continue;
++            }
++            float ox, oy, os;
++            memcpy(&ox, g_mem + at + 0x68, 4), memcpy(&oy, g_mem + at + 0x6c, 4), memcpy(&os, g_mem + at + 0x78, 4);
++            call(at, 0x44, n->x, n->y);
++            if (n->scale > 0) call(at, 0x4c, n->scale, n->scale);
++            LOG("[profile] uinode: %s (was at %g,%g, %g) placed at %g,%g\n", n->node.c_str(), ox, oy, os, n->x, n->y);
++        }
++        c->r[0] = result;
++        c->pc = c->r[14];
++        return;
++    }
++}
++
++// Debugging (RECOMP_LOGCALL=<function>, made a dispatched call in the generated code): every call to it is logged
++// with r0-r3, s0-s1, the first stack words and the text any of them points to (finding what a game function takes)
++void logcall_hook(CPU *c) {
++    static int n;
++    if (n++ > 400) return;
++    auto text = [](u32 a) -> std::string {
++        if (a < 0x00100000u || !kernel::guest_readable(a, 1)) return "";
++        std::string s;
++        for (u32 i = 0; i < 48 && kernel::guest_readable(a + i, 1); i++) {
++            const u8 ch = g_mem[a + i];
++            if (!ch) break;
++            if (ch < 32 || ch > 126) return "";
++            s += (char)ch;
++        }
++        return s.size() >= 3 ? " \"" + s + "\"" : "";
++    };
++    std::string line;
++    char buf[96];
++    for (int i = 0; i < 4; i++) {
++        snprintf(buf, sizeof buf, " r%d=%08x", i, c->r[i]);
++        line += buf + text(c->r[i]);
++    }
++    snprintf(buf, sizeof buf, " s0=%g s1=%g lr=%08x |", c->s[0], c->s[1], c->r[14]);
++    line += buf;
++    for (u32 i = 0; i < 10; i++) {
++        const u32 a = c->r[13] + i * 4;
++        if (!kernel::guest_readable(a, 4)) break;
++        snprintf(buf, sizeof buf, " %08x", r32(a));
++        line += buf + text(r32(a));
++    }
++    LOG("[logcall] %08x%s\n", c->pc & ~1u, line.c_str());
++}
++
++void ui_patch_hook(CPU *c) {
++    const u32 pc = c->pc & ~1u;
++    auto ok = [](u32 a, u32 n) { return a >= 0x08000000u && a + n >= a && kernel::guest_readable(a, n); };
++    for (const UiPatch &r : ui_patches) {
++        if (r.fn != pc) continue;
++        const u32 layout = c->r[0], obj = c->r[1];
++        if (!ok(obj, r.index + 4) || !ok(obj + r.off, 4) || !ok(layout + r.names, 4)) continue;
++        const u32 i = r32(obj + r.index);
++        if (i >= 0x400 || !ok(layout + r.names + i * 4, 4)) continue;
++        const u32 name = r32(layout + r.names + i * 4);
++        if (!ok(name, (u32)r.object.size() + 1) || memcmp(g_mem + name, r.object.c_str(), r.object.size() + 1)) continue;
++        if (!r.file.empty()) {  // only in a layout that uses that file: its table of file names, before the names
++            bool found = false;
++            for (u32 a = layout + 0x30; a < layout + r.names && !found && ok(a, 4); a += 4) {
++                const u32 f = r32(a);
++                if (!f) break;
++                if (!ok(f, 1)) continue;
++                const char *str = (const char *)(g_mem + f);
++                found = strnlen(str, 256) < 256 && strstr(str, r.file.c_str());
++            }
++            if (!found) continue;
++        }
++        static int logged;
++        if (logged++ < 16) LOG("[profile] uipatch: %s at %08x (+%x: %08x -> %08x)\n", r.object.c_str(), obj, r.off, r32(obj + r.off), r.value);
++        memcpy(g_mem + obj + r.off, &r.value, 4);
++    }
++}
++
+ // (on a game thread, as it dispatches to a "scale" rule's function)
+ void scale_hook(CPU *c) {
+     const u32 pc = c->pc & ~1u;
+     for (const ScaleRule &r : scale_rules) {
+         if (r.fn != pc || !(r.cond < 0 || conds[r.cond].state)) continue;
+-        const u32 at = c->r[r.reg] + r.off;
+-        // (the object the game is about to work on; only a plausible heap or data address is touched)
+-        if (!((at >= 0x08000000u && at < 0x10000000u) || (at >= 0x14000000u && at < 0x1c000000u) ||
+-              (at >= 0x30000000u && at < 0x38000000u) ||
+-              (at >= g_game.data_addr && at < g_game.data_addr + g_game.data_size + g_game.bss_size)))
++        const u32 at = c->r[r.reg] + r.off, end = at + r.count * 4;
++        // (the object the game is about to work on; only a plausible heap or data address is touched, all of it)
++        auto in = [&](u32 lo, u32 hi) { return at >= lo && end >= at && end <= hi; };
++        if (!(in(0x08000000u, 0x10000000u) || in(0x14000000u, 0x1c000000u) || in(0x30000000u, 0x38000000u) ||
++              in(g_game.data_addr, g_game.data_addr + g_game.data_size + g_game.bss_size)))
+             continue;
+         for (u32 i = 0; i < r.count; i++) {
+             float f;
+@@ -1211,6 +1652,7 @@ bool load() {
+             err.clear();
+         }
+     if (const char *t = getenv("RECOMP_PROFILE_TRACE")) trace_every = atoi(t);
++    if (const char *t = getenv("RECOMP_LAYOUT_HOLD")) layout_hold = std::max(1, atoi(t));
+     {
+         std::vector<u32> hooked;
+         for (const ScaleRule &r : scale_rules)
+@@ -1218,6 +1660,18 @@ bool load() {
+                 hooked.push_back(r.fn);
+                 rt_add_dispatch_hook(r.fn, scale_hook);
+             }
++        if (const char *e = getenv("RECOMP_LOGCALL"))
++            if (const u32 fn = (u32)strtoul(e, nullptr, 16) & ~1u; fn) rt_add_dispatch_hook(fn, logcall_hook), hooked.push_back(fn);
++        for (const UiTop &r : ui_tops)
++            if (std::find(hooked.begin(), hooked.end(), r.fn) == hooked.end()) {
++                hooked.push_back(r.fn);
++                rt_add_dispatch_hook(r.fn, ui_top_hook);
++            }
++        for (const UiPatch &r : ui_patches)
++            if (std::find(hooked.begin(), hooked.end(), r.fn) == hooked.end()) {
++                hooked.push_back(r.fn);
++                rt_add_dispatch_hook(r.fn, ui_patch_hook);
++            }
+     }
+     is_loaded = true;
+     LOG("[profile] %s: %zu values, %zu focus rules, %s, %zu icons, %zu buttons\n", path.c_str(), values.size(),
+@@ -1230,6 +1684,28 @@ bool has_focus_rules() { return !focus_rules.empty(); }
+ const std::vector<UnsavedMark> &unsaved_marks() { return marks; }
+ bool has_hud() { return hud_cond != -2 && !elems.empty(); }
+ 
++// a layout's tree shown (each node's visibility worked out from its own and its parent's, as the game does) or hidden
++// (+4 the parent's link, +8 the first child's, +0xc the next sibling's; a link points 4 into the node)
++void ui_top_show(u32 root, bool show) {
++    struct Item { u32 node; bool parent_visible; };
++    std::vector<Item> todo{{root, true}};
++    for (int count = 0; !todo.empty() && count < 4096; count++) {
++        const Item it = todo.back();
++        todo.pop_back();
++        if (!kernel::guest_readable(it.node, 0x1a8)) continue;
++        if (it.node == root) {  // the root's own flag too, for while the game is still updating the layout
++            const u8 own = g_mem[root + 0x170];
++            if ((own & 1) != (u8)show) w8(root + 0x170, (u8)((own & ~1) | (show ? 1 : 0)));
++        }
++        const bool visible = show && it.parent_visible && (g_mem[it.node + 0x170] & 1);
++        const u8 f = g_mem[it.node + 0x1a4];
++        if ((f & 1) != (u8)visible) w8(it.node + 0x1a4, (u8)((f & ~1) | (visible ? 1 : 0)));
++        const u32 next = r32(it.node + 0xc), child = r32(it.node + 8);
++        if (next && it.node != root) todo.push_back({next - 4, it.parent_visible});
++        if (child) todo.push_back({child - 4, visible || !show});
++    }
++}
++
+ void update() {
+     if (!is_loaded) return;
+     for (auto &v : values) read_value(v);
+@@ -1260,10 +1736,132 @@ void update() {
+         default: w32(v.at, (u32)r.n); break;
+         }
+     }
+-    cur_focus = FOCUS_NONE;
++    if (!keygreen_rules.empty()) {
++        bool on = false, strict = false;
++        for (size_t i = 0; i < keygreen_rules.size(); i++) {
++            const int c = keygreen_rules[i];
++            if (c < 0 || conds[c].state) {
++                strict = !on && keygreen_strict[i];  // (the first rule that holds says which)
++                on = true;
++            }
++        }
++        gpu::key_green = on;
++        gpu::key_green_strict = strict;
++    }
++    if (!ui_tops.empty()) {  // "uitop ... hide when", and the value "runtime uitop<n>": 1 while rule n's layout is drawn
++        std::vector<s64> shown(ui_tops.size(), 0);
++        {
++            std::lock_guard<std::mutex> lock(ui_top_roots_m);
++            for (const UiTopRoot &u : ui_top_roots)
++                if (kernel::guest_readable(u.root, 0x1a8) && r32(u.root) == u.vt && (g_mem[u.root + 0x1a4] & 1)) shown[u.rule] = 1;
++        }
++        for (size_t i = 0; i < ui_tops.size(); i++) {
++            s64 &v = runtime_flags["uitop" + std::to_string(i)];
++            if (v != shown[i]) LOG("[profile] uitop%zu: %s %s\n", i, ui_tops[i].file.c_str(), shown[i] ? "shown" : "gone");
++            v = shown[i];
++        }
++    }
++    if (!ui_top_roots.empty()) {  // "uitop ... hide when"
++        // The game works out each node's visibility as it updates a layout (+0x1a4 bit 0: its own, +0x170 bit 0, and
++        // its parent's) and draws by that. The root's own flag is cleared (for while the game still updates the
++        // layout, as under a choice), and since it stops updating the field's layouts in dialogue and menus the drawn
++        // flag is set here for the whole tree too: clear while hidden, worked out again as it is shown.
++        std::lock_guard<std::mutex> lock(ui_top_roots_m);
++        for (size_t i = 0; i < ui_top_roots.size();) {
++            UiTopRoot &u = ui_top_roots[i];
++            if (!kernel::guest_readable(u.root, 0x1a8) || r32(u.root) != u.vt) {  // (gone with its layout)
++                ui_top_roots.erase(ui_top_roots.begin() + i);
++                continue;
++            }
++            if (ui_tops[u.rule].hide < 0) {
++                i++;
++                continue;
++            }
++            const bool hide = cond(ui_tops[u.rule].hide);
++            if (hide || u.hidden) ui_top_show(u.root, !hide);
++            u.hidden = hide;
++            i++;
++        }
++    }
++    if (!keyblack_rules.empty()) {
++        bool on = false;
++        for (int c : keyblack_rules) on |= c < 0 || conds[c].state;
++        gpu::key_black = on;
++    }
++    for (auto &r : snap_rules) {
++        if (!(r.cond < 0 || conds[r.cond].state)) { r.held = 0; continue; }
++        if (++r.held != r.frames || r.taken >= 2) continue;
++        const std::string name = kernel::save_root() + "/snap_" + r.tag + std::to_string(++r.taken);
++        LOG("[profile] memory snapshot %s\n", name.c_str());
++        kernel::dump_memory(name.c_str());
++        g_screens_shot = name;  // (and both screens as they are)
++    }
++    if (!texdump_rules.empty()) {
++        bool on = false;
++        for (int c : texdump_rules) on |= c < 0 || conds[c].state;
++        texpack::set_dump(on);
++    }
++    if (!gametext_rules.empty()) {
++        bool on = false;
++        for (int c : gametext_rules) on |= c < 0 || conds[c].state;
++        texpack::set_game_text(on);
++    }
++    rstick_l = rstick_r = 0;
++    for (auto &r : rstick_rules)
++        if (r.cond < 0 || conds[r.cond].state) {
++            rstick_l = r.left, rstick_r = r.right;
++            break;
++        }
++    piece_any = false;
++    for (Piece &pc : piece_list) piece_any |= pc.on = pc.cond < 0 || conds[pc.cond].state;
++    piece_since = piece_any ? 0 : std::min(piece_since + 1, 1 << 20);
++    if (piece_since == 1) piece_wait = true;
++    if (piece_any) piece_wait = false;
++    if (!skippost_rules.empty()) {
++        bool on = false;
++        for (int c : skippost_rules) on |= c < 0 || conds[c].state;
++        gpu::skip_post = on;
++    }
++    if (!hide_rules.empty()) {
++        std::vector<u64> h;
++        for (auto &r : hide_rules)
++            if (r.cond < 0 || conds[r.cond].state) h.push_back(r.hash);
++        texpack::set_hidden(h);
++    }
++    // the layout (focus, corner picture, minimap) changes only once the new one has held for a few frames: a screen
++    // coming or going passes through a frame or two that other rules match, and the picture would flicker
++    int pip_i = -1, mini_i = -1;
++    for (size_t i = 0; i < pip_list.size(); i++)
++        if (pip_list[i].cond < 0 || conds[pip_list[i].cond].state) {
++            pip_i = (int)i;
++            break;
++        }
++    for (size_t i = 0; i < mini_list.size(); i++)
++        if (mini_list[i].cond < 0 || conds[mini_list[i].cond].state) {
++            mini_i = (int)i;
++            break;
++        }
++    Focus f = FOCUS_NONE;
+     for (auto &r : focus_rules) {
+         r.held = r.cond < 0 || conds[r.cond].state ? r.held + 1 : 0;
+-        if (cur_focus == FOCUS_NONE && r.held > r.after) cur_focus = r.f;
++        if (f == FOCUS_NONE && r.held > r.after) f = r.f;
++    }
++    static int want_f = -1, want_pip = -2, want_mini = -2, want_held = 0;
++    if (f != want_f || pip_i != want_pip || mini_i != want_mini) want_f = f, want_pip = pip_i, want_mini = mini_i, want_held = 0;
++    // ...except when the bottom screen has gone blank and the new layout drops it: holding would show a black box
++    auto bb = runtime_flags.find("bottom_black");
++    const bool blank = f == FOCUS_TOP && bb != runtime_flags.end() && bb->second >= 97;
++    if (++want_held >= layout_hold || frames == 0 || blank) {
++        static int shown_f = -1, shown_pip = -2, shown_mini = -2;
++        if (f != shown_f || pip_i != shown_pip || mini_i != shown_mini) {  // (QA counts these: flicker shows as many)
++            static const char *fn[] = {"-", "top", "bottom", "both", "panel"};
++            LOG("[profile] layout: focus %s, corner picture %d, minimap %d\n", fn[f], pip_i, mini_i);
++            shown_f = f, shown_pip = pip_i, shown_mini = mini_i;
++            piece_wait = false;
++        }
++        cur_focus = f;
++        pip_cur = pip_i >= 0 ? pip_list[pip_i] : MapArea{};
++        mini_cur = mini_i >= 0 ? mini_list[mini_i] : MapArea{};
+     }
+     frames++;
+     if (trace_every > 0 && frames % trace_every == 0) {
+@@ -1290,6 +1888,12 @@ bool value(int i, s64 &v) {
+     return true;
+ }
+ void set_runtime(const std::string &flag, s64 v) { runtime_flags[flag] = v; }
++std::vector<std::string> runtime_used(const std::string &prefix) {
++    std::vector<std::string> out;
++    for (const Value &v : values)
++        if (v.type == 'r' && v.flag.compare(0, prefix.size(), prefix) == 0) out.push_back(v.flag);
++    return out;
++}
+ bool uses_runtime(const std::string &flag) {
+     for (const Value &v : values)
+         if (v.type == 'r' && v.flag == flag) return true;
+@@ -1298,6 +1902,13 @@ bool uses_runtime(const std::string &flag) {
+ const std::vector<Bind> &binds() { return bind_list; }
+ const std::vector<HubEntry> &hub() { return hub_list; }
+ const std::vector<MapArea> &map_areas() { return map_list; }
++const MapArea &minimap() { return mini_cur; }
++const MapArea &pip() { return pip_cur; }
++const std::vector<Piece> &pieces() { return piece_list; }
++bool pieces_on() { return piece_any; }
++// (until the layout follows, at most a few seconds: a screen fading out can take longer than the layout's hold)
++bool pieces_recent() { return !piece_any && (piece_since <= layout_hold + 2 || (piece_wait && piece_since < 120)); }
++u32 rstick_buttons(float x) { return x < -0.45f ? rstick_l : x > 0.45f ? rstick_r : 0; }
+ const Tools &tools() { return tool_cfg; }
+ const Stacks &stacks() { return stack_cfg; }
+ const Aim &aim() { return aim_cfg; }
+diff --git a/runtime/profile.h b/runtime/profile.h
+index 37ddb92..acb579f 100644
+--- a/runtime/profile.h
++++ b/runtime/profile.h
+@@ -59,6 +59,13 @@ struct HubEntry {
+     std::string glyph;      // or a character drawn as its icon
+     int cond = -1;          // offered when this holds
+ };
++struct Piece {  // "piece": a part of the bottom screen drawn over the top one
++    int sx = 0, sy = 0, sw = 0, sh = 0;  // bottom-screen pixels
++    int dx = 0, dy = 0, dw = 0;          // where on the top screen (its 400x240), how wide
++    bool round = false;
++    int cond = -1;
++    bool on = false;                     // its condition holds this frame
++};
+ struct MapArea {
+     int x = 0, y = 0, w = 0, h = 0;  // bottom-screen pixels
+     int cond = -1;
+@@ -137,11 +144,18 @@ bool keyboard_active();   // the game's own keyboard is up ("keyboard when ...")
+ bool key(const std::string &k, int &x, int &y);  // where a character or named key is on the bottom screen
+ const std::vector<UnsavedMark> &unsaved_marks();
+ bool uses_runtime(const std::string &flag);        // the profile has a value reading that flag
+-void set_runtime(const std::string &flag, s64 v);  // a "value <name> = runtime <flag>" (read at the next update)
++void set_runtime(const std::string &flag, s64 v);
++std::vector<std::string> runtime_used(const std::string &prefix);  // the runtime flags the profile reads that start so  // a "value <name> = runtime <flag>" (read at the next update)
+ bool onescreen();         // "onescreen": no corner screen in the single-screen layouts
+ const std::vector<Bind> &binds();
+ const std::vector<HubEntry> &hub();
+ const std::vector<MapArea> &map_areas();
++const MapArea &minimap();
++const MapArea &pip();  // "pip" in force (x: percent of the height, y: corner as the pip_corner setting; w 0: none)
++const std::vector<Piece> &pieces();  // (on: drawn this frame)
++u32 rstick_buttons(float x);            // "rstick": the 3DS buttons the right stick at x (-1..1) holds
++bool pieces_on();                    // any of them is
++bool pieces_recent();                // none now, but some did a moment ago (the layout has not caught up yet)
+ const Tools &tools();
+ const Stacks &stacks();
+ const Aim &aim();
+diff --git a/runtime/services/gsp.cpp b/runtime/services/gsp.cpp
+index da7591d..4db6679 100644
+--- a/runtime/services/gsp.cpp
++++ b/runtime/services/gsp.cpp
+@@ -1,5 +1,6 @@
+ // gsp::Gpu: GPU access rights, the interrupt relay queue, GX commands and framebuffer swaps.
+ // GX commands run asynchronously on the GPU (host main) thread, which signals their interrupts.
++#include "gpu/texpack.h"
+ #include <condition_variable>
+ #include <deque>
+ #include <sys/stat.h>
+@@ -24,6 +25,7 @@ struct GspState {
+     // GX queue (guarded by its own mutex: the GPU thread consumes it without the kernel lock)
+     std::mutex qm;
+     std::deque<std::array<u32, 8>> queue;
++    std::deque<u64> queue_t;         // when each was queued (real_ns)
+     u64 queued = 0, done = 0;        // commands queued and finished so far (deterministic mode waits on them)
+     std::condition_variable done_cv;
+ };
+@@ -92,6 +94,7 @@ FramebufferInfo gsp_framebuffer(int screen) {
+ void gsp_frame_boundary();
+ void gsp_vblank() {
+     gsp_frame_boundary();
++    gx_stats.last_vblank_ns = real_ns();
+     gpu::vblank();
+     Lock lk(kmutex);
+     update_framebuffer(0);
+@@ -159,19 +162,31 @@ void gsp_frame_boundary() {
+ void gsp_process_gx() {
+     for (;;) {
+         std::array<u32, 8> c;
++        u64 tq0 = 0;
+         {
+             std::lock_guard<std::mutex> lk(gsp.qm);
+             if (gsp.queue.empty()) return;
+             c = gsp.queue.front();
+             gsp.queue.pop_front();
++            tq0 = gsp.queue_t.front();
++            gsp.queue_t.pop_front();
+         }
+         struct Finished {  // (once the command's interrupts are signalled and the kernel lock is let go)
++            u64 t0;
+             ~Finished() {
++                if ((cmd & 0xFF) != 0xFF) {
++                    const u64 d = real_ns() - t0;
++                    gx_stats.lat_ns += d;
++                    gx_stats.lat_n++;
++                    gx_stats.lat_max = std::max(gx_stats.lat_max, d);
++                    gx_stats.lat_slow += d > 4000000;
++                }
+                 std::lock_guard<std::mutex> lk(gsp.qm);
+                 gsp.done++;
+                 gsp.done_cv.notify_all();
+             }
+-        } finished;
++            u32 cmd;
++        } finished{tq0, c[0]};
+         std::vector<Irq> irqs;
+         if (dump_state == 1) dump_begin();
+         if (dump_state == 2) {
+@@ -208,12 +223,17 @@ void gsp_process_gx() {
+             else if (s2) irqs.push_back(PSC1);
+             break;
+         }
+-        case 0x03:  // DisplayTransfer
++        case 0x03: {  // DisplayTransfer
++            const u64 t0 = real_ns();
+             gx_stats.transfers++;
++            texpack::cache_note(c[1], va2pa(c[2]));
+             gpu::display_transfer(va2pa(c[1]), va2pa(c[2]), c[3], c[4], c[5]);
++            gx_stats.xfer_ns += real_ns() - t0;
+             irqs.push_back(PPF);
+             break;
++        }
+         case 0x04:  // TextureCopy
++            gx_stats.copies++;
+             gpu::texture_copy(va2pa(c[1]), va2pa(c[2]), c[3], c[4], c[5], c[6]);
+             irqs.push_back(PPF);
+             break;
+@@ -245,7 +265,21 @@ void frontend_wake();
+ static void queue_gx(const std::array<u32, 8> &c) {
+     std::lock_guard<std::mutex> lk(gsp.qm);
+     gsp.queue.push_back(c);
++    gsp.queue_t.push_back(real_ns());
+     gsp.queued++;
++    if ((c[0] & 0xFF) == 3 && gx_stats.last_vblank_ns) {  // (the frame's work so far: its last transfer counts)
++        static u64 seen_vb, w;
++        if (seen_vb != gx_stats.last_vblank_ns) {
++            if (w) {
++                gx_stats.work_ns += w;
++                gx_stats.work_n++;
++                gx_stats.work_max = std::max(gx_stats.work_max, w);
++                gx_stats.work_slow += w > 14000000;
++            }
++            seen_vb = gx_stats.last_vblank_ns;
++        }
++        w = real_ns() - seen_vb;
++    }
+ }
+ static void wait_gx_done(IPC &ipc) {
+     if (!deterministic()) return;
+diff --git a/runtime/services/services.h b/runtime/services/services.h
+index 1d5795e..3857733 100644
+--- a/runtime/services/services.h
++++ b/runtime/services/services.h
+@@ -37,7 +37,13 @@ FramebufferInfo gsp_framebuffer(int screen);  // what the LCD shows (any thread)
+ void gsp_vblank();                             // (host thread, lock not held) VBlank interrupts
+ void gsp_process_gx();                         // (GPU/host thread) run queued GX commands
+ bool gsp_gx_pending();
+-struct GxStats { u64 cmdlists, gpu_ns, transfers; };
++struct GxStats {
++    u64 cmdlists, gpu_ns, transfers, copies, xfer_ns;
++    // pacing (real time): a GX command from queued to finished, a game frame from its VBlank to its last display
++    // transfer queued, the VBlank's own lateness (ns: sums, maxima; counts over 4 / 14 / 1 ms)
++    u64 lat_ns, lat_max, lat_n, lat_slow, work_ns, work_max, work_n, work_slow, vb_late_max, vb_late_n;
++    u64 last_vblank_ns;
++};
+ extern GxStats gx_stats;
+ // hid
+ // (host thread, lock not held) sx, sy: the second circle pad (the host's right stick), -0x7FF..0x7FF, up positive
+diff --git a/runtime/settings.cpp b/runtime/settings.cpp
+index a1e5b7a..fa570c9 100644
+--- a/runtime/settings.cpp
++++ b/runtime/settings.cpp
+@@ -62,7 +62,9 @@ void settings_load() {
+     num("hud", s.hud);
+     num("tex_filter", s.tex_filter);
+     num("texture_pack", s.texture_pack);
++    num("pack_ui", s.pack_ui);
+     num("fps60", s.fps60);
++    num("outlines", s.outlines);
+     num("item_stacks", s.stack_items);  // (a new key: on by default, whatever "stack_items" said)
+     num("free_camera", s.free_camera);
+     num("camera_invert_y", s.camera_invert_y);
+@@ -92,7 +94,7 @@ void settings_save() {
+       << "\nforgive_unsaved=" << s.forgive_unsaved
+       << "\npip=" << s.pip << "\npip_corner=" << s.pip_corner << "\npip_x=" << s.pip_x << "\npip_y=" << s.pip_y
+       << "\npip_size=" << s.pip_size << "\nauto_focus=" << s.auto_focus << "\nhud=" << s.hud
+-      << "\ntex_filter=" << s.tex_filter << "\ntexture_pack=" << s.texture_pack << "\nfps60=" << s.fps60 << "\nitem_stacks=" << s.stack_items << "\naim_speed=" << s.aim_speed
++      << "\ntex_filter=" << s.tex_filter << "\ntexture_pack=" << s.texture_pack << "\npack_ui=" << s.pack_ui << "\nfps60=" << s.fps60 << "\noutlines=" << s.outlines << "\nitem_stacks=" << s.stack_items << "\naim_speed=" << s.aim_speed
+       << "\nfree_camera=" << s.free_camera << "\ncamera_invert_y=" << s.camera_invert_y << "\n";
+ }
+ 
+diff --git a/runtime/settings.h b/runtime/settings.h
+index 6016cfd..ed5677e 100644
+--- a/runtime/settings.h
++++ b/runtime/settings.h
+@@ -20,6 +20,7 @@ struct Settings {
+     int geom[4] = {}, geom2[4] = {};  // window positions and sizes (x, y, w, h; w 0: not saved yet)
+     int speed = 100;        // game speed in percent of the 3DS's (VBlank and audio clocks)
+     int volume = 100;       // percent
++    bool outlines = true;   // the game's outline pass (the profile's "outlines" flag: "skippost when ...")
+     bool fps60 = false;     // the game at 60 frames a second, for games whose profile can (its "fps60" flag)
+     bool show_fps = false;  // frame rate counter in the corner
+     int aim_speed = 100;    // percent: aiming with the right stick and the mouse (games with an "aim" profile)
+@@ -34,6 +35,7 @@ struct Settings {
+     bool auto_focus = true;   // the game's profile picks the screen (e.g. the bottom one on world maps)
+     int hud = 1;              // the profile's HUD over the top screen: 0 off, 1 when the bottom screen is hidden, 2 always
+     int tex_filter = 0;       // texture upscaling (gpu::texture_filter_name)
++    bool pack_ui = true;      // ... also for menus and text (draws without a depth test)
+     bool texture_pack = true; // load the installed texture pack, if there is one (gpu/texpack.cpp)
+     bool stack_items = true;   // stacks in the pockets, for games whose profile has them (runtime/stacks.cpp)
+     bool free_camera = true;       // the right stick turns the camera, for games whose profile has it (freecam.cpp)

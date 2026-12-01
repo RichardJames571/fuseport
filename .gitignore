@@ -1,0 +1,38 @@
+# Game files are never committed. Players supply their own legally dumped copy.
+*.3ds
+*.cci
+*.cia
+*.cxi
+*.app
+*.3dsx
+*.nds
+code.bin
+exheader.bin
+romfs.bin
+exefs/
+romfs/
+extracted/
+private/
+generated/
+data/
+textures/
+load/
+dump/
+*.dll
+*.so
+*.exe
+*.pdb
+
+# Local machine and personal files
+*.local.*
+.env
+.vscode/
+.idea/
+*.log
+logs/
+build/
+out/
+__pycache__/
+
+# local list of private words for tools/audit.py
+.audit-private

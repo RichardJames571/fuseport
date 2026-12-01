@@ -1,0 +1,114 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index cfed93e..47f3108 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -95,8 +95,20 @@ if(GAMES)
+   set(APP recomp)
+   add_executable(${APP} ${RT_SRC})
+   target_compile_definitions(${APP} PRIVATE RECOMP_MODULES RECOMP_GAME="")
++  if(WIN32)  # (the symbols a game's DLL imports, and the import library it links with)
++    target_sources(${APP} PRIVATE ${CMAKE_SOURCE_DIR}/runtime/win32/recomp_exe.def)
++    set_target_properties(${APP} PROPERTIES ENABLE_EXPORTS ON)
++  endif()
++  # the executable's file name (a game's DLL imports from it by that name, so it cannot be renamed afterwards)
++  set(APP_NAME "" CACHE STRING "file name of the multi-game app (default: recomp)")
++  if(APP_NAME)
++    set_target_properties(${APP} PROPERTIES OUTPUT_NAME ${APP_NAME})
++  endif()
+   foreach(g ${GAMES})
+     file(GLOB src CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/generated/${g}/*.c)
++    if(NOT src)  # (no generated code here: the app alone, for a release whose players build the game's module)
++      continue()
++    endif()
+     add_library(gamecode_${g} OBJECT ${src})
+     target_include_directories(gamecode_${g} PRIVATE runtime generated/${g})
+     target_compile_options(gamecode_${g} PRIVATE ${GEN_FLAGS})
+@@ -105,6 +117,13 @@ if(GAMES)
+     if(APPLE)
+       set_target_properties(${g} PROPERTIES PREFIX "" SUFFIX ".dylib" LINKER_LANGUAGE C)
+       target_link_options(${g} PRIVATE "SHELL:-bundle_loader $<TARGET_FILE:${APP}>")
++    elseif(WIN32)
++      # a DLL that imports the runtime's symbols from the executable (its import library, recomp_exe.def) and
++      # exports only its table (more than 65535 functions would not fit a DLL's export table)
++      target_compile_definitions(gamecode_${g} PRIVATE RECOMP_GAME_MODULE)
++      target_sources(${g} PRIVATE ${CMAKE_SOURCE_DIR}/runtime/win32/game_module.def)
++      set_target_properties(${g} PROPERTIES PREFIX "" SUFFIX ".dll" LINKER_LANGUAGE C)
++      target_link_libraries(${g} PRIVATE ${APP})
+     else()
+       set_target_properties(${g} PROPERTIES PREFIX "" SUFFIX ".so" LINKER_LANGUAGE C)
+     endif()
+diff --git a/runtime/cpu.h b/runtime/cpu.h
+index 937cda0..5218307 100644
+--- a/runtime/cpu.h
++++ b/runtime/cpu.h
+@@ -8,6 +8,14 @@
+ extern "C" {
+ #endif
+ 
++// The runtime's variables, seen from a game's code built as a Windows DLL (RECOMP_GAME_MODULE): imported from the
++// executable (a plain extern would be a 32-bit relative reference the loader cannot reach across modules)
++#if defined(_WIN32) && defined(RECOMP_GAME_MODULE)
++#define RT_DATA __declspec(dllimport)
++#else
++#define RT_DATA
++#endif
++
+ typedef uint8_t u8;
+ typedef uint16_t u16;
+ typedef uint32_t u32;
+@@ -44,8 +52,8 @@ typedef struct {
+     GuestFn fn;
+     u32 entry;
+ } GuestIC;
+-extern GuestIC *rt_ic;
+-extern u32 rt_dispatch_gen;
++extern RT_DATA GuestIC *rt_ic;
++extern RT_DATA u32 rt_dispatch_gen;
+ void rt_dispatch_ic(CPU *c, u32 unused);
+ #define IC_HIT(ic, t) __builtin_expect((ic).addr == (t) && (ic).gen == rt_dispatch_gen, 1)
+ 
+@@ -61,7 +69,7 @@ typedef struct {
+     u32 base, size;
+ } GuestCro;
+ 
+-extern u8 *g_mem;  // 4 GiB host reservation mirroring the guest address space
++extern RT_DATA u8 *g_mem;  // 4 GiB host reservation mirroring the guest address space
+ #define MEMBASE g_mem
+ 
+ typedef u16 __attribute__((aligned(1), may_alias)) u16_u;
+@@ -79,7 +87,7 @@ void rt_dispatch(CPU *c, u32 unused);
+ void rt_svc(CPU *c, u32 imm);
+ // Set by the host when a thread with a higher priority than the running one became ready (an interrupt woke it):
+ // generated code checks it on backward branches and calls rt_preempt, the way the 3DS kernel preempts a busy loop.
+-extern volatile u32 rt_preempt_flag;
++extern RT_DATA volatile u32 rt_preempt_flag;
+ void rt_preempt(CPU *c);
+ void rt_undefined(CPU *c, u32 addr, u32 word);
+ 
+diff --git a/runtime/win32/game_module.def b/runtime/win32/game_module.def
+new file mode 100644
+index 0000000..42d539f
+--- /dev/null
++++ b/runtime/win32/game_module.def
+@@ -0,0 +1,4 @@
++; What the executable looks up in a game's code DLL (runtime/main.cpp, choose_game): its table of functions
++EXPORTS
++    guest_entries DATA
++    guest_entry_count DATA
+diff --git a/runtime/win32/recomp_exe.def b/runtime/win32/recomp_exe.def
+new file mode 100644
+index 0000000..82b91ed
+--- /dev/null
++++ b/runtime/win32/recomp_exe.def
+@@ -0,0 +1,11 @@
++; What a game's code built as a DLL (CMake GAMES=..., Windows) uses from the executable
++EXPORTS
++    g_mem DATA
++    rt_ic DATA
++    rt_dispatch_gen DATA
++    rt_preempt_flag DATA
++    rt_dispatch
++    rt_dispatch_ic
++    rt_svc
++    rt_preempt
++    rt_undefined

@@ -1,0 +1,37 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index 6967047..b877d7e 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -816,6 +816,7 @@ static int focused_screen() {
+     return s ^ manual_flip;
+ }
+ 
++static bool screen_blank;  // the screen last given to screen_changed is black all over
+ // whether a screen's picture changed a lot since the last frame (40x30 cells of luminance)
+ static bool screen_changed(int screen) {
+     static float prev[40 * 30];
+@@ -838,7 +839,11 @@ static bool screen_changed(int screen) {
+     const bool first = prev_screen != screen;
+     memcpy(prev, cur, sizeof prev);
+     prev_screen = screen;
+-    return !first && changed > 40 * 30 * 8 / 100;
++    // a screen that is black all over (a fade out, a game that leaves it empty) is not worth a corner
++    int dark = 0;
++    for (int i = 0; i < 40 * 30; i++) dark += cur[i] < 6;
++    screen_blank = dark > 40 * 30 * 97 / 100;
++    return !first && !screen_blank && changed > 40 * 30 * 8 / 100;
+ }
+ 
+ // where the single-screen layouts fit their screen and put the corner screen (canvas units)
+@@ -892,7 +897,10 @@ static void place_screens() {
+     (other ? placement.bottom : placement.top) = {};
+     // the corner screen
+     const Uint64 now = SDL_GetTicks();
+-    if (g_settings.pip == 1 && screen_changed(other)) pip_active_until = now + 3000;
++    if (g_settings.pip == 1) {
++        if (screen_changed(other)) pip_active_until = now + 3000;
++        if (screen_blank) pip_active_until = 0;
++    }
+     const float ph = std::min(area.h * g_settings.pip_size / 100.0f, area.w * 240.0f / (other ? 320 : 400)),
+                 pw = ph * (other ? 320 : 400) / 240.0f, m = area.h * 0.025f;
+     const int c = g_settings.pip_corner;

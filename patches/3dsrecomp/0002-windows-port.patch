@@ -1,0 +1,589 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index e3235b4..e2641b1 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -55,7 +55,8 @@ option(RECOMP_VULKAN "the Vulkan GPU backend (GPU_BACKEND=vulkan)" ${VULKAN_DEFA
+ file(GLOB RT_SRC CONFIGURE_DEPENDS runtime/*.cpp runtime/services/*.cpp runtime/gpu/*.cpp runtime/audio/*.cpp)
+ set(RT_APPLE_ONLY runtime/audio/aac_audiotoolbox.cpp)
+ set(RT_OTHER_ONLY runtime/platform_posix.cpp runtime/text_freetype.cpp runtime/cloud_curl.cpp
+-    runtime/audio/aac_ffmpeg.cpp runtime/audio/aac_none.cpp)
++    runtime/audio/aac_ffmpeg.cpp runtime/audio/aac_none.cpp
++    runtime/platform_win32.cpp runtime/cloud_win32.cpp runtime/watch_win32.cpp)
+ file(GLOB RT_VULKAN CONFIGURE_DEPENDS runtime/gpu/vulkan*.cpp runtime/gpu/vk_*.cpp)
+ list(TRANSFORM RT_APPLE_ONLY PREPEND ${CMAKE_SOURCE_DIR}/)
+ list(TRANSFORM RT_OTHER_ONLY PREPEND ${CMAKE_SOURCE_DIR}/)
+@@ -66,6 +67,14 @@ endif()
+ if(APPLE)
+   file(GLOB RT_MM CONFIGURE_DEPENDS runtime/*.mm runtime/gpu/*.mm)
+   list(APPEND RT_SRC ${RT_MM} ${RT_APPLE_ONLY})
++elseif(WIN32)
++  # Windows (MinGW-w64 with clang): runtime/platform_win32.cpp, runtime/win32/ (the POSIX calls MinGW lacks, a
++  # Fontconfig stand-in on the Windows fonts), FreeType text, no cloud saves, no AAC, no RECOMP_WATCH
++  list(REMOVE_ITEM RT_SRC ${CMAKE_SOURCE_DIR}/runtime/watch.cpp)
++  list(APPEND RT_SRC ${CMAKE_SOURCE_DIR}/runtime/platform_win32.cpp ${CMAKE_SOURCE_DIR}/runtime/text_freetype.cpp
++       ${CMAKE_SOURCE_DIR}/runtime/cloud_win32.cpp ${CMAKE_SOURCE_DIR}/runtime/watch_win32.cpp
++       ${CMAKE_SOURCE_DIR}/runtime/win32/compat.cpp ${CMAKE_SOURCE_DIR}/runtime/audio/aac_none.cpp)
++  find_package(Threads REQUIRED)
+ else()
+   find_package(PkgConfig REQUIRED)
+   pkg_check_modules(FONTS REQUIRED IMPORTED_TARGET freetype2 harfbuzz fontconfig)
+@@ -135,6 +144,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+ elseif(APPLE)
+   find_package(SDL3 REQUIRED CONFIG)
+   target_link_libraries(${APP} PRIVATE SDL3::SDL3 "-framework Metal" "-framework Foundation" "-framework AppKit" "-framework CoreText" "-framework CoreVideo" "-framework AudioToolbox" "-Wl,-export_dynamic")
++elseif(WIN32)
++  find_package(SDL3 REQUIRED CONFIG)
++  find_package(freetype REQUIRED CONFIG)
++  find_path(HARFBUZZ_INCLUDE hb.h PATH_SUFFIXES harfbuzz REQUIRED)
++  find_library(HARFBUZZ_LIB harfbuzz REQUIRED)
++  target_include_directories(${APP} PRIVATE ${HARFBUZZ_INCLUDE})
++  target_link_libraries(${APP} PRIVATE SDL3::SDL3 ${HARFBUZZ_LIB} freetype Threads::Threads)
++  target_include_directories(${APP} BEFORE PRIVATE runtime/win32)
++  target_compile_options(${APP} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/win32/compat.h)
++  target_compile_definitions(${APP} PRIVATE _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
+ else()
+   # Linux: the executable's symbols are exported (-rdynamic) for game modules, lazily recompiled code and the
+   # thread dumps' symbol names (dladdr)
+@@ -148,8 +167,13 @@ endif()
+ if(RECOMP_VULKAN)
+   find_package(PkgConfig REQUIRED)
+   find_package(Vulkan REQUIRED)
+-  pkg_check_modules(SHADERC REQUIRED IMPORTED_TARGET shaderc)
+-  target_link_libraries(${APP} PRIVATE Vulkan::Vulkan PkgConfig::SHADERC)
++  if(WIN32)
++    find_library(SHADERC_COMBINED shaderc_combined REQUIRED)
++    target_link_libraries(${APP} PRIVATE Vulkan::Vulkan ${SHADERC_COMBINED})
++  else()
++    pkg_check_modules(SHADERC REQUIRED IMPORTED_TARGET shaderc)
++    target_link_libraries(${APP} PRIVATE Vulkan::Vulkan PkgConfig::SHADERC)
++  endif()
+ endif()
+ target_include_directories(${APP} PRIVATE third_party)
+ target_compile_definitions(${APP} PRIVATE RECOMP_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+diff --git a/runtime/cloud.cpp b/runtime/cloud.cpp
+index a10d666..c3694cf 100644
+--- a/runtime/cloud.cpp
++++ b/runtime/cloud.cpp
+@@ -235,7 +235,7 @@ static void collect(const fs::path &dir, const std::string &rel, std::vector<Ent
+     for (auto &n : names) {
+         fs::path p = dir / n;
+         struct stat st;
+-        if (stat(p.c_str(), &st)) continue;
++        if (stat(p.string().c_str(), &st)) continue;
+         if (S_ISDIR(st.st_mode)) {
+             out.push_back({rel + n, p, true});
+             collect(p, rel + n + "/", out, s);
+@@ -274,7 +274,7 @@ static void tar_add(std::string &t, const std::string &name, const std::string &
+     t.append((512 - data.size() % 512) % 512, '\0');
+ }
+ static bool read_file(const fs::path &p, std::string *out) {
+-    FILE *f = fopen(p.c_str(), "rb");
++    FILE *f = fopen(p.string().c_str(), "rb");
+     if (!f) return false;
+     out->clear();
+     char buf[1 << 16];
+@@ -351,7 +351,7 @@ static bool tar_extract(const std::string &t, const fs::path &dst, std::string *
+         fs::path p = dst / e.name;
+         if (e.dir) { fs::create_directories(p, ec); continue; }
+         fs::create_directories(p.parent_path(), ec);
+-        FILE *f = fopen(p.c_str(), "wb");
++        FILE *f = fopen(p.string().c_str(), "wb");
+         bool ok = f && fwrite(t.data() + e.off, 1, e.size, f) == e.size && !fflush(f) && !fsync(fileno(f));
+         if (f) ok = !fclose(f) && ok;
+         if (!ok) { *why = "could not write " + p.string() + ": " + strerror(errno); return false; }
+@@ -374,10 +374,10 @@ static State state_read(const fs::path &dir) {
+ }
+ static void state_write(const fs::path &dir, const State &s) {
+     fs::path tmp = dir / ".cloud.tmp";
+-    FILE *f = fopen(tmp.c_str(), "w");
++    FILE *f = fopen(tmp.string().c_str(), "w");
+     if (!f) return;
+     fprintf(f, "hash=%s\nsaved=%lld\n", s.hash.c_str(), (long long)s.saved);
+-    if (!fclose(f)) rename(tmp.c_str(), (dir / ".cloud").c_str());
++    if (!fclose(f)) rename(tmp.string().c_str(), (dir / ".cloud").string().c_str());
+ }
+ // When the save here was saved: as synced, or (changed since) its newest file's time. No save: when it was deleted
+ // (cloud_deleted), else never.
+diff --git a/runtime/cloud_win32.cpp b/runtime/cloud_win32.cpp
+new file mode 100644
+index 0000000..b6d5d02
+--- /dev/null
++++ b/runtime/cloud_win32.cpp
+@@ -0,0 +1,14 @@
++// runtime/cloud_http.h on Windows: cloud saves are not available yet (no HTTPS client is linked).
++#ifdef _WIN32
++#include "cloud_http.h"
++
++CloudResp cloud_http_send(const std::string &, const std::string &, const s3::Headers &, const std::string &, double,
++                          bool, const CloudProgress &) {
++    CloudResp r;
++    r.error = "cloud saves are not available on Windows yet";
++    return r;
++}
++std::string cloud_keychain_get(const std::string &) { return ""; }
++void cloud_keychain_clear(const std::string &) {}
++bool cloud_keychain_set(const std::string &, const std::string &) { return false; }
++#endif
+diff --git a/runtime/loader.cpp b/runtime/loader.cpp
+index 8e6a4d8..4533936 100644
+--- a/runtime/loader.cpp
++++ b/runtime/loader.cpp
+@@ -50,7 +50,11 @@ void update_shared_page_time() {
+         time_t now = time(nullptr) + (time_t)g_settings.clock_offset;  // the menu's Clock page
+         struct tm lt;
+         localtime_r(&now, &lt);
++#ifdef _WIN32
++        local = (s64)_mkgmtime(&lt);  // (Windows has no tm_gmtoff: the local time read as UTC)
++#else
+         local = (s64)now + lt.tm_gmtoff;
++#endif
+     }
+     u64 ms = (u64)(local + 2208988800ll) * 1000ull;
+     u32 counter = r32(sp);
+diff --git a/runtime/platform_win32.cpp b/runtime/platform_win32.cpp
+new file mode 100644
+index 0000000..f1d5688
+--- /dev/null
++++ b/runtime/platform_win32.cpp
+@@ -0,0 +1,81 @@
++// runtime/platform.h on Windows (MinGW-w64, x86-64).
++#ifdef _WIN32
++#include "platform.h"
++
++#include <SDL3/SDL.h>
++#include <windows.h>
++#include <shlobj.h>
++#include <fcntl.h>
++#include <stdlib.h>
++
++#include <string>
++
++#include "uiview.h"
++
++// files are opened in binary mode (MinGW's default is text, which would mangle game data)
++static const int binary_mode = (_fmode = _O_BINARY, 0);
++
++namespace platform {
++
++std::string exe_path() {
++    char buf[MAX_PATH * 2];
++    DWORD n = GetModuleFileNameA(nullptr, buf, sizeof buf);
++    if (n == 0 || n >= sizeof buf) return "";
++    std::string s(buf, n);
++    for (char &c : s)
++        if (c == '\\') c = '/';
++    return s;
++}
++
++// %APPDATA%/3dsrecomp
++std::string app_data_dir() {
++    char buf[MAX_PATH];
++    std::string base;
++    if (SUCCEEDED(SHGetFolderPathA(nullptr, CSIDL_APPDATA, nullptr, 0, buf))) base = buf;
++    else if (const char *a = getenv("APPDATA")) base = a;
++    else base = ".";
++    for (char &c : base)
++        if (c == '\\') c = '/';
++    return base + "/3dsrecomp";
++}
++
++const char *module_suffix() { return ".dll"; }
++
++void open_folder(const std::string &path) { SDL_OpenURL(("file:///" + path).c_str()); }
++
++std::string device_name() {
++    char name[MAX_COMPUTERNAME_LENGTH + 1] = {};
++    DWORD n = sizeof name;
++    if (!GetComputerNameA(name, &n) || !name[0]) return "Windows";
++    return name;
++}
++
++void set_thread_interactive() { SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH); }
++
++void set_thread_name(const char *name) {
++    // (SetThreadDescription: Windows 10 1607 and later, looked up so older systems still start)
++    using SetDesc = HRESULT(WINAPI *)(HANDLE, PCWSTR);
++    static const auto set_desc =
++        (SetDesc)(void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "SetThreadDescription");
++    if (!set_desc) return;
++    wchar_t w[64];
++    MultiByteToWideChar(CP_UTF8, 0, name, -1, w, 64);
++    set_desc(GetCurrentThread(), w);
++}
++
++std::string thread_cpu_report(double) { return ""; }
++
++// stack sampling and single-stepping are debugging aids, not available on Windows builds
++uint64_t thread_handle(pthread_t) { return 0; }
++bool is_current_thread(uint64_t) { return false; }
++int sample_thread_pcs(uint64_t, uint64_t *, int) { return 0; }
++uint64_t fault_pc(void *) { return 0; }
++bool can_single_step() { return false; }
++void set_single_step(void *, bool) {}
++
++}  // namespace platform
++
++namespace uiview {
++bool keep_filling(SDL_Renderer *) { return false; }
++}  // namespace uiview
++#endif
+diff --git a/runtime/settings.cpp b/runtime/settings.cpp
+index 947f95d..15c1023 100644
+--- a/runtime/settings.cpp
++++ b/runtime/settings.cpp
+@@ -118,7 +118,7 @@ std::string save_summary() {
+     time_t newest = 0;
+     for (auto it = fs::recursive_directory_iterator(p, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
+         struct stat st;
+-        if (it->is_regular_file(ec) && stat(it->path().c_str(), &st) == 0) newest = std::max(newest, st.st_mtime);
++        if (it->is_regular_file(ec) && stat(it->path().string().c_str(), &st) == 0) newest = std::max(newest, st.st_mtime);
+     }
+     u64 bytes = dir_bytes(p) + dir_bytes(kernel::save_root() + "/extdata");
+     char when[64] = "";
+diff --git a/runtime/watch_win32.cpp b/runtime/watch_win32.cpp
+new file mode 100644
+index 0000000..fa184f8
+--- /dev/null
++++ b/runtime/watch_win32.cpp
+@@ -0,0 +1,13 @@
++// RECOMP_WATCH (runtime/watch.cpp) relies on POSIX signals; on Windows it is not available.
++#ifdef _WIN32
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++typedef uint32_t u32;
++void watch_init() {
++    if (getenv("RECOMP_WATCH")) fprintf(stderr, "RECOMP_WATCH is not supported on Windows\n");
++}
++void watch_poll() {}
++void watch_report() {}
++void watch_arm(u32, u32) {}
++#endif
+diff --git a/runtime/win32/compat.cpp b/runtime/win32/compat.cpp
+new file mode 100644
+index 0000000..675dc8c
+--- /dev/null
++++ b/runtime/win32/compat.cpp
+@@ -0,0 +1,97 @@
++// Implementations for runtime/win32/compat.h, sys/mman.h and dlfcn.h (Windows only).
++#ifdef _WIN32
++#include "compat.h"
++#include "sys/mman.h"
++#include "dlfcn.h"
++#include <windows.h>
++#include <cstdio>
++#include <cstring>
++
++extern "C" {
++
++long long win_pread(int fd, void *buf, size_t n, long long off) {
++    HANDLE h = (HANDLE)_get_osfhandle(fd);
++    if (h == INVALID_HANDLE_VALUE) return -1;
++    OVERLAPPED ov = {};
++    ov.Offset = (DWORD)(off & 0xFFFFFFFF);
++    ov.OffsetHigh = (DWORD)(off >> 32);
++    DWORD got = 0;
++    if (!ReadFile(h, buf, (DWORD)n, &got, &ov)) return GetLastError() == ERROR_HANDLE_EOF ? 0 : -1;
++    return got;
++}
++
++long long win_pwrite(int fd, const void *buf, size_t n, long long off) {
++    HANDLE h = (HANDLE)_get_osfhandle(fd);
++    if (h == INVALID_HANDLE_VALUE) return -1;
++    OVERLAPPED ov = {};
++    ov.Offset = (DWORD)(off & 0xFFFFFFFF);
++    ov.OffsetHigh = (DWORD)(off >> 32);
++    DWORD put = 0;
++    if (!WriteFile(h, buf, (DWORD)n, &put, &ov)) return -1;
++    return put;
++}
++
++char *win_realpath(const char *path, char *resolved) {
++    char *r = _fullpath(resolved, path, resolved ? MAX_PATH : 0);
++    if (!r) return nullptr;
++    DWORD a = GetFileAttributesA(r);
++    if (a == INVALID_FILE_ATTRIBUTES) {
++        if (!resolved) free(r);
++        return nullptr;
++    }
++    for (char *c = r; *c; c++)
++        if (*c == '\\') *c = '/';
++    return r;
++}
++
++int win_setenv(const char *name, const char *value, int overwrite) {
++    if (!overwrite && getenv(name)) return 0;
++    return _putenv_s(name, value) ? -1 : 0;
++}
++
++int win_unsetenv(const char *name) { return _putenv_s(name, "") ? -1 : 0; }
++
++#undef mkdir
++int win_mkdir(const char *path, int) { return _mkdir(path); }
++
++// The guest address space is 4 GiB plus a guard. Reserve it, then commit it whole: Windows hands
++// out committed pages zero-filled on first touch, so this costs commit charge, not memory.
++void *mmap(void *, size_t len, int prot, int, int, long long) {
++    DWORD p = (prot & PROT_WRITE) ? PAGE_READWRITE : (prot & PROT_READ) ? PAGE_READONLY : PAGE_NOACCESS;
++    void *r = VirtualAlloc(nullptr, len, MEM_RESERVE | MEM_COMMIT, p);
++    return r ? r : MAP_FAILED;
++}
++
++int munmap(void *addr, size_t) { return VirtualFree(addr, 0, MEM_RELEASE) ? 0 : -1; }
++
++int mprotect(void *addr, size_t len, int prot) {
++    DWORD p = (prot & PROT_WRITE) ? PAGE_READWRITE : (prot & PROT_READ) ? PAGE_READONLY : PAGE_NOACCESS;
++    DWORD old;
++    return VirtualProtect(addr, len, p, &old) ? 0 : -1;
++}
++
++static char dl_err[256];
++
++void *dlopen(const char *file, int) {
++    HMODULE h = file ? LoadLibraryA(file) : GetModuleHandleA(nullptr);
++    if (!h) snprintf(dl_err, sizeof dl_err, "LoadLibrary(%s) failed: %lu", file ? file : "", GetLastError());
++    return (void *)h;
++}
++
++void *dlsym(void *handle, const char *name) {
++    void *p = (void *)GetProcAddress((HMODULE)handle, name);
++    if (!p) snprintf(dl_err, sizeof dl_err, "symbol %s not found", name);
++    return p;
++}
++
++int dlclose(void *handle) { return FreeLibrary((HMODULE)handle) ? 0 : -1; }
++
++char *dlerror(void) { return dl_err[0] ? dl_err : nullptr; }
++
++// symbol names of host addresses are a debugging aid; Windows builds report none
++int dladdr(const void *, Dl_info *info) {
++    memset(info, 0, sizeof *info);
++    return 0;
++}
++}
++#endif
+diff --git a/runtime/win32/compat.h b/runtime/win32/compat.h
+new file mode 100644
+index 0000000..74967eb
+--- /dev/null
++++ b/runtime/win32/compat.h
+@@ -0,0 +1,53 @@
++// Windows (MinGW-w64) compatibility layer, force-included in every runtime file on Windows.
++// Supplies the few POSIX calls MinGW lacks (pread, pwrite, realpath, two-argument mkdir, execv's
++// argument quoting) so the portable runtime files build unchanged. See runtime/platform.h for the list.
++#pragma once
++#ifdef _WIN32
++// localtime_r and gmtime_r
++#ifndef _POSIX_THREAD_SAFE_FUNCTIONS
++#define _POSIX_THREAD_SAFE_FUNCTIONS 200112L
++#endif
++#ifndef _WIN32_WINNT
++#define _WIN32_WINNT 0x0A00  // Windows 10 (SetThreadDescription)
++#endif
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#include <io.h>
++#include <direct.h>
++#include <fcntl.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <sys/types.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++long long win_pread(int fd, void *buf, size_t n, long long off);
++long long win_pwrite(int fd, const void *buf, size_t n, long long off);
++char *win_realpath(const char *path, char *resolved);
++int win_mkdir(const char *path, int mode);
++int win_setenv(const char *name, const char *value, int overwrite);
++int win_unsetenv(const char *name);
++#ifdef __cplusplus
++}
++#endif
++
++#define pread(fd, buf, n, off) win_pread((fd), (buf), (n), (long long)(off))
++#define pwrite(fd, buf, n, off) win_pwrite((fd), (buf), (n), (long long)(off))
++#define realpath(p, r) win_realpath((p), (r))
++#define setenv(n, v, o) win_setenv((n), (v), (o))
++#define unsetenv(n) win_unsetenv(n)
++#define fsync(fd) _commit(fd)
++// POSIX mkdir(path, mode); MinGW's takes only the path
++#define mkdir(p, m) win_mkdir((p), (m))
++// files are binary on Windows unless asked otherwise
++#ifndef O_BINARY
++#define O_BINARY 0x8000
++#endif
++#endif
+diff --git a/runtime/win32/dlfcn.h b/runtime/win32/dlfcn.h
+new file mode 100644
+index 0000000..80d1b16
+--- /dev/null
++++ b/runtime/win32/dlfcn.h
+@@ -0,0 +1,23 @@
++// dlopen/dlsym/dladdr on top of LoadLibrary/GetProcAddress (Windows only).
++#pragma once
++#define RTLD_NOW 2
++#define RTLD_LAZY 1
++#define RTLD_LOCAL 0
++#define RTLD_GLOBAL 0x100
++typedef struct {
++    const char *dli_fname;
++    void *dli_fbase;
++    const char *dli_sname;
++    void *dli_saddr;
++} Dl_info;
++#ifdef __cplusplus
++extern "C" {
++#endif
++void *dlopen(const char *file, int mode);
++void *dlsym(void *handle, const char *name);
++int dlclose(void *handle);
++char *dlerror(void);
++int dladdr(const void *addr, Dl_info *info);
++#ifdef __cplusplus
++}
++#endif
+diff --git a/runtime/win32/fontconfig/fontconfig.h b/runtime/win32/fontconfig/fontconfig.h
+new file mode 100644
+index 0000000..8e5bfee
+--- /dev/null
++++ b/runtime/win32/fontconfig/fontconfig.h
+@@ -0,0 +1,103 @@
++// The small part of Fontconfig that runtime/text_freetype.cpp uses, answered from the fonts that ship with
++// Windows (Segoe UI, then fallbacks for symbols and East Asian scripts). Windows builds only.
++#pragma once
++#include <ft2build.h>
++#include FT_FREETYPE_H
++#include <stdlib.h>
++#include <string.h>
++#include <string>
++#include <vector>
++
++typedef unsigned char FcChar8;
++typedef int FcBool;
++#define FcTrue 1
++#define FcFalse 0
++typedef enum { FcResultMatch, FcResultNoMatch } FcResult;
++typedef enum { FcMatchPattern } FcMatchKind;
++#define FC_FILE "file"
++#define FC_INDEX "index"
++#define FC_CHARSET "charset"
++
++struct FcCharSet {
++    FT_Face face = nullptr;
++};
++struct FcPattern {
++    std::string file;
++    int index = 0;
++    FcCharSet charset;
++};
++struct FcFontSet {
++    int nfont = 0;
++    FcPattern **fonts = nullptr;
++};
++typedef void FcConfig;
++
++static inline std::string fc_windows_fonts_dir() {
++    const char *w = getenv("WINDIR");
++    return std::string(w ? w : "C:\\Windows") + "\\Fonts\\";
++}
++static inline bool fc_exists(const std::string &f) {
++    FILE *fp = fopen(f.c_str(), "rb");
++    if (fp) fclose(fp);
++    return fp != nullptr;
++}
++static inline FT_Library fc_ft() {
++    static FT_Library lib = nullptr;
++    if (!lib) FT_Init_FreeType(&lib);
++    return lib;
++}
++
++static inline FcBool FcInit() { return FcTrue; }
++static inline FcPattern *FcNameParse(const FcChar8 *name) {
++    auto *p = new FcPattern;
++    const bool bold = strstr((const char *)name, "bold") != nullptr;
++    const std::string dir = fc_windows_fonts_dir();
++    static const char *const regular[] = {"segoeui.ttf", "arial.ttf", "tahoma.ttf"};
++    static const char *const heavy[] = {"segoeuib.ttf", "arialbd.ttf", "segoeui.ttf"};
++    for (const char *f : bold ? heavy : regular)
++        if (fc_exists(dir + f)) { p->file = dir + f; break; }
++    return p;
++}
++static inline FcBool FcConfigSubstitute(FcConfig *, FcPattern *, FcMatchKind) { return FcTrue; }
++static inline void FcDefaultSubstitute(FcPattern *) {}
++static inline FcPattern *FcFontMatch(FcConfig *, FcPattern *p, FcResult *r) {
++    *r = p->file.empty() ? FcResultNoMatch : FcResultMatch;
++    return p->file.empty() ? nullptr : new FcPattern(*p);
++}
++static inline FcResult FcPatternGetString(const FcPattern *p, const char *, int, FcChar8 **s) {
++    if (p->file.empty()) return FcResultNoMatch;
++    *s = (FcChar8 *)p->file.c_str();
++    return FcResultMatch;
++}
++static inline FcResult FcPatternGetInteger(const FcPattern *p, const char *, int, int *i) {
++    *i = p->index;
++    return FcResultMatch;
++}
++static inline FcResult FcPatternGetCharSet(FcPattern *p, const char *, int, FcCharSet **cs) {
++    if (!p->charset.face && FT_New_Face(fc_ft(), p->file.c_str(), p->index, &p->charset.face)) return FcResultNoMatch;
++    *cs = &p->charset;
++    return FcResultMatch;
++}
++static inline FcBool FcCharSetHasChar(const FcCharSet *cs, unsigned cp) {
++    return cs && cs->face && FT_Get_Char_Index(cs->face, cp) != 0;
++}
++static inline void FcPatternDestroy(FcPattern *p) { delete p; }
++// fallbacks after the regular face: symbols, then Japanese, Chinese and Korean
++static inline FcFontSet *FcFontSort(FcConfig *, FcPattern *, FcBool, void *, FcResult *r) {
++    static const char *names[] = {"segoeui.ttf", "seguisym.ttf", "YuGothM.ttc", "msgothic.ttc", "msyh.ttc",
++                                  "malgun.ttf", "arial.ttf"};
++    auto *fs = new FcFontSet;
++    std::vector<FcPattern *> v;
++    const std::string dir = fc_windows_fonts_dir();
++    for (const char *n : names)
++        if (fc_exists(dir + n)) {
++            auto *p = new FcPattern;
++            p->file = dir + n;
++            v.push_back(p);
++        }
++    fs->nfont = (int)v.size();
++    fs->fonts = new FcPattern *[v.size() ? v.size() : 1];
++    for (size_t i = 0; i < v.size(); i++) fs->fonts[i] = v[i];
++    *r = FcResultMatch;
++    return fs;
++}
+diff --git a/runtime/win32/sys/mman.h b/runtime/win32/sys/mman.h
+new file mode 100644
+index 0000000..f30ea51
+--- /dev/null
++++ b/runtime/win32/sys/mman.h
+@@ -0,0 +1,22 @@
++// mmap/munmap/mprotect on top of VirtualAlloc for the runtime's guest address space (Windows only).
++#pragma once
++#include <stddef.h>
++#include <sys/types.h>
++#define PROT_NONE 0
++#define PROT_READ 1
++#define PROT_WRITE 2
++#define PROT_EXEC 4
++#define MAP_PRIVATE 0x02
++#define MAP_ANON 0x20
++#define MAP_ANONYMOUS MAP_ANON
++#define MAP_NORESERVE 0x4000
++#define MAP_FAILED ((void *)-1)
++#ifdef __cplusplus
++extern "C" {
++#endif
++void *mmap(void *addr, size_t len, int prot, int flags, int fd, long long off);
++int munmap(void *addr, size_t len);
++int mprotect(void *addr, size_t len, int prot);
++#ifdef __cplusplus
++}
++#endif

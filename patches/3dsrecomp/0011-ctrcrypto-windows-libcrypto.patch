@@ -1,0 +1,21 @@
+diff --git a/tools/ctrcrypto.py b/tools/ctrcrypto.py
+index ff4a6ef..851b4e6 100644
+--- a/tools/ctrcrypto.py
++++ b/tools/ctrcrypto.py
+@@ -49,6 +49,16 @@ if sys.platform == 'darwin':
+         return out.raw
+ else:
+     _lib = ctypes.util.find_library('crypto')
++    if not _lib and sys.platform == 'win32':
++        # Windows: the libcrypto that comes with Python (its _ssl and _hashlib use it), next to python.exe or in DLLs
++        _here = os.path.dirname(sys.executable)
++        for _d in (_here, os.path.join(_here, 'DLLs')):
++            for _n in ('libcrypto-3.dll', 'libcrypto-3-x64.dll', 'libcrypto-1_1.dll', 'libcrypto-1_1-x64.dll'):
++                if os.path.isfile(os.path.join(_d, _n)):
++                    _lib = os.path.join(_d, _n)
++                    break
++            if _lib:
++                break
+     assert _lib, 'AES needs OpenSSL (libcrypto)'
+     _ssl = ctypes.CDLL(_lib)
+     _ssl.EVP_CIPHER_CTX_new.restype = ctypes.c_void_p

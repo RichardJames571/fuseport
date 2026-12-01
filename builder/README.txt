@@ -1,0 +1,169 @@
+fuseport
+========
+
+A fan PC version of Dragon Ball Fusions (Nintendo 3DS), built on your PC from
+your own copy of the game.
+
+  *************************************************************************
+  *  fuseport is an attempt at making a DEFINITIVE EDITION of Dragon Ball  *
+  *  Fusions, with lots of quality-of-life and single-screen additions.    *
+  *                                                                       *
+  *  EVERYTHING IN IT IS TEMPORARY AND EXTREMELY EXPERIMENTAL.             *
+  *  Expect bugs, crashes and things that change or disappear between      *
+  *  versions. Keep backups of your saves.                                 *
+  *************************************************************************
+
+
+What this is
+------------
+
+This zip does NOT contain the game. It contains:
+
+  FuseportBuilder.exe  the builder: turns your own dump into the game
+  builder\             what the builder uses (the fuseport app, which is the
+                       runtime without any game code, the recompiler, this
+                       edition's profile, button prompts and redrawn text,
+                       and the builder window's pictures and fonts)
+  licenses\            the licenses of fuseport and of what it uses
+  README.txt           this file
+
+The builder reads your dump, extracts the game's code and files, translates
+the code to C, compiles it with a compiler it downloads once (llvm-mingw),
+and puts the game together in the fuseport folder. Everything happens on
+your PC. Nothing from the game is downloaded or sent anywhere.
+
+What this edition adds (all still in progress):
+
+  - One screen: everything from the touch screen moved onto the main screen.
+    Menus from the bottom screen show as a card over the picture, and the
+    area map sits in a corner during the adventure.
+  - 60 fps: on by default for a new player (switch it in the settings
+    menu). Only partly checked: some animations, effects or camera moves may
+    run at the wrong speed.
+  - Sharp text: every letter of the game's fonts drawn again for this
+    edition, sharp at any size.
+  - The dark outline pass is off by default (switch it in the settings).
+  - Texture packs: Azahar / Citra packs, added from the builder.
+  - Saves from Azahar / Citra, brought over from the builder.
+  - Button prompts for other controllers.
+
+
+What you need
+-------------
+
+  - Your own copy of Dragon Ball Fusions (USA), dumped from your own 3DS
+    with GodMode9, decrypted:
+      1. the game: a .3ds or .cci file
+      2. its 2.2.0 update: a .cia file
+    Other regions and other update versions do not work (yet).
+  - Windows 10 or 11, 64-bit.
+  - A graphics card with Vulkan support.
+  - An internet connection for the first build: the builder downloads
+    Python (about 11 MB) and the compiler (about 170 MB) once.
+  - About 3 GB of free disk space.
+
+
+Building
+--------
+
+  1. Unzip the whole zip to a folder of its own (not inside Program Files).
+  2. Run FuseportBuilder.exe.
+  3. On the Build tab, choose the game (.3ds / .cci) and the 2.2.0 update
+     (.cia) with the Browse buttons (or drop the files on the window).
+  4. Press "Build the game" and wait. The first build takes a while
+     (downloading the compiler, then compiling: a few minutes, longer on a
+     slower PC). Later builds only redo what changed.
+
+When it is done the game is in the fuseport folder next to the builder.
+The fuseport\build folder can be deleted to save space; keeping it makes
+the next build faster.
+
+
+Playing
+-------
+
+Press Play in the builder, or start fuseport\fuseport.exe.
+
+Saves are in fuseport\save. Back them up now and then. To continue a game
+from Azahar or Citra, use the builder's Saves tab (the save that was there
+is backed up first).
+
+Keys:
+
+  C (or hold the left trigger)    in a battle, show both teams while held
+  Tab (or click the right stick)  show the other screen large (again: back)
+  F2                              cycle the screen layouts (remembered)
+  F4                              texture pack off / on
+
+The 60 fps and texture pack switches are also in the settings menu.
+
+
+Updating
+--------
+
+When it starts, the builder checks the project's GitHub releases
+(github.com/RichardJames571/fuseport) for a new version. If there is one it
+downloads it, updates itself, and rebuilds only what changed. The
+downloaded tools, the built game and your saves are kept.
+
+
+Texture packs
+-------------
+
+Packs made for Azahar or Citra work without changes. None is included.
+The builder's Texture pack tab links to a 4K pack: download it, then press
+"Add texture pack..." and choose the .zip (or the folder you unpacked it
+to). The text is drawn separately by fuseport, so the pack only changes the
+3D models and world textures.
+
+To add a pack by hand, put its files (the tex1_...png / .dds images and its
+pack.json, if it has one; subfolders are fine) in:
+
+  fuseport\textures\00040000001AA900
+
+F4, or "Texture pack" in the settings menu, switches the pack off and on
+while playing. Switching it on reads the folder again, so files added while
+the game runs show up.
+
+Supported: PNG and DDS (uncompressed, BC1, BC2, BC3, BC4, BC7), any image
+size. Not read yet: KTX images, normal maps, separate mip level files.
+
+
+Troubleshooting
+---------------
+
+  - "the ... is not Dragon Ball Fusions (USA)": the file is another game or
+    another region. Only the USA version and its 2.2.0 update work.
+  - Extraction fails: the dump must be decrypted. Dump it again with
+    GodMode9 and choose the decrypted option.
+  - "The builder folder is missing": unzip the whole zip, not just the exe.
+  - A download fails: check your internet connection and run the builder
+    again.
+  - The game does not start or the window stays black: update your graphics
+    driver (the game needs Vulkan).
+  - A build that keeps failing: delete the fuseport\build folder (your saves
+    are in fuseport\save, not there) and build again.
+  - Something looks or plays wrong: it is extremely experimental. Report it
+    on the project's GitHub page, without any game files.
+
+
+Legal
+-----
+
+fuseport includes no game code, assets, keys or ROM data, and downloads
+none. You must own the game and dump it from your own 3DS. Do not share the
+built game folder: it is made from your copy of the game.
+
+fuseport is a fan project. It is not affiliated with or endorsed by
+Nintendo, Bandai Namco or Bird Studio/Shueisha. Dragon Ball Fusions belongs
+to its rights holders.
+
+
+Licenses
+--------
+
+fuseport's own code is GPL-3.0-or-later. It is built on 3dsrecomp
+(EUPL-1.2) and uses SDL3, the Vulkan loader, FreeType, HarfBuzz and shaderc;
+the builder window uses RmlUi and the Inter font.
+Their licenses are in the licenses folder. Python and llvm-mingw are
+downloaded from their own sites and come with their own licenses.

@@ -1,0 +1,90 @@
+diff --git a/runtime/watch.cpp b/runtime/watch.cpp
+index d5dff1d..05b5225 100644
+--- a/runtime/watch.cpp
++++ b/runtime/watch.cpp
+@@ -40,10 +40,13 @@ struct Record {
+     void *bt[6];
+     int nbt;
+     u32 before, after;
++    u32 addr;  // the guest address written (within the watched bytes)
+     u32 thread;
+     u64 frame;
+ };
+-constexpr int kRecords = 1024;
++constexpr int kRecords = 16384;
++u64 watch_from;  // (RECOMP_WATCH_FROM) the watch starts at this frame (the page stays writable until then)
++u32 pending_ga, pending_n;
+ Record records[kRecords];
+ std::atomic<int> written{0};
+ int printed;
+@@ -52,9 +55,10 @@ thread_local int stepping = -1;  // the record this thread's single step complet
+ std::mutex wm;
+ std::map<u64, u64> hits;  // sampled mode: fault PCs
+ 
+-u32 read_watched() {
++u32 read_watched(const u8 *at = nullptr) {
+     u32 v = 0;
+-    memcpy(&v, watch_lo, std::min<size_t>(4, watch_hi - watch_lo));
++    if (at) memcpy(&v, at, 4);
++    else memcpy(&v, watch_lo, std::min<size_t>(4, watch_hi - watch_lo));
+     return v;
+ }
+ 
+@@ -69,13 +73,14 @@ void segv(int sig, siginfo_t *si, void *ctx) {
+         mprotect(watch_page, kPage, PROT_READ | PROT_WRITE);
+         return;
+     }
+-    if (a >= watch_lo && a < watch_hi) {
++    if (a >= watch_lo && a < watch_hi && g_frame >= watch_from) {
+         const int i = written.load(std::memory_order_relaxed);
+         if (i < kRecords) {
+             Record &r = records[i];
+             r.pc = platform::fault_pc(ctx);
+             r.nbt = backtrace(r.bt, 6);
+-            r.before = read_watched();
++            r.addr = watch_guest + (u32)(a - watch_lo) & ~3u;
++            r.before = read_watched(g_mem + r.addr);
+             const kernel::Thread *t = kernel::current_thread();
+             r.thread = t ? t->id : 0;
+             r.frame = g_frame;
+@@ -98,7 +103,7 @@ void trap(int sig, siginfo_t *, void *ctx) {
+     }
+     platform::set_single_step(ctx, false);
+     if (stepping >= 0) {
+-        records[stepping].after = read_watched();
++        records[stepping].after = read_watched(g_mem + records[stepping].addr);
+         written.store(stepping + 1, std::memory_order_release);
+     }
+     stepping = -1;
+@@ -157,12 +162,22 @@ void watch_init() {
+     if (!w) return;
+     char *end;
+     const u32 ga = (u32)strtoul(w, &end, 16);
++    if (const char *f = getenv("RECOMP_WATCH_FROM")) watch_from = strtoull(f, nullptr, 0);
+     const u32 n = *end == '+' ? (u32)strtoul(end + 1, nullptr, 0) : 4;
++    if (watch_from) {
++        pending_ga = ga;
++        pending_n = n;
++        return;
++    }
+     watch_arm(ga, n);
+ }
+ 
+ // (each frame) the writes logged since the last call
+ void watch_poll() {
++    if (pending_ga && g_frame >= watch_from) {
++        watch_arm(pending_ga, pending_n);
++        pending_ga = 0;
++    }
+     if (!precise) return;
+     const int n = written.load(std::memory_order_acquire);
+     for (; printed < n; printed++) {
+@@ -173,7 +188,7 @@ void watch_poll() {
+             if (!dladdr(r.bt[k], &di) || !di.dli_sname) continue;  // (the signal trampoline, ...)
+             bt += (bt.empty() ? "" : " < ") + std::string(di.dli_sname);
+         }
+-        LOG("[watch] %08x: %08x -> %08x by %s (guest thread %u, frame %llu)%s%s\n", watch_guest, r.before, r.after,
++        LOG("[watch] %08x: %08x -> %08x by %s (guest thread %u, frame %llu)%s%s\n", r.addr, r.before, r.after,
+             symbol_of((void *)r.pc).c_str(), r.thread, (unsigned long long)r.frame, bt.empty() ? "" : "; ", bt.c_str());
+     }
+     if (n >= kRecords && printed == kRecords) {

@@ -1,0 +1,3 @@
+# functions whose direct calls go through the dispatcher, so the runtime can hook them (profile "uipatch", "uitop")
+0x3fa738  # the layout object builder ("uipatch", and placing a "uitop" layout's root)
+0x3fd2e4  # the layout loader ("uitop": which screen a layout is loaded for)

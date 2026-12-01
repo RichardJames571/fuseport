@@ -1,0 +1,41 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -359,7 +359,7 @@
+     if (scale_mode == 0 && g_settings.scale) frontend_set_scale_mode(g_settings.scale);
+     if (g_settings.tex_filter && !getenv("GPU_TEX_FILTER")) gpu::set_texture_filter(g_settings.tex_filter);
+     if (!g_settings.texture_pack && !getenv("RECOMP_TEXPACK")) texpack::set_enabled(false);
+-    texpack::set_ui(g_settings.pack_ui);
++    texpack::set_ui(true);  // the pack everywhere; the text folder's sheets and letters still come first
+     if (const char *e = getenv("RECOMP_FPS60")) g_settings.fps60 = atoi(e) != 0;  // (for tests)
+     if (const char *e = getenv("RECOMP_OUTLINES")) g_settings.outlines = atoi(e) != 0;
+     audio::set_volume(g_settings.volume / 100.0f);
+diff --git a/runtime/menu.cpp b/runtime/menu.cpp
+--- a/runtime/menu.cpp
++++ b/runtime/menu.cpp
+@@ -312,13 +312,6 @@
+                              s.texture_pack = !s.texture_pack;
+                              texpack::set_enabled(s.texture_pack);
+                          }});
+-        if (texpack::present() && s.texture_pack)
+-            r.push_back({"Pack for menus and text", onoff(s.pack_ui), "Off: menus, text and other flat pictures keep the game's own "
+-                         "images (sharpened by Upscale textures); the pack is used for the 3D scene only.",
+-                         [&s](int) {
+-                             s.pack_ui = !s.pack_ui;
+-                             texpack::set_ui(s.pack_ui);
+-                         }});
+ #if !TARGET_OS_IOS
+         r.push_back({"Separate windows", s.split ? "One per screen" : "Off",
+                      "Put each screen on its own display; F11 makes the window you are in fullscreen.", [&s](int) {
+diff --git a/runtime/settings.h b/runtime/settings.h
+--- a/runtime/settings.h
++++ b/runtime/settings.h
+@@ -35,7 +35,7 @@
+     bool auto_focus = true;   // the game's profile picks the screen (e.g. the bottom one on world maps)
+     int hud = 1;              // the profile's HUD over the top screen: 0 off, 1 when the bottom screen is hidden, 2 always
+     int tex_filter = 0;       // texture upscaling (gpu::texture_filter_name)
+-    bool pack_ui = true;      // ... also for menus and text (draws without a depth test)
++    bool pack_ui = true;      // (no longer used: the pack is always used for menus too; kept so old settings files read)
+     bool texture_pack = true; // load the installed texture pack, if there is one (gpu/texpack.cpp)
+     bool stack_items = true;   // stacks in the pockets, for games whose profile has them (runtime/stacks.cpp)
+     bool free_camera = true;       // the right stick turns the camera, for games whose profile has it (freecam.cpp)

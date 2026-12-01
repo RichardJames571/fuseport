@@ -1,0 +1,41 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index 729fe9d..ce59d3a 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -347,6 +347,12 @@ void frontend_init() {
+     touch::set_pip_hooks(pip_finger_at, pip_finger_gesture);
+     if (g_settings.split) frontend_set_split(true);
+     profile::load();
++    // a game whose profile says which screen matters starts on one screen ("Top screen only"), until the player
++    // picks a layout
++    if (!g_settings.layout_saved && !TARGET_OS_IOS && profile::has_focus_rules()) {
++        g_settings.layout = 1;
++        frontend_set_layout(1);
++    }
+     stacks::init();
+ }
+ 
+diff --git a/runtime/settings.cpp b/runtime/settings.cpp
+index 15c1023..4b949b5 100644
+--- a/runtime/settings.cpp
++++ b/runtime/settings.cpp
+@@ -36,6 +36,7 @@ void settings_load() {
+     num("msaa", s.msaa);
+     num("aniso", s.aniso);
+     num("layout", s.layout);
++    s.layout_saved = kv.count("layout") != 0;
+     num("fullscreen", s.fullscreen);
+     num("split", s.split);
+     num("fullscreen2", s.fullscreen2);
+diff --git a/runtime/settings.h b/runtime/settings.h
+index 62331e9..2efd6cb 100644
+--- a/runtime/settings.h
++++ b/runtime/settings.h
+@@ -12,6 +12,7 @@ struct Settings {
+     int scale = 0;          // internal resolution: 0 auto (from the window), 1-4
+     int msaa = 4;           // samples per pixel: 1 (off), 2, 4, 8 (applies at launch)
+     int aniso = 16;         // max anisotropy: 1 (off), 2, 4, 8, 16 (applies at launch)
++    bool layout_saved = false;  // the settings file names a layout (else a profile with focus rules picks one screen)
+     int layout = TARGET_OS_IOS ? 6 : 0;  // the layout table in frontend.cpp (0 stacked, 1 top screen only, ... 6 touch)
+     bool fullscreen = false;
+     bool split = false;        // separate windows: the top screen in the main one, the bottom screen in a second

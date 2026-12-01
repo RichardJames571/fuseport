@@ -1,0 +1,4 @@
+// FuseportBuilder.exe's resources: its icon (icon.ico, made from icon.png by scripts/build_release.sh) and its
+// manifest (Windows 10/11, sharp at any display scale, the common controls of today for the file dialogs).
+1 ICON "icon.ico"
+1 24 "FuseportBuilder.manifest"

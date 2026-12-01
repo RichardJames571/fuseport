@@ -1,0 +1,11 @@
+name: audit
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Block game data and personal info
+        run: python3 tools/audit.py --all
