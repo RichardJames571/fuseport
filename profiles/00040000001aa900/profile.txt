@@ -33,8 +33,11 @@ focus top when world == 9 and choice == 1
 # (both points bright, the first not pure white: the intro's white screens are), so both screens never show first.
 value tlogo1 = runtime top_px_92_52
 value tlogo2 = runtime top_px_196_68
+# and the title's deep blue sky in the top left corner (the opening movie, which loops if left alone, has frames
+# that match the two logo points; never this blue there)
+value tsky = runtime top_px_20_20
 value sg = runtime startgate
-startgate when mode == 1 and world != 9 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 or mode == 1 and world != 9 and tlogo1 >= 0xf00000 and tlogo1 < 0xfff000 and tlogo2 >= 0xf00000 reset when mode == 10 or world == 9
+startgate when mode == 1 and world != 9 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 and tsky >= 0x003000 and tsky < 0x100000 or mode == 1 and world != 9 and tlogo1 >= 0xf00000 and tlogo1 < 0xfff000 and tlogo2 >= 0xf00000 reset when mode == 10 or world == 9
 focus top when sg == 1
 # "Skip intro" setting: A pressed for the player through the opening logos and movie until the title's logo is up
 # (told by the same logo points as the gate; the gate holds input back from there); off, or once the title has come up,
@@ -46,7 +49,7 @@ image ui/press_start_xbox.png at 146.35 173 107.3 when sg == 1 and gamepad == 1 
 image ui/press_start_playstation.png at 133.85 173 132.3 when sg == 1 and gamepad == 1 and padkind == 2
 image ui/press_start_nintendo.png at 146.35 173 107.3 when sg == 1 and gamepad == 1 and padkind == 3
 # after Start, the Main Menu (and the other title menus under the logo) alone, full size
-focus bottom when mode == 1 and world != 9 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 or mode == 1 and world != 9 and tlogo1 >= 0xf00000 and tlogo1 < 0xfff000 and tlogo2 >= 0xf00000
+focus bottom when mode == 1 and world != 9 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 and tsky >= 0x003000 and tsky < 0x100000 or mode == 1 and world != 9 and tlogo1 >= 0xf00000 and tlogo1 < 0xfff000 and tlogo2 >= 0xf00000
 # the game's Back button (bottom left of its menus: a red ring round a black arrow, brighter with the texture pack, or
 # the pad's own B / circle disc, a lighter red inside a darker rim): "Back" beside it, so it does not read as a confirm button
 value bback1 = runtime bottom_px_8_216
