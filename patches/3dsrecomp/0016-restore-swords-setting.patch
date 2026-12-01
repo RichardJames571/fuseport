@@ -1,0 +1,65 @@
+--- a/runtime/settings.h
++++ b/runtime/settings.h
+@@ -24,6 +24,7 @@
+     bool fps60 = false;     // the game at 60 frames a second, for games whose profile can (its "fps60" flag)
+     bool show_fps = false;  // frame rate counter in the corner
+     bool skip_intro = false; // the game's opening logos and movie skipped (games whose profile reads "skipintro")
++    bool swords = true;      // a game's original version of what a release changed (games whose profile reads "swords")
+     int flight_speed = 100; // percent: how fast the player flies (games whose profile reads the "flight" flag: 0 = 100, 1 = 150, 2 = 200)
+     int aim_speed = 100;    // percent: aiming with the right stick and the mouse (games with an "aim" profile)
+     s64 clock_offset = 0;   // seconds added to the Mac's clock for the 3DS clock
+--- a/runtime/settings.cpp
++++ b/runtime/settings.cpp
+@@ -52,6 +52,7 @@
+     num("aim_speed", s.aim_speed);
+     num("flight_speed", s.flight_speed);
+     num("skip_intro", s.skip_intro);
++    num("swords", s.swords);
+     num("clock_offset", s.clock_offset);
+     num("auto_backup", s.auto_backup);
+     num("forgive_unsaved", s.forgive_unsaved);
+@@ -97,7 +98,7 @@
+       << "\nforgive_unsaved=" << s.forgive_unsaved
+       << "\npip=" << s.pip << "\npip_corner=" << s.pip_corner << "\npip_x=" << s.pip_x << "\npip_y=" << s.pip_y
+       << "\npip_size=" << s.pip_size << "\nauto_focus=" << s.auto_focus << "\nhud=" << s.hud
+-      << "\ntex_filter=" << s.tex_filter << "\ntexture_pack=" << s.texture_pack << "\npack_ui=" << s.pack_ui << "\nfps60=" << s.fps60 << "\noutlines=" << s.outlines << "\nitem_stacks=" << s.stack_items << "\naim_speed=" << s.aim_speed << "\nflight_speed=" << s.flight_speed << "\nskip_intro=" << s.skip_intro
++      << "\ntex_filter=" << s.tex_filter << "\ntexture_pack=" << s.texture_pack << "\npack_ui=" << s.pack_ui << "\nfps60=" << s.fps60 << "\noutlines=" << s.outlines << "\nitem_stacks=" << s.stack_items << "\naim_speed=" << s.aim_speed << "\nflight_speed=" << s.flight_speed << "\nskip_intro=" << s.skip_intro << "\nswords=" << s.swords
+       << "\nfree_camera=" << s.free_camera << "\ncamera_invert_y=" << s.camera_invert_y << "\n";
+ }
+ 
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -932,6 +932,8 @@
+     static const char *skip_env = getenv("RECOMP_SKIP_INTRO");  // (tests)
+     static const bool scripted = getenv("RECOMP_INPUT") != nullptr;  // (a script's frames stay as written)
+     profile::set_runtime("skipintro", skip_env ? atoi(skip_env) != 0 : !scripted && g_settings.skip_intro);
++    static const char *swords_env = getenv("RECOMP_SWORDS");  // (tests: 0 or 1)
++    profile::set_runtime("swords", swords_env ? atoi(swords_env) != 0 : g_settings.swords);
+     profile::set_runtime("outlines", g_settings.outlines);
+     static const bool debug = getenv("RECOMP_PROFILE_DEBUG");  // (a "debug" runtime flag for writing profiles)
+     profile::set_runtime("debug", debug);
+--- a/runtime/menu.cpp
++++ b/runtime/menu.cpp
+@@ -392,6 +392,10 @@
+         if (profile::uses_runtime("skipintro"))
+             r.push_back({"Skip intro", onoff(s.skip_intro), "Goes straight to the title screen when the game starts (from the next start).",
+                          [&s](int) { s.skip_intro = !s.skip_intro; }});
++        if (profile::uses_runtime("swords"))
++            r.push_back({"Restore swords", onoff(s.swords), "Uses the original swords in the attack and story scenes where the US release "
++                         "changed them to wooden sticks (from the next scene).",
++                         [&s](int) { s.swords = !s.swords; }});
+         r.push_back({"Frame rate counter", onoff(s.show_fps), "", [&s](int) { s.show_fps = !s.show_fps; }});
+         r.push_back({"Volume", s.volume ? std::to_string(s.volume) + "%" : "Muted", "", [&s](int d) {
+                          s.volume = std::clamp(s.volume + d * 10, 0, 100);
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -40,7 +40,8 @@
+ //       while the user's "60 fps" setting is on (the setting shows for the games whose profile reads it: the
+ //       profile's "set" lines then change the game's own frame rate).
+ //       "skipintro" is 1 while the user's "Skip intro" setting is on. "flight" is the user's "Flight speed" setting: 0 (100%), 1 (150%) or 2 (200%); the row shows for the games
+-//       whose profile reads it.
++//       whose profile reads it. "swords" is 1 while the user's "Restore swords" setting is on (the row shows for the games
++//       whose profile reads it).
+ //   set <value> = <number> [when <condition>]
+ //       Writes the number to the value's place in guest memory every frame while the condition holds (data
+ //       changes only: e.g. a layout pane's visible flag).

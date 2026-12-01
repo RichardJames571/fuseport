@@ -16,6 +16,10 @@ With the profile in `profiles/00040000001aa900/profile.txt` installed next to th
   the mission banner; they stay out of sight otherwise. A small prompt under the radar names that key for the device
   in use ("C", or LB / L1 / ZL by the gamepad's kind), drawn by `tools/make_prompts.py` (profile `image` rules).
 
+- Menus that used both screens are drawn by the game on the top screen (profile `uitop` rules, layout files found
+  with `RECOMP_LOGCALL=3fd2e4`, which logs every layout the game loads): the Main Menu beside the logo, the Event
+  List, Spec. Move List and Warp (list and details side by side), the Save menu and the system message box.
+
 ## Known gaps
 
 - In-adventure menus and battles get the corner view for now (Tab enlarges the bottom screen). Telling them apart

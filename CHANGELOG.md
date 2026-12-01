@@ -2,7 +2,15 @@
 
 Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
-## 0.1.3
+## 0.2.0 (not released yet; includes the unreleased 0.1.3)
+
+- One screen: the Main Menu is drawn beside the logo; the Event List, Spec. Move List and Warp show their list and
+  their details side by side on one screen; the Save menu's buttons and its question box ("Save current adventure
+  progress?", "Save canceled.") are drawn over the field. No more side-by-side screens in these menus.
+- New "Restore swords" setting (on by default): the attack and story scenes where the US release swapped swords for
+  wooden sticks use the original versions, which are still in the US game files.
+
+### 0.1.3 (never released on its own)
 
 - Builder and RecompLauncher setup: if Windows' tar cannot unpack a download ("Could not download Python (unpacking failed)" on some PCs), it is unpacked with .NET's zip reader instead.
 - Builder: the first step says plainly to add either the game and its 2.2.0 update, or one game file that already has the update in it.

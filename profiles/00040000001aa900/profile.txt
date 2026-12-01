@@ -24,8 +24,17 @@ value teamkey = runtime teamkey
 value gamepad = runtime gamepad
 value padkind = runtime padkind
 value choice = runtime uitop2   # (uitopN: the n-th "uitop" rule below, from 0: the choices are the third)
+# the one-screen menus below: 1 while the game draws them (on the top screen)
+value tmenu = runtime uitop9
+value smsg = runtime uitop13
+value smenu = runtime uitop12
+value evlist = runtime uitop16
+value smlist = runtime uitop19
+value warp = runtime uitop20
 focus top when bblack >= 97
 focus top when world == 9 and choice == 1
+# the Save menu and its question box, drawn on the top screen over the field (rules at the end of the uitop rules)
+focus top when world == 9 and smenu == 1
 # Title screen: the game shows its logo (top) and the Main Menu (bottom) at once. Here the logo comes first, alone,
 # with "Press [Start] to start" under it; the game gets no input until Start is pressed (startgate), then the Main
 # Menu fills the window. Told by two points of the logo (the red D and the orange of "BALL"); armed again once an
@@ -48,7 +57,12 @@ image ui/press_start_key.png at 137.7 173 124.6 when sg == 1 and gamepad == 0 or
 image ui/press_start_xbox.png at 146.35 173 107.3 when sg == 1 and gamepad == 1 and padkind == 1
 image ui/press_start_playstation.png at 133.85 173 132.3 when sg == 1 and gamepad == 1 and padkind == 2
 image ui/press_start_nintendo.png at 146.35 173 107.3 when sg == 1 and gamepad == 1 and padkind == 3
-# after Start, the Main Menu (and the other title menus under the logo) alone, full size
+# the Main Menu is drawn by the game on the top screen, beside the logo (uitop rules below): the top screen alone,
+# also while the system message box or a list of choices is up in the front end
+focus top when mode == 1 and world != 9 and tmenu == 1
+focus top when mode == 1 and world != 9 and smsg == 1
+focus top when mode == 1 and world != 9 and smenu == 1
+# after Start, the other title menus under the logo (Options, ...) alone, full size
 focus bottom when mode == 1 and world != 9 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 and tsky >= 0x003000 and tsky < 0x100000 or mode == 1 and world != 9 and tlogo1 >= 0xf00000 and tlogo1 < 0xfff000 and tlogo2 >= 0xf00000
 # the game's Back button (bottom left of its menus: a red ring round a black arrow, brighter with the texture pack, or
 # the pad's own B / circle disc, a lighter red inside a darker rim): "Back" beside it, so it does not read as a confirm button
@@ -99,6 +113,10 @@ value bf2 = u32 0x6fc150
 value bf3 = u32 0x6fbee8
 value bf4 = u32 0x6fc0f0
 value bptr = u32 0x6fbcdc
+# the system message box ("Save current adventure progress?", "Save canceled.") drawn on the top screen in the field
+# (uitop rules at the end): the top screen alone (not once the player has control again, so a stale "shown" can never
+# keep the minimap away)
+focus top when world == 9 and bptr == 0 and smsg == 1 and fctl != 1
 # (no "rstick" rule: the right stick once played L and R here, taken for the camera, but in the field they fly
 # forward and back, now on the triggers; the left stick steers and turns the camera)
 # the battle phase now playing (its id; the phase manager sits 0x628 into the battle object at 0x6fbef4):
@@ -166,6 +184,136 @@ uitop 0x3fd2e4 btl_finsel_tb.bl keep hide when teamkey == 1
 uitop 0x3fd2e4 btl_finsel_l2_tb.bl keep hide when teamkey == 1
 uitop 0x3fd2e4 btl_finsel_l3_tb.bl keep hide when teamkey == 1
 uitop 0x3fd2e4 btl_order_st_name01_tb.bl keep hide when teamkey == 1
+#
+# Title Main Menu: drawn on the top screen, at the right of the logo, over the title's own sky. The game's layout is
+# 400x240 with its root at the centre; its four buttons (Adventure Mode, Multiplayer Mode, Photo Fusions,
+# Options) are a column whose left edge is at x -190 and which spans y -56..70 (Null_1 at -190,-57 plus each button's
+# position and half height). At 0.75 of its size, with the root at 387.5,113, the column is x 245-378, y 71-165
+# (233-390 with the cursor's frame), and the heading "Main Menu" with its help line "Choose a mode to play!" sits at
+# y 25-60 above it. Both layouts get the same root so the heading stays over its buttons. (The layout's two other
+# buttons, Part_button01_4 and _5, are off the bottom screen on the 3DS too, at x 289-400 of it; here they land at
+# x 496+, off the top screen as well, so they are left alone.)
+uitop 0x3fd2e4 top_b.bl 387.5 113 0.75
+uitop 0x3fd2e4 top_l2_b.bl 387.5 113 0.75
+# the heading moved 25 to the left (Null_0 -175 -> -200: screen x 237.5), so its help line, about 192 wide at full
+# size, ends at x 386 instead of past the screen's edge
+uinode top_l2_b.bl Null_0 -200 -103
+# the heading's star burst (up to 312x298 at full size) would spread over the logo: not drawn, the white and red
+# letters stand on the sky as they are
+uihide top_l2_b.bl Null_midasi_back
+# the big yellow disc behind the menu (as with the dialogue choices): out of sight
+uinode top_l2_b.bl Part_window_dra01 2000 2000
+# the Back button (B) in the bottom left corner, as on the 3DS: its button sits at -185.5,103 inside
+# Part_button_back01, so that part is moved to -303,46 (button centre at root -488.5,149 = screen 21,225; 22x26),
+# left of the copyright lines (they start at x 56 on that line) and under the first one (y 194-206)
+uinode top_b.bl Part_button_back01 -303 46
+# the logo: kept on the top screen, and while the Main Menu is up made 0.75 of its size and moved left (its group
+# Null_0, at -8,-24, to -78,-25: the art, x 45-323 / y 20-175 at full size, is then x 12-220 / y 38-154), so the
+# menu has the right half; the copyright lines (y 184-238) and "Ver." (top right) stay where they are. At "Press
+# Start" (and in the other title menus) the logo is where the game puts it.
+uitop 0x3fd2e4 title_t.bl keep
+uinode title_t.bl Null_0 -78 -25 0.75 when tmenu == 1
+# (the logo's 3D model, used as it flies in; moved with it in case it is what is drawn: same offset from the group,
+# 8,5 at full size)
+uinode title_t.bl Model_title_logo01 -72 -21.25 0.75 when tmenu == 1
+# Save menu (pause menu, Save): its four buttons down the right of the top screen, beside the player, at 0.62 of
+# their size, without the big yellow disc behind them. The list (List_0 at 113,-36; buttons 193x35 at y -49.5,
+# -12.5, 24.5, 61.5) with the root at 260,119: buttons x 270-390 (cursor frame 260-400), y 55-146, above the
+# question box along the bottom.
+uitop 0x3fd2e4 msg_button_select02_b.bl 260 119 0.62
+uinode msg_button_select02_b.bl Part_window_dra01 2000 2000
+# The game's system message box ("Save current adventure progress?", "Save canceled.", and its other notices):
+# drawn by the game on the top screen, along the bottom like the dialogue box, at 0.85 of its size. Its bar
+# (HorizontalBar_0, 338x98, at -51,83 of the root) is then 287 wide, centred at x 200, y 155-238.
+# The game loads it once at start (for the bottom screen) and again for the Save menu: both copies are on the top
+# screen, in the front end too (the focus rule in the title section keeps it in sight there).
+uitop 0x3fd2e4 msg_com02_left01_tb.bl 243 126 0.85
+#
+# Event List: one screen, the Story Events card (top layout) shrunk to the left, the To-Do list (bottom layout) to the
+# right of it, the "Story Events" title kept where it is (top left), the list's tabs at the corners as on the bottom
+# screen (Completed List top right, Nav Settings bottom right, Back bottom left). The bottom screen's own title
+# ("To-Do List", eventlist01_l2_b) is not moved: it stays on the bottom screen, which is not shown, so there is one
+# title only.
+# The card: Window_event_back02 is 387x230; at 0.6 it is 232x138, at x 3-235 (centre 119), y 53-191 (centre 122):
+# below the title (y 0-35), above the Back button (y 206-240). Its text is then at 0.6. Both of its halves (the
+# backdrop windows and the contents) are moved alike (they are both at 0,2 of the same parent).
+uitop 0x3fd2e4 eventlist01_main01_t.bl keep
+uinode eventlist01_main01_t.bl Null_window01 -81 2 0.6
+uinode eventlist01_main01_t.bl Null_window02 -81 2 0.6
+# (the title's two big stars, a flash as the menu opens in the side-by-side picture, would cover the shrunk card)
+uihide eventlist01_main01_t.bl Picture_midasi_back02 Picture_midasi_back03
+# the same card for a Sub event (the game swaps the two)
+uitop 0x3fd2e4 eventlist01_sub01_t.bl keep
+uinode eventlist01_sub01_t.bl Null_window01 -81 2 0.6
+uinode eventlist01_sub01_t.bl Null_window02 -81 2 0.6
+uihide eventlist01_sub01_t.bl Picture_midasi_back02 Picture_midasi_back03
+# The list, at 0.58: its rows span x -142 (the objective icon) to 130.5 (the scrollbar) of List_0, so 82.4 left and
+# 75.7 right of its centre; centre at x 320 (right edge 396, left edge 238, 3 past the card), y 101 (rows y 53-148,
+# tops level with the card's). Row text at 0.58. The tabs stay at their own places: Completed List x 312-400 y 0-28,
+# Nav Settings x 312-400 y 216-240, Back x 0-29 y 206-240. The empty short-help line (at the very top left) is not
+# drawn, so it can never run over the title.
+uitop 0x3fd2e4 eventlist01_b.bl 200 120 1
+uinode eventlist01_b.bl List_0 120 -19 0.58
+uihide eventlist01_b.bl Text_short_help01
+#
+# Spec. Move List: one screen over the blue Dragon Ball backdrop (common01_3d_tb, top, untouched): the "Special Move
+# Storage" title top left and its count ("4 / 30") top right, the Teachable Characters panel on the left, the move
+# list on the right, the move's description bar and its stat bar along the bottom with the Back button, all at the
+# places the bottom screen gives them but the two panels. The top screen's full-width "Teachable Characters" band
+# becomes the left panel's own header, so there is one title only.
+# The left panel at 0.6: the character cards span x -181 to 181 (7 columns of 50, 52 apart), 217 at 0.6; centre x
+# 113.5 (x 5-222). The band (400x22) at 0.6 is cut to the panel's width (0.84 of its length: 400 x 0.84 x 0.6 = 202)
+# at y 46 (39-53); the cards (rows -75..75 of List_0) at 0.6 centred at y 108: y 63-153, the small scroll bar under
+# them at y 160. "There are no characters that can learn this Special Move." (318 wide) is 191 wide there.
+uitop 0x3fd2e4 learn03_t.bl keep
+uinode learn03_t.bl Null_midasi -86.5 -74 0.6
+uinode learn03_t.bl midasi02_Picture_line_out01 0 0 0.84 1
+uinode learn03_t.bl List_0 -86.5 -12 0.6
+# The bottom screen's title, count, description bar (y ~190-210) and stat bar (y ~214-236) at their own places.
+uitop 0x3fd2e4 fin_stock_l2_b.bl 200 120 1
+uihide fin_stock_l2_b.bl Picture_midasi_back02 Picture_midasi_back03
+# The move list at 0.75 (move names, drawn at 0.8 in their buttons, at 0.6): its buttons and scroll bar span x -101 to
+# 124 of List_0, 169 at 0.75; centre x 303 (x 227-396, under the count at x 298-383), y 106 (3 rows, y 62-151).
+uitop 0x3fd2e4 fin_stock_b.bl 200 120 1
+uinode fin_stock_b.bl List_0 103 -14 0.75
+#
+# Warp (from the pause menu): one screen. The game shows the area map on the top screen (adv_map_move_t: the
+# green map, its grid and icons; move_t: the floor lift on the left, the map's frame and its floor label) and the
+# list of places on the bottom one (move_l2_b: the "Warp" title star; move_b: the LT / RT floor tabs, the places,
+# Back). Here the list is drawn by the game on the top screen, down the right of it (x 170-400), and the map's
+# contents slide left into the rest (x 0-190), on the map's own green backdrop, which stays full screen.
+# The list's layouts at 0.65 of their size, centred at 300,104 (y grows downwards, as in the battle rules):
+# title star at 300 - 175*0.65 = 186, 104 - 103*0.65 = 37; the tab band (400 x 38 at y -66) at x 170-430, y 49-73,
+# its left end under the title star as in the game, its right end off the screen; the places (205 x 30, rows at
+# y -21, 11, 43, 75 of the layout) at x 229-362, y 90-153. "warp" is 1 while the list is shown.
+uitop 0x3fd2e4 move_b.bl 300 104 0.65
+uitop 0x3fd2e4 move_l2_b.bl 300 104 0.65
+# the RT button in the band (at 182, x 418: off the screen) brought in to 135 (x 388); the band's floor name ("2F",
+# right-aligned, 130 wide at 103: it would end at x 409) to 80 (ends at x 394, y 40, above RT)
+uinode move_b.bl Picture_icon_button_r01 135 -1
+uinode move_b.bl Text_name 80 -32
+# Back (at -185.5,103: x 179, y 171, in the middle of the screen) under the list, at its left edge: the button's
+# part moved by 70,77, so the button is at 300 + (70 - 185.5)*0.65 = 225, 104 + (77 + 103)*0.65 = 221; "Back" beside
+# it (as on the bottom screen: 20 right of the button and 5.5 above its centre there, at 0.65 of that size here; not
+# while the "Warp to this point?" box is up over it)
+uinode move_b.bl Part_button_back01 70 77
+image ui/back_label.png at 238 217 20 when warp == 1 and smsg == 0
+# The map's layouts are also loaded with the Event List (out of sight there), so every change to them below holds
+# only while the Warp list is shown, and the game has them back as they were otherwise.
+uitop 0x3fd2e4 move_t.bl keep
+uitop 0x3fd2e4 adv_map_move_t.bl keep
+# the map's frame (thin bright lines round x 57-399: a box across the list) and its floor label (a green bar, top
+# left of the frame, under the title star; the floor is in the band) moved out of sight
+uinode move_t.bl Null_map_waku 0 -1000 when warp == 1
+uinode move_t.bl Part_map_info01 -77 -1000 when warp == 1
+# the map's contents (centred at x 228, the frame's centre) moved 105 to the left (five squares of its 21 grid, so
+# the grid still lines up with the map): centred at x 123, between the floor lift (x 0-58) and the list. The
+# backdrop, its corner shading and the grid, inside the same part, are moved back by as much, so they still fill
+# the screen.
+uinode adv_map_move_t.bl Part_adv_map_parts01 -105 0 when warp == 1
+uinode adv_map_move_t.bl Picture_map_back01 105 0 when warp == 1
+uinode adv_map_move_t.bl Null_map_shadow 105 0 when warp == 1
+uinode adv_map_move_t.bl Null_grid 105 0 when warp == 1
 # after a battle, the EXP screens (bottom) over the victory pose (top): header top left, the team's cards bottom right,
 # the reserve bar under them, Next / Skip top right. Told by the red star corner of the bottom screen, while the top
 # one is not the Results card (that one is laid out below).
@@ -202,6 +350,10 @@ focus top when world == 9 and helpbtn == 0 and bgreen < 20 and bblack >= 75
 value ttitle = runtime top_px_90_14
 value twhite = runtime top_px_100_12
 focus top when world == 9 and ttitle >= 0xc00000 and ttitle <= 0xd81818 and twhite >= 0xf0f0f0
+# Event List, Spec. Move List and Warp: drawn by the game on the top screen (uitop rules): the top screen alone
+focus top when world == 9 and evlist == 1
+focus top when world == 9 and smlist == 1
+focus top when world == 9 and warp == 1
 
 # (the EXP and Results screens above: the bottom screen "in the corner", so only their pieces show)
 # menus on the bottom screen (special move learning; not the pause menu, floated above): both screens side by side
@@ -256,3 +408,14 @@ value fspd = u32 0x6fcb78 > 0x17b4
 set fspd = 0x41c80000 when flight == 0 and fspd == 0x42160000 or flight == 0 and fspd == 0x42480000
 set fspd = 0x42160000 when flight == 1 and fspd == 0x41c80000 or flight == 1 and fspd == 0x42480000
 set fspd = 0x42480000 when flight == 2 and fspd == 0x41c80000 or flight == 2 and fspd == 0x42160000
+
+# "Restore swords" setting (on by default): the US release swapped the swords in some attack and story scenes for
+# wooden sticks by giving those scenes a second, US-English version ("special/<name>_en_us.jarc" next to
+# "<name>.jarc"). The game asks for "<name>_<language>.jarc" first and loads the plain one when that does not exist
+# (0x493878). Its language name for this, "en_us" at 0x56ae10, is used for nothing else (the text has its own
+# setting), so with the setting on its first letter is changed ("xn_us": no such scene exists) and the original
+# scenes are loaded; off puts it back.
+value swords = runtime swords
+value enus = u8 0x56ae10
+set enus = 0x78 when swords == 1 and enus == 0x65
+set enus = 0x65 when swords == 0 and enus == 0x78
