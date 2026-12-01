@@ -7,7 +7,11 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 - Xbox and PlayStation pads: A / cross confirms and B / circle goes back, and the on-screen prompts say so.
 - Title screen: the logo with "Press Start" first, then the main menu.
 - Pause menu: one screen (energy on the left, menu on the right over the field) for every save, also with all
-  entries unlocked.
+  entries unlocked, with no flicker as it opens.
+- Xbox and PlayStation pads: fly forward / back on RT / LT (R2 / L2), the triggers most PC games use; the team view
+  moved to LB / L1. Nintendo pads keep the 3DS layout.
+- Battles: the team view darkens the screen behind both teams' lists so they stand out.
+- Main menu: a "Back" label beside the Back button.
 
 ## 0.1.1
 

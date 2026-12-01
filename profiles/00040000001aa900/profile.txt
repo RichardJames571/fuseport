@@ -41,7 +41,7 @@ image ui/press_start_xbox.png at 146.35 173 107.3 when sg == 1 and gamepad == 1 
 image ui/press_start_playstation.png at 133.85 173 132.3 when sg == 1 and gamepad == 1 and padkind == 2
 image ui/press_start_nintendo.png at 146.35 173 107.3 when sg == 1 and gamepad == 1 and padkind == 3
 # after Start, the Main Menu (and the other title menus under the logo) alone, full size
-focus bottom when mode == 1 and world != 9 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040
+focus bottom when mode == 1 and world != 9 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 or mode == 1 and world != 9 and tlogo1 >= 0xf00000 and tlogo1 < 0xfff000 and tlogo2 >= 0xf00000
 # the game's Back button (bottom left of its menus, a red ring round a black arrow, or the pad's own B): "Back"
 # beside it, so it does not read as a confirm button
 value bback1 = runtime bottom_px_8_216

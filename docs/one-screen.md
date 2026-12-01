@@ -12,9 +12,9 @@ With the profile in `profiles/00040000001aa900/profile.txt` installed next to th
 - Tab, or a click of the right stick, shows the other screen large for as long as needed. F2 cycles the layouts, and
   the choice is remembered.
 - In battles the game draws its own HUD on the top screen: a versus header at the top (the player's Ultra Gauge, the
-  attack type icon, the enemies' Ultra Gauge) and the radar top right. Holding C (or a gamepad's left trigger) shows both teams' lists, large, at the sides, with
+  attack type icon, the enemies' Ultra Gauge) and the radar top right. Holding C (or LB / L1 on a gamepad, ZL on a Nintendo one) shows both teams' lists, large, at the sides, with
   the mission banner; they stay out of sight otherwise. A small prompt under the radar names that key for the device
-  in use ("C", or LT / L2 / ZL by the gamepad's kind), drawn by `tools/make_prompts.py` (profile `image` rules).
+  in use ("C", or LB / L1 / ZL by the gamepad's kind), drawn by `tools/make_prompts.py` (profile `image` rules).
 
 ## Known gaps
 

@@ -92,7 +92,7 @@ Keys:
 
   Enter (or Start)                start / pause; the title screen waits for it
   X / Z (A / B, or cross / circle) confirm / back
-  C (or hold the left trigger)    in a battle, show both teams while held
+  C (or hold LB / L1, or ZL)      in a battle, show both teams while held
   Tab (or click the right stick)  show the other screen large (again: back)
   F2                              cycle the screen layouts (remembered)
   F4                              texture pack off / on

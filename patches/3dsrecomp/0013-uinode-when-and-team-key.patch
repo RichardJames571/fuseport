@@ -107,7 +107,7 @@
          if (btn(SDL_GAMEPAD_BUTTON_WEST)) buttons |= BTN_Y;
 -        if (btn(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)) buttons |= BTN_L;
 -        if (btn(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) buttons |= BTN_R;
-+        // Xbox and PlayStation pads: the 3DS L and R (flying down and up) on the triggers, where most PC games put
++        // Xbox and PlayStation pads: the 3DS L and R (flying forward and back) on the triggers, where most PC games put
 +        // them, and ZL and ZR on the shoulders (the left one is the team key too); Nintendo pads as on the 3DS
 +        const bool lr_triggers = south_confirms && !aiming;
 +        if (btn(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)) buttons |= lr_triggers ? BTN_ZL : BTN_L;

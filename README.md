@@ -55,7 +55,8 @@ back, by each pad's own labels. The title screen waits for Start (Enter on the k
 
 | | Keyboard | Gamepad |
 |---|---|---|
-| Show both teams in a battle (hold) | C | Left trigger (LT / L2 / ZL) |
+| Fly forward / back | W / Q | RT / LT (R2 / L2) |
+| Show both teams in a battle (hold) | C | LB / L1 (Nintendo pads: ZL) |
 | Show the other screen large (press again to go back) | Tab | Right stick click |
 | Cycle the screen layouts | F2 | |
 | Switch the texture pack on or off | F4 | |
