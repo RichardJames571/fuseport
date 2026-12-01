@@ -2,6 +2,13 @@
 
 Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
+## Unreleased
+
+- Xbox and PlayStation pads: A / cross confirms and B / circle goes back, and the on-screen prompts say so.
+- Title screen: the logo with "Press Start" first, then the main menu.
+- Pause menu: one screen (energy on the left, menu on the right over the field) for every save, also with all
+  entries unlocked.
+
 ## 0.1.1
 
 - RecompLauncher support: `recomplauncher.json` in the release. The launcher asks for your game and update, builds

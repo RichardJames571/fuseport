@@ -52,10 +52,11 @@ PATCH_UP = 8  # patches go over a pack's image too, which can be larger than UP 
 # face button colours (the disc style)
 COLOURS = {"A": (16, 140, 40), "B": (200, 30, 30), "X": (20, 90, 200), "Y": (230, 180, 20),
            "cross": (40, 110, 220), "circle": (220, 40, 50), "square": (210, 90, 190), "triangle": (30, 180, 150)}
-# what each kind of gamepad calls the button the port maps to that 3DS button
+# what each kind of gamepad calls the button the port maps to that 3DS button (the runtime's mapping: A / cross
+# confirms and B / circle goes back, as in PC games; X and Y by position: the top button plays the 3DS's X)
 LABELS = {
-    "xbox": {"R": "RB", "L": "LB", "X": "Y", "Y": "X", "A": "B", "B": "A", "START": "MENU"},
-    "playstation": {"R": "R1", "L": "L1", "X": "triangle", "Y": "square", "A": "circle", "B": "cross",
+    "xbox": {"R": "RB", "L": "LB", "X": "Y", "Y": "X", "A": "A", "B": "B", "START": "MENU"},
+    "playstation": {"R": "R1", "L": "L1", "X": "triangle", "Y": "square", "A": "cross", "B": "circle",
                     "START": "OPTIONS"},
 }
 

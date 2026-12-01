@@ -50,7 +50,8 @@ A native Linux release (AppImage, same builder) will follow once the Windows bui
 
 ## Controls
 
-The game's own buttons map to a gamepad as on the 3DS, or to the keyboard. On top of those:
+The game's own buttons map to a gamepad or to the keyboard. A (cross on PlayStation) confirms and B (circle) goes
+back, by each pad's own labels. The title screen waits for Start (Enter on the keyboard). On top of those:
 
 | | Keyboard | Gamepad |
 |---|---|---|

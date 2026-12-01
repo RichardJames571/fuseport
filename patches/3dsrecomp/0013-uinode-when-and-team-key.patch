@@ -1,8 +1,23 @@
 --- a/runtime/frontend.cpp
 +++ b/runtime/frontend.cpp
-@@ -60,6 +60,12 @@
+@@ -48,6 +48,12 @@
+ static bool wake_flag;
+ static SDL_Gamepad *pad;
+ // tells the texture code which button prompts to show (texpack::set_pad)
++// Xbox and PlayStation pads: the bottom face button (A, cross) confirms and the right one (B, circle) goes back, as
++// PC games do, so they play the 3DS's A and B swapped from its positions. Nintendo pads keep the 3DS's own layout.
++static bool south_confirms = true;
++// (the port's own menus follow the same choice)
++SDL_GamepadButton pad_confirm_button() { return south_confirms ? SDL_GAMEPAD_BUTTON_SOUTH : SDL_GAMEPAD_BUTTON_EAST; }
++SDL_GamepadButton pad_back_button() { return south_confirms ? SDL_GAMEPAD_BUTTON_EAST : SDL_GAMEPAD_BUTTON_SOUTH; }
+ static void pad_changed() {
+     std::string kind;
+     if (pad) {
+@@ -59,7 +65,14 @@
+         }
      }
      if (const char *e = getenv("RECOMP_PAD_KIND")) kind = e;
++    south_confirms = kind == "xbox" || kind == "playstation";
      texpack::set_pad(kind);
 +    // for the profile's prompts: 0 none, 1 Xbox-like, 2 PlayStation, 3 Nintendo (the 3DS's own labels)
 +    // (RECOMP_PAD_KIND: as if such a pad were in use, for tests)
@@ -13,7 +28,19 @@
  }
  static int scale = 2;
  std::string g_screens_shot;  // set by a profile's snapshot rule: both screens as <it>_top.ppm / _bottom.ppm at the next frame
-@@ -1372,6 +1378,7 @@
+@@ -1001,8 +1014,9 @@
+     }
+     auto in = [&](const SDL_FRect &q) { return lx >= q.x && lx < q.x + q.w && ly >= q.y && ly < q.y + q.h; };
+     pip_hover = pip_drag || (pip_alpha > 0.5f && (in(r) || in(pip_grip) || in(pip_handle)));
+-    // (the profile's "focus top": the other screen has nothing worth a corner, even with the corner always on)
+-    const bool top_only = auto_focus() == profile::FOCUS_TOP && !manual_flip;
++    // (the profile's "focus top" / "focus bottom": the other screen has nothing worth a corner, even with the corner
++    // always on)
++    const bool top_only = (auto_focus() == profile::FOCUS_TOP || auto_focus() == profile::FOCUS_BOTTOM) && !manual_flip;
+     const bool want = (g_settings.pip == 2 && !top_only) || auto_focus() == profile::FOCUS_BOTH || pip_hover ||
+                       (g_settings.pip == 1 && now < pip_active_until && !top_only);
+     // (dropped at once for "focus top": the other screen is empty or a fade to black there, a fading card shows a box)
+@@ -1372,6 +1386,7 @@
      // the HUD over the top screen: the bottom screen's information when it is out of sight (or always)
      const bool bottom_seen = window2 || (pl.bottom.w && (pl.pip != 1 || pl.alpha > 0.5f));
      if (pl.top.w && pl.pip != 0 && (g_settings.hud == 2 || (g_settings.hud == 1 && !bottom_seen))) hud::draw(renderer, pl.top);
@@ -21,7 +48,7 @@
      onescreen::draw(renderer, t_bottom, f);
      if (touch::enabled() && !menu::is_open() && !menu::keyboard_open()) touch::draw();
      menu::draw();
-@@ -1413,8 +1420,8 @@
+@@ -1413,8 +1428,8 @@
  }
  
  // scripted input for testing: RECOMP_INPUT="frame:BUTTONS:duration,..." (BUTTONS like A+START; T@x/y touches
@@ -32,7 +59,7 @@
  // host keys for testing the menu: "frame:KEY_<SDL key name>" (KEY_Escape, KEY_Down, KEY_Return...), typed text
  // ("frame:TEXT_<text>", for the software keyboard, or taps on the game's own keyboard from the profile's keys), the mouse in layout coordinates: "frame:MOUSE_DOWN@x/y"
  // (also MOUSE_MOVE, MOUSE_UP) and "frame:MOUSE_WHEEL@x/y/dy", and fingers in window points for the touch controls:
-@@ -1498,7 +1505,7 @@
+@@ -1498,7 +1513,7 @@
          if (has("RSDOWN")) rsy = -1;
          if (has("RSLEFT")) rsx = -1;
          if (has("RSRIGHT")) rsx = 1;
@@ -41,7 +68,28 @@
      }
  }
  
-@@ -1673,6 +1680,12 @@
+@@ -1530,7 +1545,8 @@
+         }
+     if (!pad) return h;
+     const std::pair<SDL_GamepadButton, u32> btns[] = {
+-        {SDL_GAMEPAD_BUTTON_EAST, H_A}, {SDL_GAMEPAD_BUTTON_SOUTH, H_B}, {SDL_GAMEPAD_BUTTON_NORTH, H_X},
++        {south_confirms ? SDL_GAMEPAD_BUTTON_SOUTH : SDL_GAMEPAD_BUTTON_EAST, H_A},
++        {south_confirms ? SDL_GAMEPAD_BUTTON_EAST : SDL_GAMEPAD_BUTTON_SOUTH, H_B}, {SDL_GAMEPAD_BUTTON_NORTH, H_X},
+         {SDL_GAMEPAD_BUTTON_WEST, H_Y}, {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, H_L},
+         {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, H_R}, {SDL_GAMEPAD_BUTTON_START, H_START},
+         {SDL_GAMEPAD_BUTTON_BACK, H_BACK}, {SDL_GAMEPAD_BUTTON_DPAD_UP, H_DUP},
+@@ -1652,8 +1668,8 @@
+     cy = (s16)std::lround(fy * 155);
+     if (pad) {
+         auto btn = [&](SDL_GamepadButton b) { return SDL_GetGamepadButton(pad, b); };
+-        if (btn(SDL_GAMEPAD_BUTTON_EAST)) buttons |= BTN_A;
+-        if (btn(SDL_GAMEPAD_BUTTON_SOUTH)) buttons |= BTN_B;
++        if (btn(south_confirms ? SDL_GAMEPAD_BUTTON_SOUTH : SDL_GAMEPAD_BUTTON_EAST)) buttons |= BTN_A;
++        if (btn(south_confirms ? SDL_GAMEPAD_BUTTON_EAST : SDL_GAMEPAD_BUTTON_SOUTH)) buttons |= BTN_B;
+         if (btn(SDL_GAMEPAD_BUTTON_NORTH)) buttons |= BTN_X;
+         if (btn(SDL_GAMEPAD_BUTTON_WEST)) buttons |= BTN_Y;
+         if (btn(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER)) buttons |= BTN_L;
+@@ -1673,6 +1689,12 @@
              cy = (s16)(-ay * 156 / 32767);
          }
      }
@@ -54,7 +102,7 @@
      for (auto &e : script)
          if (frame_count >= e.frame && frame_count < e.frame + e.dur) {
              buttons |= e.buttons;
-@@ -2014,6 +2027,16 @@
+@@ -2014,6 +2036,16 @@
                  frontend_set_layout(g_settings.layout);
                  settings_save();
              }
@@ -71,6 +119,17 @@
              if ((ev.type == SDL_EVENT_KEY_DOWN && ev.key.scancode == SDL_SCANCODE_TAB && !ev.key.repeat) ||
                  (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && ev.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK))
                  swap_screens();
+@@ -2093,6 +2125,10 @@
+             s16 sx, sy;
+             poll_input(b, cx, cy, touch, tx, ty, sx, sy);
+             if (paused || menu::keyboard_open()) b = 0, cx = cy = sx = sy = 0, touch = false;
++            if (bool mute_start; profile::start_gate((b & BTN_START) != 0, mute_start))  // ("startgate": a title's Press Start)
++                b = 0, cx = cy = sx = sy = 0, touch = false;
++            else if (mute_start)
++                b &= ~BTN_START;
+             {
+                 std::lock_guard<std::mutex> lk(input_m);
+                 input_now = {b, cx, cy, touch, tx, ty, sx, sy};
 --- a/runtime/hud.cpp
 +++ b/runtime/hud.cpp
 @@ -12,6 +12,7 @@
@@ -129,6 +188,17 @@
  }
 --- a/runtime/profile.cpp
 +++ b/runtime/profile.cpp
+@@ -48,8 +48,8 @@
+ //       distance a game moves its characters each frame, halved while it runs at twice its frame rate. Up to
+ //       eight dispatch hooks in all (rt_add_dispatch_hook).
+ //   focus top|bottom|both|panel [after <frames>] [when <condition>]
+-//       Which screen matters (first rule that holds wins; none: the user's own layout). "top": that one alone (no
+-//       corner screen, even with the corner set to always show; a hover or Tab still shows it). "both": the top
++//       Which screen matters (first rule that holds wins; none: the user's own layout). "top" / "bottom": that one
++//       alone (no corner screen, even with the corner set to always show; a hover or Tab still shows it). "both": the top
+ //       screen with the bottom one shown beside it (picture in picture). "panel": in the single-screen layouts,
+ //       the bottom screen over the top one, as a card over the dimmed picture (or floating on its own
+ //       transparency when its background is hidden, see "set"), nothing when it shows nothing. "after": the
 @@ -147,11 +147,19 @@
  //       placed with its centre at x,y of the top screen (400x240) at that scale, once the loader has built it.
  //       "hide when": the layout is not drawn while the condition holds. The value "runtime uitop<n>" is 1 while
@@ -151,7 +221,22 @@
  //   uipatch <function> <names> <index> <object> <offset> <value>
  //       A change to the game's own 2D layout data as it builds a layout object: on entering <function> (the
  //       game's object builder: r0 the layout, r1 the object's data), when the object's name (string number
-@@ -228,6 +236,7 @@
+@@ -205,6 +213,14 @@
+ //   show <icon> at <x> <y> [when <condition>]
+ //   button tap <x> <y> [when <condition>]
+ //       What the HUD action button (keyboard E, gamepad left stick click) does: tap the bottom screen there.
++//   startgate when <condition> [reset when <condition>]
++//       A "Press Start" gate (a title screen): while it is armed and the first condition holds, the game gets no
++//       input at all (buttons, circle pads, touch; from the keyboard, gamepads, the mouse, fingers and RECOMP_INPUT
++//       alike), until a fresh press of Start (Return, a gamepad's Start, a script's START), which disarms it; that
++//       press itself is kept from the game until Start is released. The gate stays off until the "reset" condition
++//       holds (any frame it is off; never without one), which arms it again: so the reset should not hold right
++//       after Start opens the gate. The value "runtime startgate" is 1 while the gate holds the input back. The
++//       runtime's own keys (Tab, F2, F4, the menu) still work.
+ //   keyboard [when <condition>]
+ //       When the game's own keyboard is on the bottom screen: the Mac's keyboard then types by tapping its keys.
+ //   key <characters | space | backspace | shift | enter | escape> at <x> <y> [step <dx>]
+@@ -228,6 +244,7 @@
  #include <cctype>
  #include <cmath>
  #include <fstream>
@@ -159,7 +244,16 @@
  #include <map>
  #include <mutex>
  #include <sstream>
-@@ -308,7 +317,12 @@
+@@ -301,6 +318,8 @@
+ std::vector<Icon> icon_list;
+ std::vector<Button> buttons;
+ int keyboard_cond = -2;  // -2: no keyboard
++int gate_cond = -2, gate_reset = -1;  // "startgate": -2 none; reset -1: never re-armed
++bool gate_armed = true, gate_start = false, gate_swallow = false;  // (start: held last frame; swallow: until released)
+ std::map<std::string, std::pair<int, int>> keys;  // a character (UTF-8) or a named key -> bottom-screen pixel
+ std::vector<UnsavedMark> marks;
+ std::vector<SetRule> set_rules;
+@@ -308,7 +327,12 @@
  std::vector<UiPatch> ui_patches;  // (fixed once the profile is loaded)
  struct UiTop { u32 fn; std::string file; bool place = false; float x = 0, y = 0, scale = 1; int hide = -1; };
  struct UiTopRoot { u32 root, vt; size_t rule; bool hidden = false; };
@@ -173,7 +267,7 @@
  std::vector<UiNode> ui_nodes;
  std::vector<UiTopRoot> ui_top_roots;  // placed roots (game thread adds, the frontend's update reads)
  std::mutex ui_top_roots_m;
-@@ -767,12 +781,35 @@
+@@ -767,12 +791,35 @@
          return true;
      }
      if (d == "uinode") {
@@ -187,10 +281,8 @@
 +            }
 +        if (n != 5 && n != 6) {
 +            err = "expected 'uinode <layout file> <node> <x> <y> [<scale>] [when <condition>]'";
-             return false;
-         }
--        ui_nodes.push_back({t[1], t[2], (float)atof(t[3].c_str()), (float)atof(t[4].c_str()),
--                            t.size() == 6 ? (float)atof(t[5].c_str()) : 0.0f});
++            return false;
++        }
 +        UiNode u{t[1], t[2], (float)atof(t[3].c_str()), (float)atof(t[4].c_str()), n == 6 ? (float)atof(t[5].c_str()) : 0.0f};
 +        if (n < t.size() && (u.cond = when(t, n, err)) < 0) return false;
 +        ui_nodes.push_back(u);
@@ -205,15 +297,38 @@
 +            }
 +        if (n != 6 || t[2] != "at" || t[1].find("..") != std::string::npos) {
 +            err = "expected 'image <file.png> at <x> <y> <width> [when <condition>]'";
-+            return false;
-+        }
+             return false;
+         }
+-        ui_nodes.push_back({t[1], t[2], (float)atof(t[3].c_str()), (float)atof(t[4].c_str()),
+-                            t.size() == 6 ? (float)atof(t[5].c_str()) : 0.0f});
 +        Image im{profile_dir + "/" + t[1], (float)atof(t[3].c_str()), (float)atof(t[4].c_str()), (float)atof(t[5].c_str())};
 +        if (n < t.size() && (im.cond = when(t, n, err)) < 0) return false;
 +        image_rules.push_back(im);
          return true;
      }
      if (d == "uihide") {  // a node of a "uitop" layout that is never drawn (the rest of the layout is)
-@@ -1393,17 +1430,26 @@
+@@ -1350,6 +1397,20 @@
+         buttons.push_back(b);
+         return true;
+     }
++    if (d == "startgate") {
++        size_t r = 1;
++        while (r < t.size() && !(t[r] == "reset" && r + 1 < t.size() && t[r + 1] == "when")) r++;
++        if (t.size() < 3 || t[1] != "when" || r <= 2 || (r < t.size() && r + 2 >= t.size())) {  // (no empty conditions)
++            err = "expected 'startgate when <condition> [reset when <condition>]'";
++            return false;
++        }
++        const int c = parse_cond(std::vector<std::string>(t.begin() + 2, t.begin() + (long)r), 0, err);
++        const int reset = r < t.size() ? parse_cond(t, r + 2, err) : -1;
++        if (c == -2 || reset == -2) return false;
++        gate_cond = c;
++        gate_reset = reset;
++        return true;
++    }
+     if (d == "keyboard") {
+         keyboard_cond = when(t, 1, err);
+         return keyboard_cond != -2;
+@@ -1393,17 +1454,26 @@
  // The loader takes the screen as r3 bit 24 (0x01000000: the bottom one), the two words on the stack (1, 1 for the
  // bottom) and its size in s0, s1: a bottom-screen layout named in the rule is loaded for the top screen instead.
  // a layout's node by name (+0x18; links as in ui_top_show below), 0 if none
@@ -244,7 +359,7 @@
  }
  
  void ui_top_hook(CPU *c) {
-@@ -1452,8 +1498,8 @@
+@@ -1452,8 +1522,8 @@
                  if (!n || !kernel::guest_readable(n, 0x1a8)) continue;
                  float f[6];
                  memcpy(f, g_mem + n + 0x68, 16), memcpy(f + 4, g_mem + n + 0x78, 8);
@@ -255,7 +370,7 @@
                  if (const u32 next = r32(n + 0xc); next && n != root) todo.push_back({next - 4, depth});
                  if (const u32 child = r32(n + 8)) todo.push_back({child - 4, depth + 1});
              }
-@@ -1468,17 +1514,21 @@
+@@ -1468,17 +1538,21 @@
              ui_top_roots.push_back({root, r32(root), (size_t)(&r - ui_tops.data())});
          }
          for (const UiNode *n : nodes) {
@@ -282,7 +397,7 @@
                  continue;
              }
              float ox, oy, os;
-@@ -1487,6 +1537,20 @@
+@@ -1487,6 +1561,20 @@
              if (n->scale > 0) call(at, 0x4c, n->scale, n->scale);
              LOG("[profile] uinode: %s (was at %g,%g, %g) placed at %g,%g\n", n->node.c_str(), ox, oy, os, n->x, n->y);
          }
@@ -303,7 +418,7 @@
          c->r[0] = result;
          c->pc = c->r[14];
          return;
-@@ -1640,6 +1704,8 @@
+@@ -1640,6 +1728,8 @@
              }
      }
      if (path.empty()) return false;
@@ -312,7 +427,7 @@
      std::ifstream in(path);
      if (!in) {
          LOG("[profile] cannot read %s\n", path.c_str());
-@@ -1680,6 +1746,7 @@
+@@ -1680,6 +1770,7 @@
  }
  
  bool loaded() { return is_loaded; }
@@ -320,7 +435,7 @@
  bool has_focus_rules() { return !focus_rules.empty(); }
  const std::vector<UnsavedMark> &unsaved_marks() { return marks; }
  bool has_hud() { return hud_cond != -2 && !elems.empty(); }
-@@ -1783,6 +1850,33 @@
+@@ -1783,6 +1874,33 @@
              i++;
          }
      }
@@ -354,9 +469,41 @@
      if (!keyblack_rules.empty()) {
          bool on = false;
          for (int c : keyblack_rules) on |= c < 0 || conds[c].state;
+@@ -1953,6 +2071,21 @@
+     a = values[i].at;
+     return true;
+ }
++bool start_gate(bool start, bool &mute_start) {
++    mute_start = false;
++    if (gate_cond == -2) return false;
++    if (!gate_armed && gate_reset >= 0 && cond(gate_reset)) gate_armed = true;
++    const bool active = gate_armed && cond(gate_cond);
++    if (active && start && !gate_start) {  // a fresh press of Start opens the gate
++        gate_armed = false;
++        gate_swallow = true;
++    }
++    gate_start = start;
++    if (!start) gate_swallow = false;
++    mute_start = gate_swallow;
++    runtime_flags["startgate"] = active && gate_armed;
++    return active;
++}
+ bool keyboard_active() { return keyboard_cond != -2 && (keyboard_cond == -1 || conds[keyboard_cond].state); }
+ bool key(const std::string &k, int &x, int &y) {
+     auto it = keys.find(k);
 --- a/runtime/profile.h
 +++ b/runtime/profile.h
-@@ -153,6 +153,13 @@
+@@ -141,6 +141,9 @@
+ bool value_address(int i, u32 &a);  // where it was read this frame (guest memory values)
+ const Button *button();   // the HUD action button, if it applies now
+ bool keyboard_active();   // the game's own keyboard is up ("keyboard when ...")
++// "startgate": called once a frame with whether the game's START is held; true while the game is to get no input
++// (mute_start: START alone is kept from it, the press that opened the gate still being held)
++bool start_gate(bool start, bool &mute_start);
+ bool key(const std::string &k, int &x, int &y);  // where a character or named key is on the bottom screen
+ const std::vector<UnsavedMark> &unsaved_marks();
+ bool uses_runtime(const std::string &flag);        // the profile has a value reading that flag
+@@ -153,6 +156,13 @@
  const MapArea &minimap();
  const MapArea &pip();  // "pip" in force (x: percent of the height, y: corner as the pip_corner setting; w 0: none)
  const std::vector<Piece> &pieces();  // (on: drawn this frame)
@@ -398,3 +545,61 @@
  bool present();         // a pack folder exists (whether or not it is switched on)
  
  // The replacement of a texture, by its level 0 as stored by the game (raw) and as decoded (bottom up RGBA): null
+--- a/runtime/menu.cpp
++++ b/runtime/menu.cpp
+@@ -24,6 +24,8 @@
+ #include "swkbd.h"
+ #include "text.h"
+ #include "touch.h"
++SDL_GamepadButton pad_confirm_button();  // frontend.cpp: A (cross) on Xbox / PlayStation pads, the 3DS A position on Nintendo ones
++SDL_GamepadButton pad_back_button();
+ 
+ namespace kernel {
+ std::string save_root();  // (kernel.h clashes with MacTypes.h)
+@@ -651,8 +653,8 @@
+         return true;
+     }
+     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+-        if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_EAST) kb_close(true);  // the 3DS's A position
+-        if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH) kb_close(false);
++        if (ev.gbutton.button == pad_confirm_button()) kb_close(true);
++        if (ev.gbutton.button == pad_back_button()) kb_close(false);
+         return true;
+     case SDL_EVENT_MOUSE_BUTTON_DOWN: {
+         const float d = SDL_GetWindowPixelDensity(win);
+@@ -864,16 +866,13 @@
+         return true;
+     }
+     if (pad) {
+-        switch (ev.gbutton.button) {
+-        case SDL_GAMEPAD_BUTTON_DPAD_UP: move(-1); break;
+-        case SDL_GAMEPAD_BUTTON_DPAD_DOWN: move(1); break;
+-        case SDL_GAMEPAD_BUTTON_DPAD_LEFT: act(-1); break;
+-        case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: act(1); break;
+-        case SDL_GAMEPAD_BUTTON_EAST: act(0); break;  // the 3DS's A position
+-        case SDL_GAMEPAD_BUTTON_SOUTH:                // B
+-        case SDL_GAMEPAD_BUTTON_START: pop(); break;
+-        default: break;
+-        }
++        const int b = ev.gbutton.button;
++        if (b == SDL_GAMEPAD_BUTTON_DPAD_UP) move(-1);
++        else if (b == SDL_GAMEPAD_BUTTON_DPAD_DOWN) move(1);
++        else if (b == SDL_GAMEPAD_BUTTON_DPAD_LEFT) act(-1);
++        else if (b == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) act(1);
++        else if (b == pad_confirm_button()) act(0);
++        else if (b == pad_back_button() || b == SDL_GAMEPAD_BUTTON_START) pop();
+         return true;
+     }
+     if (ev.type == SDL_EVENT_FINGER_DOWN || ev.type == SDL_EVENT_FINGER_MOTION || ev.type == SDL_EVENT_FINGER_UP ||
+--- a/runtime/launcher.cpp
++++ b/runtime/launcher.cpp
+@@ -123,7 +123,8 @@
+                 case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: move(1); break;
+                 case SDL_GAMEPAD_BUTTON_DPAD_UP: move(-cols); break;
+                 case SDL_GAMEPAD_BUTTON_DPAD_DOWN: move(cols); break;
+-                case SDL_GAMEPAD_BUTTON_EAST:  // the 3DS's A position
++                case SDL_GAMEPAD_BUTTON_SOUTH:  // A on most pads, B on Nintendo ones: either picks here
++                case SDL_GAMEPAD_BUTTON_EAST:
+                 case SDL_GAMEPAD_BUTTON_START: chosen = sel; break;
+                 default: break;
+                 }

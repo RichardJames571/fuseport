@@ -26,6 +26,21 @@ value padkind = runtime padkind
 value choice = runtime uitop2   # (uitopN: the n-th "uitop" rule below, from 0: the choices are the third)
 focus top when bblack >= 97
 focus top when world == 9 and choice == 1
+# Title screen: the game shows its logo (top) and the Main Menu (bottom) at once. Here the logo comes first, alone,
+# with "Press [Start] to start" under it; the game gets no input until Start is pressed (startgate), then the Main
+# Menu fills the window. Told by two points of the logo (the red D and the orange of "BALL"); armed again once an
+# adventure or Continue has loaded, so quitting to the title asks again.
+value tlogo1 = runtime top_px_92_52
+value tlogo2 = runtime top_px_196_68
+value sg = runtime startgate
+startgate when mode == 1 and world != 9 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 reset when mode == 10 or world == 9
+focus top when sg == 1
+image ui/press_start_key.png at 137.7 173 124.6 when sg == 1 and gamepad == 0 or sg == 1 and padkind == 0
+image ui/press_start_xbox.png at 146.35 173 107.3 when sg == 1 and gamepad == 1 and padkind == 1
+image ui/press_start_playstation.png at 133.85 173 132.3 when sg == 1 and gamepad == 1 and padkind == 2
+image ui/press_start_nintendo.png at 146.35 173 107.3 when sg == 1 and gamepad == 1 and padkind == 3
+# after Start, the Main Menu (and the other title menus under the logo) alone, full size
+focus bottom when mode == 1 and world != 9 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040
 # front end (menus, character creation): both screens side by side, so the character being made stays in view
 pip 50 side when mode == 1 and world != 9
 focus both when mode == 1 and world != 9
@@ -44,18 +59,19 @@ focus both when mode == 1 and world != 9
 value fctl = u8 0x6fe58b
 minimap 160 106 106 below 25 when world == 9 and fctl == 1 and helpbtn == 0 and choice == 0
 
-# The pause menu (told by the red M of its title and its locked "???" slot): its backdrop (the stars and bands,
+# The pause menu (told by the red M of its title and the white hint line at its foot; it used to be told by a locked
+# "???" slot, which is gone once every entry is unlocked): its backdrop (the stars and bands,
 # shared with the top screen's pause panel) hidden, what is left of the old picture behind it (the green map) keyed
 # out, and its buttons and hint line floated over the right of the top screen, beside the game's own pause panel.
 value ptitle = runtime bottom_px_100_20
-value plock = runtime bottom_px_60_157
-hidetex 33B6DC20F61185AA when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and plock >= 0x787878 and plock <= 0x8c8c8c
-hidetex 3E9FA7DB60CEEC43 when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and plock >= 0x787878 and plock <= 0x8c8c8c
-hidetex 4858DC9A59117B44 when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and plock >= 0x787878 and plock <= 0x8c8c8c
-hidetex 5A8E09436DBA7BAF when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and plock >= 0x787878 and plock <= 0x8c8c8c
-hidetex 6C3B585309793DA9 when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and plock >= 0x787878 and plock <= 0x8c8c8c
-hidetex 65C53D25825F42DA when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and plock >= 0x787878 and plock <= 0x8c8c8c
-hidetex 3504970E0F6613D3 when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and plock >= 0x787878 and plock <= 0x8c8c8c
+value phint = runtime bottom_px_280_199
+hidetex 33B6DC20F61185AA when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and phint >= 0xf0f0f0
+hidetex 3E9FA7DB60CEEC43 when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and phint >= 0xf0f0f0
+hidetex 4858DC9A59117B44 when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and phint >= 0xf0f0f0
+hidetex 5A8E09436DBA7BAF when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and phint >= 0xf0f0f0
+hidetex 6C3B585309793DA9 when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and phint >= 0xf0f0f0
+hidetex 65C53D25825F42DA when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and phint >= 0xf0f0f0
+hidetex 3504970E0F6613D3 when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and phint >= 0xf0f0f0
 # the game's own battle state: bptr (and bf4) are set from the "Want to fight?" intro until back in the field
 # (bf1-bf3 stay set once a fight has happened); battle rules ask for it so field screens never pass for one
 value bf1 = u32 0x6fc14c
@@ -68,9 +84,9 @@ rstick L R when world == 9 and fctl == 1 and bptr == 0
 # the battle phase now playing (its id; the phase manager sits 0x628 into the battle object at 0x6fbef4):
 # 7 a special move (Zenkai/ultimate), 10-13 an EX/Ultra fusion; the radar and health bars stand aside for them
 value bphase = u32 0x6fbef4 > 0x62c
-keygreen when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and plock >= 0x787878 and plock <= 0x8c8c8c
-piece 33 44 256 130 at 222 64 172 when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and plock >= 0x787878 and plock <= 0x8c8c8c
-piece 18 189 302 20 at 216 154 184 when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and plock >= 0x787878 and plock <= 0x8c8c8c
+keygreen when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and phint >= 0xf0f0f0
+piece 33 44 256 130 at 222 64 172 when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and phint >= 0xf0f0f0
+piece 18 189 302 20 at 216 154 184 when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and phint >= 0xf0f0f0
 
 # battles: the game draws its own battle HUD on the top screen. Its two bottom-screen layouts (the radar, and the
 # mission banner with the Ultra Gauges and both teams' lists) are loaded for the top screen instead, then their parts
@@ -78,13 +94,13 @@ piece 18 189 302 20 at 216 154 184 when world == 9 and ptitle >= 0xc00000 and pt
 # top right corner, your team in the bottom left corner and the other team in the bottom right, nothing in the middle.
 # They stand aside before the fight starts (phases 0-2), for special moves (7) and fusions (10-13), the results (20)
 # and the pause menu (which keeps its card, so the battle's own screen is not "focus top" then).
-focus both when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and plock >= 0x787878 and plock <= 0x8c8c8c
+focus both when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and phint >= 0xf0f0f0
 focus top when world == 9 and bptr != 0 and bphase != 20
 # (the radar's own green backdrop made fully transparent, so only the round map is drawn)
 uipatch 0x3fa738 0x430 0x10 Picture_map_back01@btl_map_icon 0x78 0x0000a01a
-uitop 0x3fd2e4 btl_map_b.bl 372 14 0.42 hide when bphase < 3 or bphase == 7 or bphase == 10 or bphase == 11 or bphase == 12 or bphase == 13 or bphase == 20 or ptitle >= 0xc00000 and ptitle <= 0xd81818 and plock >= 0x787878 and plock <= 0x8c8c8c
+uitop 0x3fd2e4 btl_map_b.bl 372 14 0.42 hide when bphase < 3 or bphase == 7 or bphase == 10 or bphase == 11 or bphase == 12 or bphase == 13 or bphase == 20 or ptitle >= 0xc00000 and ptitle <= 0xd81818 and phint >= 0xf0f0f0
 uihide btl_map_b.bl Null_map_shadow   # the radar's corner shading: square, so it showed as a dark box beside the round radar
-uitop 0x3fd2e4 btl_order_b.bl 200 120 1 hide when bphase < 3 or bphase == 7 or bphase == 10 or bphase == 11 or bphase == 12 or bphase == 13 or bphase == 20 or ptitle >= 0xc00000 and ptitle <= 0xd81818 and plock >= 0x787878 and plock <= 0x8c8c8c
+uitop 0x3fd2e4 btl_order_b.bl 200 120 1 hide when bphase < 3 or bphase == 7 or bphase == 10 or bphase == 11 or bphase == 12 or bphase == 13 or bphase == 20 or ptitle >= 0xc00000 and ptitle <= 0xd81818 and phint >= 0xf0f0f0
 # both teams' lists: out of sight below the screen, shown big at the sides (y 48-194, above the turn-order bar)
 # while the team key is held (C, or a gamepad's left trigger)
 uinode btl_order_b.bl Null_status 0 600 0.85
@@ -144,7 +160,7 @@ focus top when world == 9 and ttitle >= 0xc00000 and ttitle <= 0xd81818 and twhi
 # menus on the bottom screen (results, special move learning; not the pause menu, floated above): both screens
 # side by side
 pip 30 tr when world == 9 and bptr != 0 and bphase == 20 and rcorner >= 0xc00000 and rcorner < 0xff3000 and tcorner < 0xc00000
-pip 50 side when world == 9 and bgreen < 45 and ptitle < 0xc00000 or world == 9 and bgreen < 45 and ptitle > 0xd81818 or world == 9 and bgreen < 45 and plock < 0x787878 or world == 9 and bgreen < 45 and plock > 0x8c8c8c
+pip 50 side when world == 9 and bgreen < 45 and ptitle < 0xc00000 or world == 9 and bgreen < 45 and ptitle > 0xd81818 or world == 9 and bgreen < 45 and phint < 0xf0f0f0
 # character creation and the other new-game pages before the world loads
 pip 50 side when mode == 10 and world != 9
 focus both when mode == 10 or world == 9
