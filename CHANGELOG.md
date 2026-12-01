@@ -14,6 +14,8 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 - Main menu: a "Back" label beside the Back button.
 - Battle results: the Results card fills the screen, with the "Next" button in its corner, instead of two small
   screens side by side.
+- Battles: while the team key is held, the attack menu and the special move list step aside so both teams' lists
+  are clear.
 
 ## 0.1.1
 

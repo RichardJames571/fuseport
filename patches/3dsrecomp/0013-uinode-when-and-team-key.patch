@@ -236,11 +236,20 @@
  //       screen with the bottom one shown beside it (picture in picture). "panel": in the single-screen layouts,
  //       the bottom screen over the top one, as a card over the dimmed picture (or floating on its own
  //       transparency when its background is hidden, see "set"), nothing when it shows nothing. "after": the
-@@ -147,11 +147,22 @@
+@@ -141,17 +141,30 @@
+ //       In the single-screen layouts, that part of the bottom screen (its pixels) is drawn over the top screen at
+ //       that place of its 400x240, that wide ("round": as a disc, opaque), while the condition holds: a battle's
+ //       bars and radar as a HUD. While any piece shows, the bottom screen does not show in the corner.
+-//   uitop <layout loader> <file>[*] [<x> <y> <scale>] [hide when <condition>]
++//   uitop <layout loader> <file>[*] [<x> <y> <scale> | keep] [hide when <condition>]
+ //       A layout the game loads for the bottom screen (the loader's file name, or every name starting so with '*')
+ //       is loaded for the top screen instead, so the game itself draws it there. With <x> <y> <scale> its root is
  //       placed with its centre at x,y of the top screen (400x240) at that scale, once the loader has built it.
  //       "hide when": the layout is not drawn while the condition holds. The value "runtime uitop<n>" is 1 while
  //       the layout of the n-th "uitop" rule (from 0) is drawn. (RECOMP_UITREE=1 logs each moved layout's nodes.)
 -//   uinode <layout file> <node> <x> <y> [<scale>]
++//       "keep": a layout the game already loads for the top screen, left where it is, so that "hide when",
++//       "uinode" and "uihide" rules reach it (e.g. a menu kept out of sight while a key is held).
 +//   uinode <layout file> <node> <x> <y> [<scale> [<height scale>]] [when <condition>]
  //       Once a layout a "uitop" rule moved has been loaded, its node of that name (the first found) is placed at
 -//       x,y of its parent (the game's own position, as the layout's objects give it; logged) and scaled.
@@ -262,7 +271,7 @@
  //   uipatch <function> <names> <index> <object> <offset> <value>
  //       A change to the game's own 2D layout data as it builds a layout object: on entering <function> (the
  //       game's object builder: r0 the layout, r1 the object's data), when the object's name (string number
-@@ -205,6 +216,14 @@
+@@ -205,6 +218,14 @@
  //   show <icon> at <x> <y> [when <condition>]
  //   button tap <x> <y> [when <condition>]
  //       What the HUD action button (keyboard E, gamepad left stick click) does: tap the bottom screen there.
@@ -277,15 +286,17 @@
  //   keyboard [when <condition>]
  //       When the game's own keyboard is on the bottom screen: the Mac's keyboard then types by tapping its keys.
  //   key <characters | space | backspace | shift | enter | escape> at <x> <y> [step <dx>]
-@@ -228,6 +247,7 @@
+@@ -228,7 +249,9 @@
  #include <cctype>
  #include <cmath>
  #include <fstream>
 +#include <array>
  #include <map>
++#include <set>
  #include <mutex>
  #include <sstream>
-@@ -301,6 +321,8 @@
+ 
+@@ -301,14 +324,21 @@
  std::vector<Icon> icon_list;
  std::vector<Button> buttons;
  int keyboard_cond = -2;  // -2: no keyboard
@@ -294,21 +305,46 @@
  std::map<std::string, std::pair<int, int>> keys;  // a character (UTF-8) or a named key -> bottom-screen pixel
  std::vector<UnsavedMark> marks;
  std::vector<SetRule> set_rules;
-@@ -308,7 +330,12 @@
+ struct UiPatch { u32 fn, names, index; std::string object, file; u32 off, value; };
  std::vector<UiPatch> ui_patches;  // (fixed once the profile is loaded)
- struct UiTop { u32 fn; std::string file; bool place = false; float x = 0, y = 0, scale = 1; int hide = -1; };
- struct UiTopRoot { u32 root, vt; size_t rule; bool hidden = false; };
+-struct UiTop { u32 fn; std::string file; bool place = false; float x = 0, y = 0, scale = 1; int hide = -1; };
+-struct UiTopRoot { u32 root, vt; size_t rule; bool hidden = false; };
 -struct UiNode { std::string file, node; float x, y, scale; bool hide = false; };
++struct UiTop { u32 fn; std::string file; bool place = false; float x = 0, y = 0, scale = 1; int hide = -1; bool keep = false; };
++struct UiTopRoot { u32 root, vt; size_t rule; bool hidden = false; bool own = true; };  // (own: a kept layout's own flag to give back)
 +struct UiNode { std::string file, node; float x, y, scale; bool hide = false; int cond = -1; float scale_y = 0; };  // (scale_y: 0 = scale)
 +// "uinode ... when <condition>": a node placed there while the condition holds, back where it was otherwise
-+struct UiLive { u32 root, vt, at; float x, y, sx, sy; const UiNode *rule; };
++struct UiLive { u32 root, vt, at; float x, y, sx, sy; const UiNode *rule; bool keep = false; };  // (keep: a "uitop ... keep" layout)
 +std::vector<UiLive> ui_live;  // (game thread adds, the frontend's update moves; under ui_top_roots_m)
 +std::vector<Image> image_rules;
 +std::string profile_dir;  // (the loaded profile.txt's folder, for "image")
  std::vector<UiNode> ui_nodes;
  std::vector<UiTopRoot> ui_top_roots;  // placed roots (game thread adds, the frontend's update reads)
  std::mutex ui_top_roots_m;
-@@ -767,12 +794,38 @@
+@@ -747,15 +777,17 @@
+         size_t n = t.size();
+         for (size_t i = 3; i < t.size(); i++)
+             if (t[i] == "hide") n = i;
+-        if ((n != 3 && n != 6) || !num(t[1], fn)) {
+-            err = "expected 'uitop <layout loader> <layout file> [<x> <y> <scale>] [hide when <condition>]'";
++        const bool keep = t.size() >= 4 && t[3] == "keep";
++        if ((keep ? n != 4 : n != 3 && n != 6) || !num(t[1], fn)) {
++            err = "expected 'uitop <layout loader> <layout file> [<x> <y> <scale> | keep] [hide when <condition>]'";
+             return false;
+         }
+         UiTop r{(u32)fn & ~1u, t[2]};
+-        if (n == 6) r.place = true, r.x = (float)atof(t[3].c_str()), r.y = (float)atof(t[4].c_str()), r.scale = (float)atof(t[5].c_str());
++        r.keep = keep;  // (a layout already on the top screen, left where it is)
++        if (n == 6 && !keep) r.place = true, r.x = (float)atof(t[3].c_str()), r.y = (float)atof(t[4].c_str()), r.scale = (float)atof(t[5].c_str());
+         if (n < t.size()) {
+-            if (!r.place) {
+-                err = "uitop: hide needs <x> <y> <scale>";
++            if (!r.place && !r.keep) {
++                err = "uitop: hide needs <x> <y> <scale> or keep";
+                 return false;
+             }
+             if ((r.hide = when(t, n + 1, err)) < 0) {
+@@ -767,12 +799,38 @@
          return true;
      }
      if (d == "uinode") {
@@ -351,7 +387,7 @@
          return true;
      }
      if (d == "uihide") {  // a node of a "uitop" layout that is never drawn (the rest of the layout is)
-@@ -1350,6 +1403,20 @@
+@@ -1350,6 +1408,20 @@
          buttons.push_back(b);
          return true;
      }
@@ -372,7 +408,7 @@
      if (d == "keyboard") {
          keyboard_cond = when(t, 1, err);
          return keyboard_cond != -2;
-@@ -1393,17 +1460,26 @@
+@@ -1393,17 +1465,26 @@
  // The loader takes the screen as r3 bit 24 (0x01000000: the bottom one), the two words on the stack (1, 1 for the
  // bottom) and its size in s0, s1: a bottom-screen layout named in the rule is loaded for the top screen instead.
  // a layout's node by name (+0x18; links as in ui_top_show below), 0 if none
@@ -403,7 +439,43 @@
  }
  
  void ui_top_hook(CPU *c) {
-@@ -1452,8 +1528,8 @@
+@@ -1415,22 +1496,26 @@
+         const bool prefix = !r.file.empty() && r.file.back() == '*';
+         const u32 len = (u32)r.file.size() + (prefix ? -1 : 1);
+         if (!kernel::guest_readable(name, len) || memcmp(g_mem + name, r.file.c_str(), len)) continue;
+-        if (!(c->r[3] & 0x01000000u) || !kernel::guest_readable(c->r[13], 8)) continue;
+-        c->r[3] &= ~0x01000000u;
+-        // (the first of the two stack words is 1 for the bottom screen too; the second, kept, is the layout's input:
+-        // cleared, its buttons are drawn as inactive and do not take the A button)
+-        const u32 zero = 0;
+-        memcpy(g_mem + c->r[13], &zero, 4);
+-        c->s[0] = 400.0f;
++        if (!r.keep) {
++            if (!(c->r[3] & 0x01000000u) || !kernel::guest_readable(c->r[13], 8)) continue;
++            c->r[3] &= ~0x01000000u;
++            // (the first of the two stack words is 1 for the bottom screen too; the second, kept, is the layout's
++            // input: cleared, its buttons are drawn as inactive and do not take the A button)
++            const u32 zero = 0;
++            memcpy(g_mem + c->r[13], &zero, 4);
++            c->s[0] = 400.0f;
++        } else if (c->r[3] & 0x01000000u) {
++            continue;  // ("keep": only the top screen's copy)
++        }
+         static int logged;
+-        if (logged++ < 16) LOG("[profile] uitop: %s on the top screen\n", (const char *)(g_mem + name));
++        if (logged++ < 16) LOG("[profile] uitop: %s on the top screen%s\n", (const char *)(g_mem + name), r.keep ? " (kept)" : "");
+         // the loader is run here, then the layout's root is placed and its "uinode" / "uihide" nodes are set
+         std::vector<const UiNode *> nodes;
+         for (const UiNode &n : ui_nodes)
+             if (!strcmp(n.file.c_str(), (const char *)(g_mem + name))) nodes.push_back(&n);
+         static const bool dump = getenv("RECOMP_UITREE") != nullptr;
+         static thread_local bool inside;
+-        if ((!r.place && nodes.empty() && !dump) || inside) return;
++        if ((!r.place && r.hide < 0 && nodes.empty() && !dump) || inside) return;
+         inside = true;
+         const u32 layout = c->r[0];
+         const u32 result = rt_guest_call(c, pc, c->r[0], c->r[1], c->r[2], c->r[3]);
+@@ -1452,8 +1537,8 @@
                  if (!n || !kernel::guest_readable(n, 0x1a8)) continue;
                  float f[6];
                  memcpy(f, g_mem + n + 0x68, 16), memcpy(f + 4, g_mem + n + 0x78, 8);
@@ -414,7 +486,7 @@
                  if (const u32 next = r32(n + 0xc); next && n != root) todo.push_back({next - 4, depth});
                  if (const u32 child = r32(n + 8)) todo.push_back({child - 4, depth + 1});
              }
-@@ -1468,25 +1544,43 @@
+@@ -1468,25 +1553,43 @@
              ui_top_roots.push_back({root, r32(root), (size_t)(&r - ui_tops.data())});
          }
          for (const UiNode *n : nodes) {
@@ -454,7 +526,7 @@
 +                LOG("[profile] uinode: no %s in %s\n", n->node.c_str(), n->file.c_str());
 +                continue;
 +            }
-+            UiLive l{root, r32(root), at, 0, 0, 0, 0, n};
++            UiLive l{root, r32(root), at, 0, 0, 0, 0, n, r.keep};
 +            memcpy(&l.x, g_mem + at + 0x68, 4), memcpy(&l.y, g_mem + at + 0x6c, 4);
 +            memcpy(&l.sx, g_mem + at + 0x78, 4), memcpy(&l.sy, g_mem + at + 0x7c, 4);
 +            std::lock_guard<std::mutex> lock(ui_top_roots_m);
@@ -464,7 +536,7 @@
          c->r[0] = result;
          c->pc = c->r[14];
          return;
-@@ -1640,6 +1734,8 @@
+@@ -1640,6 +1743,8 @@
              }
      }
      if (path.empty()) return false;
@@ -473,7 +545,7 @@
      std::ifstream in(path);
      if (!in) {
          LOG("[profile] cannot read %s\n", path.c_str());
-@@ -1680,6 +1776,7 @@
+@@ -1680,13 +1785,14 @@
  }
  
  bool loaded() { return is_loaded; }
@@ -481,7 +553,37 @@
  bool has_focus_rules() { return !focus_rules.empty(); }
  const std::vector<UnsavedMark> &unsaved_marks() { return marks; }
  bool has_hud() { return hud_cond != -2 && !elems.empty(); }
-@@ -1783,6 +1880,33 @@
+ 
+ // a layout's tree shown (each node's visibility worked out from its own and its parent's, as the game does) or hidden
+ // (+4 the parent's link, +8 the first child's, +0xc the next sibling's; a link points 4 into the node)
+-void ui_top_show(u32 root, bool show) {
++void ui_top_show(u32 root, bool show, bool root_own = true) {
+     struct Item { u32 node; bool parent_visible; };
+     std::vector<Item> todo{{root, true}};
+     for (int count = 0; !todo.empty() && count < 4096; count++) {
+@@ -1695,7 +1801,8 @@
+         if (!kernel::guest_readable(it.node, 0x1a8)) continue;
+         if (it.node == root) {  // the root's own flag too, for while the game is still updating the layout
+             const u8 own = g_mem[root + 0x170];
+-            if ((own & 1) != (u8)show) w8(root + 0x170, (u8)((own & ~1) | (show ? 1 : 0)));
++            const bool want = show && root_own;
++            if ((own & 1) != (u8)want) w8(root + 0x170, (u8)((own & ~1) | (want ? 1 : 0)));
+         }
+         const bool visible = show && it.parent_visible && (g_mem[it.node + 0x170] & 1);
+         const u8 f = g_mem[it.node + 0x1a4];
+@@ -1778,11 +1885,55 @@
+                 continue;
+             }
+             const bool hide = cond(ui_tops[u.rule].hide);
+-            if (hide || u.hidden) ui_top_show(u.root, !hide);
++            if (ui_tops[u.rule].keep && hide) {
++                // (a kept layout is shown and hidden by the game too, by its root's own flag: what it was as the rule
++                // took over, or 1 if the game set it again meanwhile, is given back after)
++                const bool own = g_mem[u.root + 0x170] & 1;
++                if (!u.hidden || own) u.own = own;
++            }
++            if (hide || u.hidden) ui_top_show(u.root, !hide, !ui_tops[u.rule].keep || u.own);
+             u.hidden = hide;
              i++;
          }
      }
@@ -489,7 +591,11 @@
 +        // (the position and size as the game's own setters (virtual 0x44, 0x4c) store them; it works out where its
 +        // nodes are drawn from these as it updates the layout)
 +        std::lock_guard<std::mutex> lock(ui_top_roots_m);
++        // (in a "keep" layout the game moves its own nodes, as in a slide-in: the node is put back once when no rule
++        // holds any more, then left to the game)
++        static std::set<u32> moved;
 +        std::map<u32, std::array<float, 4>> want;
++        std::set<u32> held, keep_nodes;
 +        for (size_t i = 0; i < ui_live.size();) {
 +            const UiLive &l = ui_live[i];
 +            if (!kernel::guest_readable(l.root, 0x1a8) || r32(l.root) != l.vt || !kernel::guest_readable(l.at, 0x80)) {
@@ -497,13 +603,20 @@
 +                continue;
 +            }
 +            auto w = want.try_emplace(l.at, std::array<float, 4>{l.x, l.y, l.sx, l.sy}).first;
++            if (l.keep) keep_nodes.insert(l.at);
 +            if (cond(l.rule->cond)) {
++                held.insert(l.at);
 +                w->second[0] = l.rule->x, w->second[1] = l.rule->y;
 +                if (l.rule->scale > 0) w->second[2] = l.rule->scale, w->second[3] = l.rule->scale_y > 0 ? l.rule->scale_y : l.rule->scale;
 +            }
 +            i++;
 +        }
 +        for (const auto &[at, v] : want) {
++            if (keep_nodes.count(at) && !held.count(at)) {
++                if (!moved.erase(at)) continue;
++            } else if (keep_nodes.count(at)) {
++                moved.insert(at);
++            }
 +            static const int offs[4] = {0x68, 0x6c, 0x78, 0x7c};
 +            for (int k = 0; k < 4; k++) {
 +                u32 u;
@@ -515,7 +628,7 @@
      if (!keyblack_rules.empty()) {
          bool on = false;
          for (int c : keyblack_rules) on |= c < 0 || conds[c].state;
-@@ -1953,6 +2077,18 @@
+@@ -1953,6 +2104,18 @@
      a = values[i].at;
      return true;
  }
