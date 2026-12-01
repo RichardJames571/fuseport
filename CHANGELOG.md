@@ -16,6 +16,8 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
   screens side by side.
 - Battles: while the team key is held, the attack menu and the special move list step aside so both teams' lists
   are clear.
+- Field: no more brief two-screen flash as a battle starts, and no black box in the minimap corner as a dialogue
+  opens.
 
 ## 0.1.1
 

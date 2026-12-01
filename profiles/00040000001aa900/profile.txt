@@ -177,6 +177,13 @@ piece 232 220 88 20 at 334 220 66 when world == 9 and bptr != 0 and bphase == 20
 # after a battle: the "DRAGON BALL" loading card shows on both screens; the top one alone (told by the blue corner)
 value lcorner = runtime bottom_px_10_10
 focus top when world == 9 and bptr != 0 and bgreen < 20 and lcorner >= 0x006000 and lcorner < 0x300000
+# the field map still up while the player has no control (a dialogue or cutscene starting): the minimap is off then,
+# and the plain corner picture of the map would show as a box; the top screen alone
+focus top when world == 9 and bptr == 0 and fctl != 1 and bgreen >= 45 and helpbtn == 0
+# the field map fading out (as a dialogue opens or a battle starts): its green corner darkens before the screen is
+# black, so it no longer reads as the map; the top screen alone, so the menu layout (side by side) never flashes up.
+# (the map's corner is 0x0f5c00 when steady, measured with the 4K texture pack; the black Help button keeps menus out)
+focus top when world == 9 and bptr == 0 and helpbtn == 0 and bgreen < 45 and rcorner >= 0x000100 and rcorner < 0x0f5c00
 # battle intro: the bottom screen is a black card saying "Defeat all enemies!" (already on the top screen)
 focus top when world == 9 and helpbtn == 0 and bgreen < 20 and bblack >= 75
 # Team Members: the top screen shows the member picked (L and R pick another), so the bottom screen's row of cards
