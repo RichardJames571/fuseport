@@ -42,12 +42,12 @@ image ui/press_start_playstation.png at 133.85 173 132.3 when sg == 1 and gamepa
 image ui/press_start_nintendo.png at 146.35 173 107.3 when sg == 1 and gamepad == 1 and padkind == 3
 # after Start, the Main Menu (and the other title menus under the logo) alone, full size
 focus bottom when mode == 1 and world != 9 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 or mode == 1 and world != 9 and tlogo1 >= 0xf00000 and tlogo1 < 0xfff000 and tlogo2 >= 0xf00000
-# the game's Back button (bottom left of its menus, a red ring round a black arrow, or the pad's own B): "Back"
-# beside it, so it does not read as a confirm button
+# the game's Back button (bottom left of its menus: a red ring round a black arrow, brighter with the texture pack, or
+# the pad's own B / circle disc, a lighter red inside a darker rim): "Back" beside it, so it does not read as a confirm button
 value bback1 = runtime bottom_px_8_216
 value bback2 = runtime bottom_px_24_232
 value bback3 = runtime bottom_px_16_220
-image ui/back_label.png at 35 217.5 27.6 bottom when bback1 >= 0xb00000 and bback1 < 0xc81010 and bback2 >= 0xb00000 and bback2 < 0xc81010 and bback3 < 0x101010
+image ui/back_label.png at 35 217.5 27.6 bottom when bback1 >= 0xb00000 and bback1 < 0xe81010 and bback2 >= 0xb00000 and bback2 < 0xe81010 and bback3 < 0x101010 or bback1 >= 0xc01818 and bback1 < 0xe03838 and bback3 >= 0xc01818 and bback3 < 0xe03838 and bback2 >= 0x901818 and bback2 < 0xb03030
 # front end (menus, character creation): both screens side by side, so the character being made stays in view
 pip 50 side when mode == 1 and world != 9
 focus both when mode == 1 and world != 9
