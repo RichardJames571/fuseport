@@ -209,6 +209,11 @@ def draw(style, box, label, tw, th, up=UP):
 def main():
     for kind, labels in LABELS.items():
         os.makedirs(os.path.join(OUT, kind), exist_ok=True)
+        # the folder holds only what this script draws: pictures left from an icon taken off the lists above would
+        # still replace the game's texture, so they go first
+        for f in os.listdir(os.path.join(OUT, kind)):
+            if f.endswith(".png"):
+                os.remove(os.path.join(OUT, kind, f))
         for name, (style, box, button) in ICONS.items():
             tw, th = [int(v) for v in name.split("_")[1].split("x")]
             draw(style, box, labels[button], tw, th).save(os.path.join(OUT, kind, name + ".png"))

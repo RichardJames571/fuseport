@@ -529,7 +529,7 @@ static void build_finished(int r, bool built) {
         ui.percent = 100;
         ui.bar_width = "100%";
         ui.screen = "done";
-        ui.done_detail = "Built in " + duration(secs) + ". The game is in the fuseport folder, next to the builder.";
+        ui.done_detail = "Built in " + duration(secs) + ". The game is in the fuseport folder, next to the builder. Your original game files aren't needed any more: you can move or delete them.";
     } else if (r == host::CANCELLED) {
         host::log("build stopped");
         ui.screen = ui.built ? "ready" : "build";

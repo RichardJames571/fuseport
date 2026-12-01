@@ -193,6 +193,13 @@ def extract_dump(path, out, what):
     try:
         run_tool("extract.py", [path, out, "--no-unpack"] + key_args(), quiet=True)  # (its layout dump: not for players)
     except RuntimeError as e:
+        if "seed crypto" in str(e) or "seed given" in str(e) or "not a seeddb" in str(e):
+            # (a digital copy whose content is also locked with a seed, as titles bought before their release are)
+            log_only(f"# {e}")
+            raise RuntimeError(
+                f"the {what} file is still encrypted, with a seed as well as the console's keys "
+                f"({os.path.basename(path)}). Use a decrypted dump (GodMode9: open the file, \"Decrypt file\"), or put "
+                f"your own 3DS's seeddb.bin (GodMode9 can make it) next to the file.") from None
         if "needs KeyX" not in str(e) and "aes_keys" not in str(e):
             raise
         log_only(f"# {e}")
@@ -262,11 +269,27 @@ def extract(base, update, game_dir, work):
                     return
         except (OSError, ValueError):
             pass
+        if update and not os.path.isfile(update) and base and os.path.isfile(base):
+            update = None  # (the update was read before and isn't needed again: the game file alone decides)
+            try:
+                with open(stamp) as f:
+                    if stamp_matches(json.load(f), base, None):
+                        say("  already extracted from these files")
+                        return
+            except (OSError, ValueError):
+                pass
+        if base and not os.path.isfile(base):
+            # (the dump isn't needed once extracted: a player who moved or deleted it rebuilds from what was kept)
+            say("  your game files were moved or deleted: built again from what was extracted before")
+            return
     if not base:
         raise RuntimeError("choose the game and its update (nothing extracted yet)")
     for p, what in ((base, "game"), (update, "update")):
         if p and not os.path.isfile(p):
             raise RuntimeError(f"the {what} file is not there: {p}")
+    if update and os.path.samefile(base, update):
+        raise RuntimeError("the same file was chosen as the game and as the update: choose the .3ds / .cci as the game "
+                           "and its 2.2.0 update .cia as the update")
     upd = os.path.join(work, "update")
     bas = os.path.join(work, "base")
     for d in (upd, bas):
@@ -278,16 +301,21 @@ def extract(base, update, game_dir, work):
     extract_dump(base, bas, "game")
     if not update:
         return extract_merged(base, bas, game_dir, stamp)
-    for d, what in ((upd, "update"), (bas, "game")):
-        t = title_of(os.path.join(d, "exheader.bin"))
-        if t not in (TITLE, "0004000e001aa900"):
-            raise RuntimeError(f"the {what} is not Dragon Ball Fusions (USA): title {t}")
     # (an update's NCCH carries the update's title id, 0004000e...; the game's, 00040000...)
     pu, pb = program_id(upd), program_id(bas)
     if pu.startswith("00040000") and pb.startswith("0004000e"):
         raise RuntimeError("the game and the update were swapped: choose the .3ds / .cci first, then the update .cia")
     if pu.startswith("00040000"):
         raise RuntimeError("the update file is the game itself, not its 2.2.0 update")
+    update_is_game = "the game file is the 2.2.0 update, not the game: choose the .3ds / .cci as the game"
+    if pb.startswith("0004000e"):
+        raise RuntimeError(update_is_game)
+    for d, what in ((upd, "update"), (bas, "game")):
+        t = title_of(os.path.join(d, "exheader.bin"))
+        if what == "game" and t == "0004000e001aa900":
+            raise RuntimeError(update_is_game)
+        if t not in (TITLE, "0004000e001aa900"):
+            raise RuntimeError(f"the {what} is not Dragon Ball Fusions (USA): title {t}")
     if not os.path.exists(os.path.join(bas, "romfs.bin")):
         raise RuntimeError("the game file has no RomFS (is it the update?)")
     log_only(f"# dump: game {os.path.getsize(base) // 1000000} MB (program {pb or '?'}), update "
@@ -414,9 +442,12 @@ def stamp_matches(stamp, base, update):
     """Whether the last extraction (extract.json) was from these files. The game alone, with no update given, also
     matches an extraction from the game and an update: the update file may have been moved since (and it is not
     needed again once read)."""
-    if not isinstance(stamp, dict) or stamp.get("base") != file_id(base):
+    # (by size and date, not by where the file is: a dump moved to another folder is still the same dump)
+    def same(had, path):
+        return isinstance(had, list) and len(had) == 3 and had[1:] == file_id(path)[1:]
+    if not isinstance(stamp, dict) or not same(stamp.get("base"), base):
         return False
-    return update is None or stamp.get("update") == file_id(update)
+    return update is None or same(stamp.get("update"), update)
 
 
 def same_dump(work, base, update):
@@ -482,13 +513,15 @@ def compile_all(cc, gen_dir, obj_dir, jobs):
              "-I", os.path.join(HERE, "include"), "-I", gen_dir]
     if not cc.endswith(("mingw32-clang.exe", "mingw32-clang")):
         flags = ["--target=x86_64-w64-mingw32"] + flags
-    # objects are redone when a source is newer, and all of them when the flags, the compiler or cpu.h (the CPU
-    # struct the code is built against) change, as they can with an update of this release
+    # objects are redone when a source or a generated header it includes (guest.h) is newer, and all of them when the
+    # flags, the compiler or a header of builder\include (cpu.h: the CPU struct the code is built against) change, as
+    # they can with an update of this release
     os.makedirs(obj_dir, exist_ok=True)
     stamp = os.path.join(obj_dir, "flags.json")
     want = {"flags": [f for f in flags if f not in (os.path.join(HERE, "include"), gen_dir)],
-            "cc": os.path.basename(os.path.dirname(os.path.dirname(cc))) + "/" + os.path.basename(cc),
-            "cpu.h": sha256(os.path.join(HERE, "include", "cpu.h"))}
+            "cc": os.path.basename(os.path.dirname(os.path.dirname(cc))) + "/" + os.path.basename(cc)}
+    for h in sorted(glob.glob(os.path.join(HERE, "include", "*.h"))):
+        want[os.path.basename(h)] = sha256(h)
     try:
         with open(stamp) as f:
             same = json.load(f) == want
@@ -499,10 +532,20 @@ def compile_all(cc, gen_dir, obj_dir, jobs):
             os.remove(o)
         with open(stamp, "w") as f:
             json.dump(want, f)
+    def newest_input(s):  # the source, or a header of gen_dir it includes (gen.py rewrites only what changed)
+        t = os.path.getmtime(s)
+        with open(s, encoding="utf-8", errors="replace") as f:
+            head = f.read(4096)  # (the includes come first)
+        for name in re.findall(r'(?m)^#include "([^"]+)"', head):
+            h = os.path.join(gen_dir, name)
+            if os.path.isfile(h):
+                t = max(t, os.path.getmtime(h))
+        return t
+
     todo = []
     for s in srcs:
         o = os.path.join(obj_dir, os.path.basename(s)[:-2] + ".o")
-        if not (os.path.exists(o) and os.path.getmtime(o) >= os.path.getmtime(s)):
+        if not (os.path.exists(o) and os.path.getmtime(o) >= newest_input(s)):
             todo.append((s, o))
     objs = [os.path.join(obj_dir, os.path.basename(s)[:-2] + ".o") for s in srcs]
     if not todo:
@@ -665,9 +708,12 @@ def self_update():
     say(f"Downloading {tag} ({asset['size'] // 1000000} MB)...")
     # (unpacked inside the release folder, so on its drive: what is put in place is moved, not copied)
     tmp = os.path.join(RELEASE, "update.tmp")
-    shutil.rmtree(tmp, ignore_errors=True)
-    os.makedirs(tmp)
     try:
+        shutil.rmtree(tmp, ignore_errors=True)
+        if os.path.exists(tmp):  # (left by an earlier update, with a file in it still in use)
+            raise RuntimeError(f"the folder {tmp} is left from an earlier update and cannot be removed: delete it (or "
+                               "restart the PC) and try again")
+        os.makedirs(tmp)
         zpath = os.path.join(tmp, "release.zip")
         req = urllib.request.Request(asset["browser_download_url"], headers={"User-Agent": "fuseport-builder"})
         with urllib.request.urlopen(req, timeout=60) as r, open(zpath, "wb") as f:
@@ -827,6 +873,15 @@ def add_pack(src, out):
         if not best:
             raise RuntimeError("no textures found in it (a pack has pictures named tex1_...)")
         dst = pack_dir(out)
+
+        def within(a, b):
+            a, b = os.path.normcase(os.path.realpath(a)), os.path.normcase(os.path.realpath(b))
+            return a == b or a.startswith(b.rstrip(os.sep) + os.sep)
+        if within(best, dst) and within(dst, best):  # (the installed pack itself, chosen again)
+            say("That is the texture pack already installed: nothing to do.")
+            return pack_status(out)
+        if within(best, dst) or within(dst, best):  # (removing the old pack would take the new one with it)
+            raise RuntimeError(f"it is inside the installed pack's folder ({dst}), or holds it: move it elsewhere first")
         if os.path.exists(dst):  # (a pack is gigabytes, and can be downloaded again: replaced, not kept)
             say("Removing the pack that was there...")
             shutil.rmtree(dst)
@@ -888,10 +943,19 @@ def import_save(src, out):
         return 1
     root = os.path.join(out, "save", TITLE)
     dst = os.path.join(root, "savedata")
+    if os.path.isdir(dst) and os.path.samefile(src, dst):
+        say("That is fuseport's own save folder: nothing to import.")
+        return 1
     if os.path.isdir(dst) and os.listdir(dst):
         bak = os.path.join(root, "backup-" + time.strftime("%Y%m%d-%H%M%S"))
         shutil.copytree(dst, bak)
         say(f"Your current save is backed up in {bak}")
+        # (the imported save replaces the whole one: a .jprm file only the old save had would be mixed into it.
+        # Removed only once the backup above holds it)
+        keep = {n.lower() for n in files}
+        for n in saves_in(dst):
+            if n.lower() not in keep:
+                os.remove(os.path.join(dst, n))
     os.makedirs(dst, exist_ok=True)
     for n in files:
         shutil.copy2(os.path.join(src, n), os.path.join(dst, n))
@@ -906,6 +970,7 @@ def import_save(src, out):
 def build_stamp():
     files = [os.path.join(HERE, n) for n in ("builder.py", "dispatched.txt", "profile.txt", "game_module.def",
                                               os.path.join("include", "cpu.h"), os.path.join("lib", "libfuseport.dll.a"))]
+    files += sorted(set(glob.glob(os.path.join(HERE, "include", "*.h"))) - set(files))  # (every header shipped)
     files += sorted(glob.glob(os.path.join(HERE, "app", "*")))
     return {"version": version(),
             "files": {os.path.relpath(f, HERE).replace("\\", "/"): sha256(f) if os.path.isfile(f) else None

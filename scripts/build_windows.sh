@@ -70,11 +70,29 @@ if [ ! -f "$BLD/sdl3-static.done" ]; then
   cmake --build "$BLD/sdl3-static" && cmake --install "$BLD/sdl3-static" && touch "$BLD/sdl3-static.done"
 fi
 
-# the runtime, patched for Fusions and for Windows
+# the runtime, patched for Fusions and for Windows. The pinned commit and a hash of the patches are kept in
+# $W/3dsrecomp.patches: when either changes, the tree goes back to the pinned commit and the patches go on again
+# (--index adds the files they create, so the reset takes those away too; build-win, generated and data are not
+# tracked and stay). Only a tree the script made is reset: one at another commit (a working copy) is refused.
 if [ ! -d "$W/3dsrecomp" ]; then
   git clone https://github.com/nathsou/3dsrecomp "$W/3dsrecomp"
   git -C "$W/3dsrecomp" checkout -q "$RECOMP_COMMIT"
-  for p in "$HERE"/patches/3dsrecomp/*.patch; do git -C "$W/3dsrecomp" apply "$p"; done
+fi
+STAMP="$RECOMP_COMMIT $(cat "$HERE"/patches/3dsrecomp/*.patch | sha256sum | cut -d' ' -f1)"
+if [ "$(cat "$W/3dsrecomp.patches" 2>/dev/null)" != "$STAMP" ]; then
+  if [ "$(git -C "$W/3dsrecomp" rev-parse HEAD)" != "$RECOMP_COMMIT" ]; then
+    echo "$W/3dsrecomp is not at $RECOMP_COMMIT: not resetting it (move it away to have it cloned again)" >&2; exit 1
+  fi
+  echo "patches/3dsrecomp changed: applying them again to $W/3dsrecomp"
+  rm -f "$W/3dsrecomp.patches"
+  git -C "$W/3dsrecomp" reset -q --hard "$RECOMP_COMMIT"
+  for p in "$HERE"/patches/3dsrecomp/*.patch; do
+    # (a tree patched before --index has the files the patches create as untracked files: they go first)
+    git apply --summary "$p" | sed -n 's/^ create mode [0-7]* //p' | while read -r f; do rm -f "$W/3dsrecomp/$f"; done
+    git -C "$W/3dsrecomp" apply --index "$p"
+  done
+  rm -f "$W/3dsrecomp/generated/dof/dispatched.txt"  # (the game's code is made again with the patched recompiler)
+  printf '%s\n' "$STAMP" > "$W/3dsrecomp.patches"
 fi
 cd "$W/3dsrecomp"
 if [ ! -f "$W/game/code.bin" ]; then

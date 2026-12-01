@@ -23,6 +23,11 @@ case "$VERSION" in
   *) echo "VERSION must be major.minor.patch (e.g. 0.1.0), not '$VERSION'" >&2; exit 1 ;;
 esac
 OUT="$W/release/fuseport-$VERSION-windows"
+# the 3dsrecomp tree must carry this repository's patches as they are now (scripts/build_windows.sh keeps their hash
+# in $W/3dsrecomp.patches and applies them again when they change)
+if [ "$(cut -d' ' -f2 "$W/3dsrecomp.patches" 2>/dev/null)" != "$(cat "$HERE"/patches/3dsrecomp/*.patch | sha256sum | cut -d' ' -f1)" ]; then
+  echo "$R does not have the current patches/3dsrecomp: run scripts/build_windows.sh first" >&2; exit 1
+fi
 
 # the app: runtime only, loading the game's code from dof.dll (exports what that DLL imports; makes its import library)
 EMPTY="$W/release/empty-src"

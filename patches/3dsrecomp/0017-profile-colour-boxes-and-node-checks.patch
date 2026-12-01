@@ -1,0 +1,91 @@
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index 7127342..019e98c 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -247,7 +247,9 @@
+ //
+ // Positions are top-screen pixels (400x240); a negative x or y counts from the right or bottom edge.
+ // Conditions: <value> <op> <number> [and|or ...], with op one of == != < <= > >= & (any bit set) !& (none set);
+-// "and" binds tighter than "or".
++// "and" binds tighter than "or". "<value> in 0xRRGGBB..0xRRGGBB" holds while the value is a colour (a "_px_" value
++// that is not transparent) whose red, green and blue each lie between those of the two colours, both included: e.g.
++// "logo in 0xd00000..0xff5f5f", a strong red. "!in" holds while the value is anything else (transparent too).
+ // RECOMP_PROFILE=<file> loads another profile; RECOMP_PROFILE_TRACE=<n> logs every value and the focus every
+ // n frames (for writing profiles); the line "trace <n>" in a profile does the same.
+ #include "profile.h"
+@@ -300,7 +302,17 @@ struct Value {
+     bool ok = false;
+     s64 v = 0;
+ };
+-struct Term { int value; std::string op; s64 n; bool or_next = false; };  // or_next: "or" follows
++struct Term { int value; std::string op; s64 n; bool or_next = false; s64 n2 = 0; };  // or_next: "or" follows; n2: "in"'s upper colour
++
++// "in lo..hi": a colour (0xRRGGBB, not transparent) with each channel between lo's and hi's
++bool in_box(s64 v, s64 lo, s64 hi) {
++    if (v < 0 || v > 0xffffff) return false;
++    for (int sh = 0; sh <= 16; sh += 8) {
++        const s64 c = (v >> sh) & 0xff;
++        if (c < ((lo >> sh) & 0xff) || c > ((hi >> sh) & 0xff)) return false;
++    }
++    return true;
++}
+ struct Cond { std::vector<Term> terms; bool state = false; };
+ struct SetRule { int value; s64 n; int cond; };
+ struct ScaleRule { u32 fn; int reg; u32 off; u32 count; float factor; int cond; };
+@@ -617,7 +629,15 @@ int parse_cond(const std::vector<std::string> &t, size_t i, std::string &err) {
+         static const char *ops[] = {"==", "!=", "<", "<=", ">", ">=", "&", "!&"};
+         bool known = false;
+         for (const char *o : ops) known |= term.op == o;
+-        if (!known || !num(t[i + 2], term.n)) {
++        if (term.op == "in" || term.op == "!in") {  // "in lo..hi"
++            const size_t dots = t[i + 2].find("..");
++            known = dots != std::string::npos && num(t[i + 2].substr(0, dots), term.n) &&
++                    num(t[i + 2].substr(dots + 2), term.n2) && term.n >= 0 && term.n2 <= 0xffffff;
++            if (!known) {
++                err = "expected 'in 0xRRGGBB..0xRRGGBB', got " + t[i + 2];
++                return -2;
++            }
++        } else if (!known || !num(t[i + 2], term.n)) {
+             err = "bad comparison " + term.op + " " + t[i + 2];
+             return -2;
+         }
+@@ -1572,6 +1592,9 @@ void ui_top_hook(CPU *c) {
+         }
+         if (root && kernel::guest_readable(root, 0x1a8)) {  // (followed: "hide when", and the "uitop<n>" value)
+             std::lock_guard<std::mutex> lock(ui_top_roots_m);
++            // (a new layout where an old one was: the old one's entries go, so none of them acts on the new one)
++            std::erase_if(ui_top_roots, [&](const UiTopRoot &u) { return u.root == root; });
++            std::erase_if(ui_live, [&](const UiLive &l) { return l.root == root; });
+             ui_top_roots.push_back({root, r32(root), (size_t)(&r - ui_tops.data())});
+         }
+         for (const UiNode *n : nodes) {
+@@ -1746,6 +1769,8 @@ bool eval(const Term &t) {
+     if (t.op == ">") return v.v > t.n;
+     if (t.op == ">=") return v.v >= t.n;
+     if (t.op == "&") return (v.v & t.n) != 0;
++    if (t.op == "in") return in_box(v.v, t.n, t.n2);
++    if (t.op == "!in") return !in_box(v.v, t.n, t.n2);
+     return (v.v & t.n) == 0;  // "!&"
+ }
+ 
+@@ -1929,7 +1954,10 @@ void update() {
+         std::set<u32> held, keep_nodes;
+         for (size_t i = 0; i < ui_live.size();) {
+             const UiLive &l = ui_live[i];
+-            if (!kernel::guest_readable(l.root, 0x1a8) || r32(l.root) != l.vt || !kernel::guest_readable(l.at, 0x80)) {
++            // (every layout has the same vtable, so a freed layout's memory can hold another one: the node must
++            // still carry its name too, or nothing is written there)
++            if (!kernel::guest_readable(l.root, 0x1a8) || r32(l.root) != l.vt || !kernel::guest_readable(l.at, 0x1a8) ||
++                strncmp((const char *)(g_mem + l.at + 0x18), l.rule->node.c_str(), l.rule->node.size() + 1)) {
+                 ui_live.erase(ui_live.begin() + i);  // (gone with its layout)
+                 continue;
+             }
+@@ -2121,6 +2149,8 @@ bool cond_now(int i) {
+             else if (t.op == "<=") r = v <= t.n;
+             else if (t.op == ">") r = v > t.n;
+             else if (t.op == ">=") r = v >= t.n;
++            else if (t.op == "in") r = in_box(v, t.n, t.n2);
++            else if (t.op == "!in") r = !in_box(v, t.n, t.n2);
+         }
+         group = group && r;
+         if (t.or_next) {

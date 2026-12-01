@@ -9,6 +9,17 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
   progress?", "Save canceled.") are drawn over the field. No more side-by-side screens in these menus.
 - New "Restore swords" setting (on by default): the attack and story scenes where the US release swapped swords for
   wooden sticks use the original versions, which are still in the US game files.
+- Your dump after building: the builder now says plainly that your original game files aren't needed once the game
+  is built (you can move or delete them). Choosing the same dump from another folder no longer extracts it again, and
+  a rebuild after moving or deleting it uses what was extracted before.
+- Builder fixes: the update chosen as the game (or the same file twice), seed-encrypted dumps, a leftover update.tmp,
+  choosing the installed texture pack again, and a save import leaving old save files behind are all handled with a
+  clear message; a rebuild now notices every changed runtime header.
+- Profiles: a colour check that tests red, green and blue separately (`in 0xRRGGBB..0xRRGGBB`), used by the new
+  Options rules; the older checks stay as they are until each is measured (a blind conversion broke three screens in
+  testing). A menu's node is moved only while it is still that menu's (a freed menu's memory can hold another one).
+- One screen: the Character List, Training List and Options (pause menu and title) are drawn on one screen.
+- An Xbox button icon no longer generated was still shipped; removed.
 
 ### 0.1.3 (never released on its own)
 

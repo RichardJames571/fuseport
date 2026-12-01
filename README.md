@@ -23,6 +23,8 @@ screen is redrawn into one picture, as if the game had been made for a single sc
 - **60 fps.** An experimental setting that runs the game's own logic at 60 (on by default).
 - **Skip intro.** A setting that goes straight to the title screen, past the logos and the opening movie.
 - **Flight speed.** Fly at 100%, 150% or 200% of the normal speed (settings menu); walking in towns is unchanged.
+- **Restore swords.** The scenes where the US release swapped swords for wooden sticks use the original versions
+  (a setting, on by default).
 - **Made for controllers and keyboards.** On-screen prompts follow the device you are using (keyboard, Xbox,
   PlayStation or Nintendo layouts).
 - **Keep your progress.** The builder imports a save from Azahar or Citra.
@@ -40,6 +42,10 @@ it into the PC game on your machine.
    The first build downloads its compiler once (about 180 MB, checked against pinned SHA-256s) and takes a few
    minutes; later builds only redo what changed.
 4. Play `fuseport\fuseport.exe`. Saves live in `fuseport\save`.
+
+**Your dump after building:** not needed any more. The build copies everything the game uses into the fuseport
+folder, so you can move or delete your original game files. Rebuilds and updates work without them, and the fuseport
+folder itself can be moved anywhere.
 
 **With RecompLauncher:** install fuseport there, pick your game and update on its setup screen, and it builds the
 game for you (the same build, without the builder's window) and keeps it up to date; 60 fps and outlines are on the
@@ -85,10 +91,10 @@ extracted data. They will be deleted.
 patched 3dsrecomp and the Windows dependencies). It builds the app with no generated code, builds
 `FuseportBuilder.exe` from `builder/FuseportBuilder.cpp`, copies the builder, profile, button prompts, the
 `README.txt` and the licenses, and refuses to package if any game file, generated code or personal data got in. Upload
-the zip (named `fuseport-<version>-windows.zip`) to a GitHub release tagged `v<version>`; the builder's updater looks
+the zip (named `fuseport-v<version>-x64-windows.zip`) to a GitHub release tagged `v<version>`; the builder's updater looks
 for that name.
 
-Versions are `major.minor.patch` (the `VERSION` file, now 0.1.0): the patch number goes up for fixes, the minor one
+Versions are `major.minor.patch` (the `VERSION` file, now 0.1.3; the next release is 0.2.0): the patch number goes up for fixes, the minor one
 for new features, and 1.0.0 is kept for a version that is complete and stable. Changes per version: `CHANGELOG.md`.
 
 For development, `scripts/build_windows.sh` cross-builds a full Windows build from Linux, and the game also runs on

@@ -35,8 +35,9 @@ your PC. Nothing from the game is downloaded or sent anywhere.
 What this edition adds (all still in progress):
 
   - One screen: everything from the touch screen moved onto the main screen.
-    Menus from the bottom screen show as a card over the picture, and the
-    area map sits in a corner during the adventure.
+    The main menu, pause menu, battle results and the other menus are laid
+    out on one screen, and the area map sits in a corner during the
+    adventure. Only character creation still shows as a card.
   - 60 fps: on by default for a new player (switch it in the settings
     menu). Only partly checked: some animations, effects or camera moves may
     run at the wrong speed.
@@ -45,7 +46,12 @@ What this edition adds (all still in progress):
   - The dark outline pass is off by default (switch it in the settings).
   - Texture packs: Azahar / Citra packs, added from the builder.
   - Saves from Azahar / Citra, brought over from the builder.
-  - Button prompts for other controllers.
+  - Button prompts that follow the pad in use (Xbox, PlayStation,
+    Nintendo) or the keyboard.
+  - Restore swords: the scenes where the US release swapped swords for
+    wooden sticks use the original versions (on by default; switch it in
+    the settings).
+  - Flight speed and Skip intro settings.
 
 
 What you need
@@ -73,13 +79,21 @@ Building
 
   1. Unzip the whole zip to a folder of its own (not inside Program Files).
   2. Run FuseportBuilder.exe.
-  3. On the Build tab, choose the game (.3ds / .cci) and the 2.2.0 update
-     (.cia) with the Browse buttons (or drop the files on the window).
-  4. Press "Build the game" and wait. The first build takes a while
+  3. Follow the four steps:
+       1 Game: choose the game (.3ds / .cci) and the 2.2.0 update (.cia)
+         with the Browse buttons, or drop the files on the window. A game
+         file that already has the update in it is enough on its own.
+       2 Texture pack: add one, or Skip.
+       3 Save: bring a save over from Azahar or Citra, or Skip.
+       4 Build: press "Build the game" and wait.
+     The first build takes a while
      (downloading the compiler, then compiling: a few minutes, longer on a
      slower PC). Later builds only redo what changed.
 
 When it is done the game is in the fuseport folder next to the builder.
+Your original game files are not needed any more: you can move or delete
+them. Rebuilds and updates work without them, and the whole folder can be
+moved anywhere.
 The fuseport\build folder can be deleted to save space; keeping it makes
 the next build faster.
 
@@ -90,19 +104,22 @@ Playing
 Press Play in the builder, or start fuseport\fuseport.exe.
 
 Saves are in fuseport\save. Back them up now and then. To continue a game
-from Azahar or Citra, use the builder's Saves tab (the save that was there
+from Azahar or Citra, use the builder's save step, or "Bring one over"
+on its Ready to play screen (the save that was there
 is backed up first).
 
 Keys:
 
   Enter (or Start)                start / pause; the title screen waits for it
   X / Z (A / B, or cross / circle) confirm / back
+  W / Q (RT / LT, or R2 / L2)     fly forward / back
   C (or hold LB / L1, or ZL)      in a battle, show both teams while held
   Tab (or click the right stick)  show the other screen large (again: back)
   F2                              cycle the screen layouts (remembered)
   F4                              texture pack off / on
 
-The 60 fps and texture pack switches are also in the settings menu.
+The 60 fps, texture pack, flight speed, skip intro and restore swords
+switches are also in the settings menu.
 
 
 Updating
@@ -118,7 +135,7 @@ Texture packs
 -------------
 
 Packs made for Azahar or Citra work without changes. None is included.
-The builder's Texture pack tab links to a 4K pack: download it, then press
+The builder's texture pack step links to a 4K pack: download it, then press
 "Add texture pack..." and choose the .zip (or the folder you unpacked it
 to). The text is drawn separately by fuseport, so the pack only changes the
 3D models and world textures.

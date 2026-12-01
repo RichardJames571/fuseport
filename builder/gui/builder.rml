@@ -239,7 +239,7 @@
 					<div class="ctitle grow">Ready to play</div>
 					<div class="badge">✓ Built and up to date</div>
 				</div>
-				<div class="csub">Your game is in the fuseport folder, next to the builder.</div>
+				<div class="csub">Your game is in the fuseport folder, next to the builder. Your original game files aren't needed any more: you can move or delete them.</div>
 				<div class="sum">
 					<div class="sk">Texture pack</div>
 					<div class="sv grow" data-if="pack_installed">{{ pack_name }}</div>

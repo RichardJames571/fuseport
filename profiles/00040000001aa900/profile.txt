@@ -31,6 +31,9 @@ value smenu = runtime uitop12
 value evlist = runtime uitop16
 value smlist = runtime uitop19
 value warp = runtime uitop20
+value charlist = runtime uitop24
+value trlist = runtime uitop26
+value opt = runtime uitop28
 focus top when bblack >= 97
 focus top when world == 9 and choice == 1
 # the Save menu and its question box, drawn on the top screen over the field (rules at the end of the uitop rules)
@@ -62,6 +65,8 @@ image ui/press_start_nintendo.png at 146.35 173 107.3 when sg == 1 and gamepad =
 focus top when mode == 1 and world != 9 and tmenu == 1
 focus top when mode == 1 and world != 9 and smsg == 1
 focus top when mode == 1 and world != 9 and smenu == 1
+# the title's Options, drawn by the game on the top screen beside the shrunk logo (as the Main Menu): the top screen alone
+focus top when mode == 1 and world != 9 and opt == 1 and tsky >= 0x003000 and tsky < 0x100000
 # after Start, the other title menus under the logo (Options, ...) alone, full size
 focus bottom when mode == 1 and world != 9 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 and tsky >= 0x003000 and tsky < 0x100000 or mode == 1 and world != 9 and tlogo1 >= 0xf00000 and tlogo1 < 0xfff000 and tlogo2 >= 0xf00000
 # the game's Back button (bottom left of its menus: a red ring round a black arrow, brighter with the texture pack, or
@@ -133,6 +138,8 @@ piece 18 189 302 20 at 216 154 184 when world == 9 and ptitle >= 0xc00000 and pt
 # They stand aside before the fight starts (phases 0-2), for special moves (7) and fusions (10-13), the results (20)
 # and the pause menu (which keeps its card, so the battle's own screen is not "focus top" then).
 focus both when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0
+# Options (pause menu): drawn by the game on the top screen, over the pause panel: the top screen alone
+focus top when world == 9 and opt == 1 and fctl == 1 and pa in 0xf0a000..0xffff60 and ps in 0xf0a000..0xffff60
 focus top when world == 9 and bptr != 0 and bphase != 20
 # (the radar's own backdrop picture made a see-through black instead, and kept out of sight: while the team key is
 # held it is stretched over the whole screen, as a dim backing behind both teams' lists)
@@ -314,6 +321,100 @@ uinode adv_map_move_t.bl Part_adv_map_parts01 -105 0 when warp == 1
 uinode adv_map_move_t.bl Picture_map_back01 105 0 when warp == 1
 uinode adv_map_move_t.bl Null_map_shadow 105 0 when warp == 1
 uinode adv_map_move_t.bl Null_grid 105 0 when warp == 1
+# Character List: one screen. The character's card (top layout) shrunk on the left, the grid of characters (bottom
+# layout) small in the bottom right, under the character's 3D model, which stays where the game puts it (x 270-370,
+# y 35-211): its head and chest stay in sight above the grid. Sort stays top right and Back bottom left, at the places
+# the bottom screen gives them (the bottom layout keeps its own coordinates, root at 200,120 at full size).
+# The grid at 0.6: its buttons (50x72) are columns at x -130 .. 130 of List_0 (six on the screen, 52 apart) and a
+# seventh at 182, which the 3DS leaves just past the edge of the screen (it slides in as the list scrolls). With
+# List_0 at 106.5 (screen x 306.5) the sixth column ends at 306.5 + 0.6 x 155 = 399.5 and the seventh starts at
+# 306.5 + 0.6 x 157 = 400.7, off the screen as on the 3DS; the first starts at 306.5 - 93 = 213.5 (the cursor's frame,
+# 82x102, reaches 204). Rows (y -75..75) and the scroll bar (y 83-91) with List_0 at y 60 (screen 180): rows y 135-225,
+# the frame from 126, the scroll bar y 230-235. The "No.000" labels are then at 0.6.
+uitop 0x3fd2e4 zukan_b.bl 200 120 1
+uinode zukan_b.bl List_0 106.5 60 0.6
+# the empty short-help line (at the very top left) is not drawn, so it can never run over the title
+uihide zukan_b.bl Text_short_help01
+# Sort (the X tab, x 312-400 y 0-28) and Back (x 0-29 y 206-240) are not moved; "Back" beside the button, as on the
+# bottom screen (not while the system message box is up)
+image ui/back_label.png at 35 217.5 27.6 when charlist == 1 and smsg == 0
+# The card (zukan_t) is also the top screen of Team Members, so everything below holds only while the Character List
+# grid is shown, and the game has the card back as it was otherwise.
+# The card (Null_status, at -72,43: screen 128,163) at 0.75, its left edge (the L/R tab at -133 of it, screen x -5)
+# kept where it is: Null_status at -105.25,24 (screen 94.75,144). Its picture (art x 0-258, y 96-232 at full size) is
+# then x 0-192, y 94-196: left of the grid's frame (204), above Back (206); "Profile" at y ~85, under the name bar
+# (y 46-72, left as it is; it ends at x 260, left of the model). The profile text (x 43-253 at full size) is x 31-189
+# at 0.75. The card's second window (Null_finisher02, 30 below it) is moved alike.
+uitop 0x3fd2e4 zukan_t.bl keep
+uinode zukan_t.bl Null_status -105.25 24 0.75 when charlist == 1
+uinode zukan_t.bl Null_finisher02 -105.25 46.5 0.75 when charlist == 1
+# the type icon (top right, x 365-397 y 3-33) would be under the Sort tab: moved 30 down (y 33-63), at the right edge,
+# beside the model's hair
+uinode zukan_t.bl Part_type_all01 181 -72 0.8 when charlist == 1
+# the fusion bar (134x20 at 329,190) and the "fused" note (164x46 at 328,220) would be under the grid: the bar to the
+# bottom left, right of "Back" (centre 135,223: x 68-202, y 213-233); the note at 0.75 above the grid (its group
+# scaled from the screen's centre: 200 + 32 + 0.75 x 128 = 328, 120 - 87 + 0.75 x 100 = 108; y 91-125)
+uinode zukan_t.bl Null_fusion_info01 -194 33 when charlist == 1
+uinode zukan_t.bl Null_fusion_now01 32 -87 0.75 when charlist == 1
+#
+# Training List: one screen. The Training Results card (top layout, x 0-258 y 85-232) is left as it is; the bottom
+# screen's help line and its one button go to the right of it (x 266-400), over the field, without the big star of the
+# bottom screen's title (its title text is empty). The bottom screen's yellow disc is not part of these layouts and
+# stays on the bottom screen, which is not shown.
+# The button (List_0 at -14,-17; 220x30, its cursor frame 252x60) at 0.56: List_0 at 137,-5 (screen 337,115): the
+# button x 275-399, y 107-123, the frame x 266-408 (clipped at the edge), y 98-132. "Training List" at 0.56.
+uitop 0x3fd2e4 reward01_b.bl 200 120 1
+uinode reward01_b.bl List_0 137 -5 0.56
+# Back (at -185.5,103: x 0-29, over the card's bottom left corner) moved 271.5 right: x 271.5-300.5, y 206-240, at
+# the bottom of the right-hand column; "Back" beside it
+uinode reward01_b.bl Part_button_back01 271.5 0
+image ui/back_label.png at 306.5 217.5 27.6 when trlist == 1 and smsg == 0
+# The help line ("View training information.", about 196 wide at full size, starting at its group Null_0, at
+# -175,-103) at 0.56, root at 370,148: Null_0 at 370 - 98 = 272, 148 - 57.7 = 90; the line x ~272-382, y 83-98,
+# above the button, level with the card's "Training Results" heading (y ~85).
+uitop 0x3fd2e4 reward01_l2_b.bl 370 148 0.56
+uihide reward01_l2_b.bl Picture_midasi_back01 Picture_midasi_back02 Picture_midasi_back03
+# Options (pause menu): one screen. The pause menu's top screen (area name, mission, Current Energy, Dragon Balls)
+# stays where the game puts it; the Options list is drawn by the game down the right of it (x 204-398), between the
+# energy list (bars x 12-205) and the screen's edge, above the Dragon Balls (label from y 190). Both of its layouts at
+# 0.68 of their size, root at 300,120 (screen = 300 + 0.68 x, 120 + 0.68 y; positions checked against the experiment
+# shot at 0.6: rows, title, Back and OK landed where the dump's numbers put them).
+uitop 0x3fd2e4 option_b.bl 300 120 0.68
+uitop 0x3fd2e4 option_l2_b.bl 300 120 0.68
+uitop 0x3fd2e4 adv_pause_t.bl keep
+# The rows: windows 244x32 at y -49, -15, 19, 53 of List_0 (four in view, y -65..69), from x -125 (the windows; the
+# cursor's glow from -141) to 142 (the scroll bar's backing). List_0 at 0,-14: windows x 215-397 (glow from 204),
+# rows y 66-157, scroll bar y 70-151. Row text at 0.68 of the game's.
+uinode option_b.bl List_0 0 -14
+# The heading: its big stars (up to 312x298 at this size: they covered the mission bar in the experiment) not drawn,
+# the red and white letters stand on the picture as on the title's Main Menu. Null_0 to -108.8,-111.8 (screen
+# 226,44): "Options" at x 216-275, y 37-55, its help line "You can change game settings!" (about 250 wide at full
+# size, from 3 right of Null_0) at x 228-396, y 55-63, just above the rows.
+uihide option_l2_b.bl Null_midasi_back
+uinode option_l2_b.bl Null_0 -108.8 -111.8
+# the empty short-help line at the layout's top left (screen x 165, y 39: over the mission bar) is not drawn
+uihide option_b.bl Text_short_help01
+# The MENU / OK bar (145x40: 99x27 here) at the right end under the rows, its right edge on the screen's as on the
+# bottom screen: button centre at screen 348.7,174 = root 71.6,79.4; its part (Button_0 at 127.5,110 inside it) moved
+# to -55.9,-30.6. x 299-398, y 160-188 (the "Dragon Ball" label starts at y 190).
+uinode option_b.bl Part_button_decide01 -55.9 -30.6
+# Back (B) at the left end of the same line: button centre at screen 226,174 = root -108.8,79.4; its part (Button_0
+# at -185.5,103 inside it) moved to 76.7,-23.6: x 216-236, y 162-186 (clear of the energy bars, x 12-205). "Back"
+# beside it as in the Warp list (12 right of the button's centre, 3.5 above it; not while a message box is up)
+uinode option_b.bl Part_button_back01 76.7 -23.6
+image ui/back_label.png at 238 170.5 20 when opt == 1 and fctl == 1 and pa in 0xf0a000..0xffff60 and ps in 0xf0a000..0xffff60 and smsg == 0
+# The pause panel's mission bar (352x46 at 0,-66 of Null_0: across the whole top screen, x 24-376, y 31-77, through
+# the Options heading) made 0.6 of its size and moved into the left column while Options is up: bar centre x 106
+# (bar at -94 of Null_0), x 0-212 (its visible part 8-204), y 40-68 (visible 48-61), between the area name (y 0-30)
+# and "Current Energy" (y 92). Its text (293 wide at 9.5 inside the bar) at 0.6: x 24-200. The icon is not inside
+# the bar, so it is moved alike: -150 * 0.6 from the bar's centre = -184 (screen x 16). Back as the game has it
+# once Options is closed.
+uinode adv_pause_t.bl HorizontalBar_mokuteki01_back01 -94 0 0.6 when opt == 1 and fctl == 1 and pa in 0xf0a000..0xffff60 and ps in 0xf0a000..0xffff60
+uinode adv_pause_t.bl Picture_mokuteki01_icon01 -184 0 0.6 when opt == 1 and fctl == 1 and pa in 0xf0a000..0xffff60 and ps in 0xf0a000..0xffff60
+# The title's Options (same layouts, same places): the logo made 0.75 of its size and moved left as for the Main Menu
+# (art x 12-220, y 38-154), so the list has the right half; the copyright lines (from y 184) stay under it.
+uinode title_t.bl Null_0 -78 -25 0.75 when mode == 1 and world != 9 and opt == 1 and tsky >= 0x003000 and tsky < 0x100000
+uinode title_t.bl Model_title_logo01 -72 -21.25 0.75 when mode == 1 and world != 9 and opt == 1 and tsky >= 0x003000 and tsky < 0x100000
 # after a battle, the EXP screens (bottom) over the victory pose (top): header top left, the team's cards bottom right,
 # the reserve bar under them, Next / Skip top right. Told by the red star corner of the bottom screen, while the top
 # one is not the Results card (that one is laid out below).
@@ -354,6 +455,9 @@ focus top when world == 9 and ttitle >= 0xc00000 and ttitle <= 0xd81818 and twhi
 focus top when world == 9 and evlist == 1
 focus top when world == 9 and smlist == 1
 focus top when world == 9 and warp == 1
+# Character List and Training List: drawn by the game on the top screen (uitop rules): the top screen alone
+focus top when world == 9 and charlist == 1
+focus top when world == 9 and trlist == 1
 
 # (the EXP and Results screens above: the bottom screen "in the corner", so only their pieces show)
 # menus on the bottom screen (special move learning; not the pause menu, floated above): both screens side by side
