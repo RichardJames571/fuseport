@@ -37,6 +37,20 @@ ICONS = {
     "tex1_32x32_6027457D595FEB57_4": ("disc", (0, 0, 17, 17), "Y"),    # 28
     "tex1_16x16_A8F6D53A8A26D3BE_4": ("disc", (0, 0, 11, 10), "A"),    # 29
     "tex1_32x32_7BBD90F56200A832_4": ("disc", (1, 1, 25, 25), "A"),    # 30
+    "tex1_32x32_162A285E9F073951_4": ("dpad", (0, 0, 18, 17), "DPAD"),  # 13
+    "tex1_16x32_A6B2C2AE0736F1FB_4": ("stick", (0, 0, 16, 17), "STICK"),  # 17: the Circle Pad
+    "tex1_64x16_55624E778CFDA66E_4": ("plate", (0, 0, 37, 12), "START"),  # 18
+    # the touch buttons of the lower screen ("Sort", "Nav Settings", ...): each lit, and dark while it cannot be used
+    "tex1_16x16_09D5E9332739B37F_13": ("disc", (0, 0, 16, 16), "A"),
+    "tex1_16x16_25C6827CC5DB45DA_13": ("dimdisc", (0, 0, 16, 16), "A"),
+    "tex1_16x16_A152EDAA1FDDA2C3_13": ("dimdisc", (0, 0, 16, 16), "X"),
+    "tex1_16x16_BB9597D725276C28_13": ("disc", (0, 0, 16, 16), "Y"),
+    "tex1_16x16_EA6F45457CCC83CB_13": ("dimdisc", (0, 0, 16, 16), "Y"),
+    "tex1_32x32_803874F5BD257CBA_4": ("disc", (0, 0, 30, 30), "A"),
+    "tex1_32x32_97611CA7CC250429_13": ("dimdisc", (0, 0, 31, 31), "A"),
+    "tex1_64x64_4C5597525B4F531B_4": ("disc", (0, 0, 33, 33), "A"),
+    "tex1_32x32_990EA9E7CEB5FA60_13": ("stick", (0, 0, 22, 21), "STICK"),
+    "tex1_64x16_AA1B7557F7A64328_13": ("plate", (0, 0, 50, 15), "START"),
 }
 # icons that share one texture with other pictures: each drawn on its own, and the port puts it over that box of the
 # texture (the pack's image of it, or the game's). name -> [(style, box in game texels (x, y, w, h), the 3DS button)]
@@ -55,9 +69,10 @@ COLOURS = {"A": (16, 140, 40), "B": (200, 30, 30), "X": (20, 90, 200), "Y": (230
 # what each kind of gamepad calls the button the port maps to that 3DS button (the runtime's mapping: A / cross
 # confirms and B / circle goes back, as in PC games; X and Y by position: the top button plays the 3DS's X)
 LABELS = {
-    "xbox": {"R": "RT", "L": "LT", "X": "Y", "Y": "X", "A": "A", "B": "B", "START": "MENU"},
+    "xbox": {"R": "RT", "L": "LT", "X": "Y", "Y": "X", "A": "A", "B": "B", "START": "MENU", "STICK": "LS",
+             "DPAD": ""},
     "playstation": {"R": "R2", "L": "L2", "X": "triangle", "Y": "square", "A": "cross", "B": "circle",
-                    "START": "OPTIONS"},
+                    "START": "OPTIONS", "STICK": "L", "DPAD": ""},
 }
 
 
@@ -126,6 +141,41 @@ def draw(style, box, label, tw, th, up=UP):
             shape(d, inner, label, (255, 255, 255, 255), max(1, int(h * 0.1)))
         else:
             fit_text(d, inner, label, (255, 255, 255, 255), h * 0.62)
+    elif style == "dimdisc":  # the disc of a button that cannot be pressed now: greys
+        d.ellipse([x0, y0, x1 - 1, y1 - 1], fill=(20, 20, 20, 255))
+        m = h * 0.06
+        d.ellipse([x0 + m, y0 + m, x1 - 1 - m, y1 - 1 - m], fill=(62, 62, 62, 255))
+        m = h * 0.26
+        inner = (x0 + m, y0 + m, x1 - m, y1 - m)
+        if is_shape:
+            shape(d, inner, label, (170, 170, 170, 255), max(1, int(h * 0.1)))
+        else:
+            fit_text(d, inner, label, (170, 170, 170, 255), h * 0.62)
+    elif style == "stick":  # a thumbstick from above: dark rim, grey cap, the stick's name
+        d.ellipse([x0, y0, x1 - 1, y1 - 1], fill=(20, 20, 20, 255))
+        m = h * 0.08
+        d.ellipse([x0 + m, y0 + m, x1 - 1 - m, y1 - 1 - m], fill=(200, 200, 200, 255))
+        m = h * 0.2
+        d.ellipse([x0 + m, y0 + m, x1 - 1 - m, y1 - 1 - m], fill=(96, 96, 96, 255))
+        m = h * 0.3
+        fit_text(d, (x0 + m, y0 + m, x1 - m, y1 - m), label, (240, 240, 240, 255), h * 0.5)
+    elif style == "dpad":  # a cross of four arrows' keys: dark outline, grey face
+        def cross(e):
+            a, b = w * 0.3 - e, w * 0.7 + e
+            c, f = h * 0.3 - e, h * 0.7 + e
+            return [(x0 + a, y0 - e), (x0 + b, y0 - e), (x0 + b, y0 + c), (x1 + e, y0 + c), (x1 + e, y0 + f),
+                    (x0 + b, y0 + f), (x0 + b, y1 + e), (x0 + a, y1 + e), (x0 + a, y0 + f), (x0 - e, y0 + f),
+                    (x0 - e, y0 + c), (x0 + a, y0 + c)]
+        d.polygon(cross(-h * 0.01), fill=(20, 20, 20, 255))
+        d.polygon(cross(-h * 0.1), fill=(170, 170, 170, 255))
+        r = h * 0.07
+        d.ellipse([x0 + w / 2 - r, y0 + h / 2 - r, x0 + w / 2 + r, y0 + h / 2 + r], fill=(110, 110, 110, 255))
+    elif style == "plate":  # a grey box with a light word (the START of the game's text and lower screen)
+        d.rectangle([x0, y0, x1 - 1, y1 - 1], fill=(30, 30, 30, 255))
+        m = h * 0.1
+        d.rectangle([x0 + m, y0 + m, x1 - 1 - m, y1 - 1 - m], fill=(120, 120, 120, 255))
+        inner = (x0 + w * 0.06, y0 + h * 0.2, x1 - w * 0.06, y1 - h * 0.2)
+        fit_text(d, inner, label, (245, 245, 245, 255), h * 0.62)
     elif style == "hex":  # a pink hexagon, a dark label
         m = h * 0.06
         pts = [(x0 + w * 0.22, y0 + m), (x1 - w * 0.22, y0 + m), (x1 - m, (y0 + y1) / 2), (x1 - w * 0.22, y1 - m),

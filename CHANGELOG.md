@@ -22,6 +22,8 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
   unchanged, and it works with 60 fps on or off.
 - Graphics: the 3DS's procedural textures (generated in the GPU, often used for water) are now drawn by the PC
   renderer instead of reading as black; a likely fix for the dark open sea (not yet checked there).
+- Xbox and PlayStation pads: 13 more of the game's 3DS button icons follow the pad (the touch buttons' A / X / Y,
+  START, the D-pad and the Circle Pad shown in the game's text).
 
 ## 0.1.1
 
