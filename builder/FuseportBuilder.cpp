@@ -158,6 +158,7 @@ struct Ui {
     Rml::String game, update, game_name, update_name;
     // a newer release
     Rml::String new_version, update_msg;
+    bool update_in_game = false;  // the game file picked already has the 2.2.0 update in it (builder.py --probe)
     Rml::String need_key;  // the key file an encrypted dump needs ("boot9.bin", "aes_keys.txt"), from builder.py
     bool updating = false;
     // the work screen
@@ -292,11 +293,36 @@ static std::string short_name(const std::string &path) {
     return name.substr(0, at[keep_start]) + "\xE2\x80\xA6" + name.substr(at[at.size() - keep_end]);
 }
 
+static int g_probe_gen = 0;  // (a newer pick makes an older probe's answer stale)
+
+// whether the game file has the update in it already (a moment: builder.py reads its headers); the update's box
+// then greys out. Needs Python, so it waits for the startup; an empty game clears it.
+static void probe_game() {
+    const int gen = ++g_probe_gen;
+    ui.update_in_game = false;
+    if (ui.game.empty() || !ui.ready) return;
+    const std::string game = ui.game;
+    work([gen, game] {
+        host::Stop stop;
+        std::string what;
+        builder({"--probe", game}, [&](const std::string &l) {
+            if (!trim(l).empty()) what = trim(l);
+        }, stop);
+        post([gen, what] {
+            if (gen != g_probe_gen) return;
+            ui.update_in_game = what == "merged";
+            if (ui.update_in_game) host::log("the game file already has the 2.2.0 update in it");
+        });
+    });
+}
+
 static void set_files(const std::string &game, const std::string &update) {
+    const bool new_game = game != ui.game;
     ui.game = game;
     ui.update = update;
     ui.game_name = short_name(game);
     ui.update_name = short_name(update);
+    if (new_game) probe_game();
 }
 
 // --- startup: Python, then what is there already, then a newer release ----------------------------------------------
@@ -347,6 +373,7 @@ static void start_startup() {
                               }, stop) == 0;
         post([built, has_pack, pack] {
             ui.ready = true;
+            probe_game();
             ui.built = built;
             // (the window opened on "ready" if the game looked built: builder.py has the last word)
             if (built && ui.screen == "game") ui.screen = "ready";
@@ -539,7 +566,7 @@ static void start_build() {
     }
     if (!ui.game.empty()) {
         args.insert(args.end(), {"--base", ui.game});
-        if (!ui.update.empty()) args.insert(args.end(), {"--update", ui.update});
+        if (!ui.update.empty() && !ui.update_in_game) args.insert(args.end(), {"--update", ui.update});
     }
     else if (!ui.extracted) {
         ui.screen = "game";
@@ -744,7 +771,7 @@ static void start_import_save(const std::string &folder) {
 
 // --- the player's clicks (data-event-click in builder.rml) --------------------------------------------------------
 static void on_pick(host::Pick what) {
-    if (ui.busy) return;
+    if (ui.busy || (what == host::Pick::Update && ui.update_in_game)) return;
     const std::string p = host::pick_file(g_window, what, what == host::Pick::Game ? ui.game : ui.update);
     if (p.empty()) return;
     if (what == host::Pick::Game) set_files(p, ui.update);
@@ -861,6 +888,7 @@ static void bind_model(Rml::Context *context) {
     c.Bind("new_version", &ui.new_version);
     c.Bind("update_msg", &ui.update_msg);
     c.Bind("need_key", &ui.need_key);
+    c.Bind("update_in_game", &ui.update_in_game);
     c.Bind("updating", &ui.updating);
     c.Bind("work_title", &ui.work_title);
     c.Bind("detail", &ui.detail);
@@ -1043,7 +1071,12 @@ static void demo_scene(const std::string &scene) {
     ui.status = "";
     ui.status_busy = false;
     ui.screen = "game";
-    const bool files = scene != "game" && scene != "fresh";
+    const bool files = scene != "game" && scene != "fresh" && scene != "game-merged";
+    if (scene == "game-merged") {  // (a game file with the update in it: the update's box greyed out)
+        set_files("D:\\Dumps\\Dragon Ball Fusions (USA) (v2.2.0) (Decrypted).3ds", "");
+        ++g_probe_gen;  // (no probe in the demo)
+        ui.update_in_game = true;
+    }
     if (files)
         set_files("D:\\Dumps\\Dragon Ball Fusions (USA) (Decrypted).3ds",
                   "D:\\Dumps\\Dragon Ball Fusions (USA) (Update 2.2.0) (Decrypted).cia");

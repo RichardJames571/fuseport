@@ -49,7 +49,7 @@
 			</div>
 			<div class="card main">
 				<div class="ctitle">Your game</div>
-				<div class="csub">Dumped from your own 3DS with GodMode9, decrypted. It is read on this PC only.</div>
+				<div class="csub">Dumped from your own 3DS with GodMode9. It is read on this PC only.</div>
 				<div class="file" data-class-ok="game != ''" data-class-off="busy" data-event-click="pick_game">
 					<div class="num">1</div>
 					<div class="grow fbody">
@@ -60,13 +60,14 @@
 					</div>
 					<div class="browse">Browse</div>
 				</div>
-				<div class="file" data-class-ok="update != ''" data-class-off="busy" data-event-click="pick_update">
+				<div class="file" data-class-ok="update != '' || update_in_game" data-class-off="busy || update_in_game" data-event-click="pick_update">
 					<div class="num">2</div>
 					<div class="grow fbody">
 						<div class="flabel">Update 2.2.0</div>
-						<div class="fpath" data-if="update != ''">{{ update_name }}</div>
-						<div class="fpath none" data-if="update == '' &amp;&amp; !extracted">Choose the .cia file (not needed if your game file already has 2.2.0 in it)</div>
-						<div class="fpath none" data-if="update == '' &amp;&amp; extracted">Already read: not needed again</div>
+						<div class="fpath" data-if="update_in_game">Already in your game file</div>
+						<div class="fpath" data-if="!update_in_game &amp;&amp; update != ''">{{ update_name }}</div>
+						<div class="fpath none" data-if="!update_in_game &amp;&amp; update == '' &amp;&amp; !extracted">Choose the .cia file (not needed if your game file already has 2.2.0 in it)</div>
+						<div class="fpath none" data-if="!update_in_game &amp;&amp; update == '' &amp;&amp; extracted">Already read: not needed again</div>
 					</div>
 					<div class="browse">Browse</div>
 				</div>
@@ -191,9 +192,10 @@
 				</div>
 				<div class="sum">
 					<div class="sk">Update</div>
-					<div class="sv grow" data-if="update != ''">{{ update_name }}</div>
-					<div class="sv grow" data-if="update == '' &amp;&amp; game == ''">Already read</div>
-					<div class="sv grow" data-if="update == '' &amp;&amp; game != ''">In the game file</div>
+					<div class="sv grow" data-if="update_in_game">In the game file</div>
+					<div class="sv grow" data-if="!update_in_game &amp;&amp; update != ''">{{ update_name }}</div>
+					<div class="sv grow" data-if="!update_in_game &amp;&amp; update == '' &amp;&amp; game == ''">Already read</div>
+					<div class="sv grow" data-if="!update_in_game &amp;&amp; update == '' &amp;&amp; game != ''">In the game file</div>
 				</div>
 				<div class="sum">
 					<div class="sk">Texture pack</div>

@@ -309,19 +309,20 @@ def extract(base, update, game_dir, work):
         json.dump({"base": file_id(base), "update": file_id(update)}, f)
 
 
-def romfs_names(path):
-    """The files in a RomFS image's top folder (extract.py's romfs.bin: the level-3 image, its header first). Reads
-    only the header and the file table, never the data."""
-    with open(path, "rb") as f:
+def romfs_names(path, f=None, base=0):
+    """The files in a RomFS image's top folder (extract.py's romfs.bin: the level-3 image, its header first; or the
+    one at base in the open file f). Reads only the header and the file table, never the data."""
+    with (contextlib.nullcontext(f) if f else open(path, "rb")) as f:
+        f.seek(base)
         h = f.read(0x28)
         if len(h) < 0x28 or int.from_bytes(h[0:4], "little") != 0x28:
             return []
         file_meta_off = int.from_bytes(h[0x1C:0x20], "little")
         file_meta_len = int.from_bytes(h[0x20:0x24], "little")
         dir_meta_off = int.from_bytes(h[0x0C:0x10], "little")
-        f.seek(dir_meta_off)
+        f.seek(base + dir_meta_off)
         first = int.from_bytes(f.read(16)[12:16], "little")  # (the root folder's first file)
-        f.seek(file_meta_off)
+        f.seek(base + file_meta_off)
         meta = f.read(min(file_meta_len, 1 << 20))
     names, off = [], first
     while off != 0xFFFFFFFF and off + 32 <= len(meta) and len(names) < 4096:
@@ -329,6 +330,44 @@ def romfs_names(path):
         names.append(meta[off + 32:off + 32 + n].decode("utf-16-le", "replace"))
         off = int.from_bytes(meta[off + 4:off + 8], "little")
     return names
+
+
+def probe(path):
+    """What a game file the player picked holds, read from its headers in a moment (no extraction): "merged" (the
+    2.2.0 update is already in it), "base" (the game alone, the update is needed), "encrypted" (not readable without
+    keys: decided when building) or "unknown". Decrypted .3ds / .cci and .cia files."""
+    def u32(b, o):
+        return int.from_bytes(b[o:o + 4], "little")
+
+    def align(n):
+        return (n + 63) & ~63
+    try:
+        with open(path, "rb") as f:
+            head = f.read(0x200)
+            off = 0
+            if u32(head, 0) == 0x2020:  # a CIA: the content after the header, certificates, ticket and TMD
+                off = align(0x2020) + align(u32(head, 8)) + align(u32(head, 12)) + align(u32(head, 16))
+            elif head[0x100:0x104] == b"NCSD":
+                off = u32(head, 0x120) * 0x200  # partition 0: the executable content
+            f.seek(off)
+            nh = f.read(0x200)
+            if nh[0x100:0x104] != b"NCCH":
+                return "encrypted" if u32(head, 0) == 0x2020 else "unknown"  # (a CIA's content can be encrypted too)
+            if not nh[0x18F] & 4:  # (NoCrypto not set)
+                return "encrypted"
+            romfs = off + u32(nh, 0x1B0) * 0x200
+            f.seek(romfs)
+            ivfc = f.read(0x60)
+            if ivfc[0:4] != b"IVFC":
+                return "unknown"
+            block = 1 << u32(ivfc, 0x4C)
+            level3 = romfs + ((0x60 + u32(ivfc, 8) + block - 1) & ~(block - 1))
+            names = romfs_names(path, f, level3)
+    except OSError:
+        return "unknown"
+    if "DOF.cpk" not in names:
+        return "unknown"  # (the update alone, or another game)
+    return "merged" if "DOF_patch.cpk" in names else "base"
 
 
 def extract_merged(base, bas, game_dir, stamp):
@@ -883,6 +922,7 @@ def log_summary(t0, result):
 def main():
     ap = argparse.ArgumentParser(description="Build fuseport from your own Dragon Ball Fusions dump")
     ap.add_argument("--base", help="the game: a decrypted .3ds / .cci (or .cia)")
+    ap.add_argument("--probe", help="a game file: prints merged, base, encrypted or unknown (whether it has the update)")
     ap.add_argument("--key", action="append", default=[],
                     help="a key file for an encrypted dump (boot9.bin or aes_keys.txt), kept in <out>\\keys")
     ap.add_argument("--update", help="the 2.2.0 update: a decrypted .cia (left out: a game file with the update in it)")
@@ -904,6 +944,9 @@ def main():
         return check_update()
     if a.self_update:
         return self_update()
+    if a.probe:
+        print(probe(a.probe), flush=True)
+        return 0
     out = os.path.abspath(a.out)
     KEYS[0] = os.path.join(out, "keys")
     if a.find_saves:
