@@ -2,9 +2,9 @@
 
 Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
-## Unreleased
+## 0.1.3
 
-- Builder: if Windows' tar cannot unpack a download ("Could not download Python (unpacking failed)" on some PCs), it unpacks it with PowerShell instead.
+- Builder and RecompLauncher setup: if Windows' tar cannot unpack a download ("Could not download Python (unpacking failed)" on some PCs), it is unpacked with .NET's zip reader instead.
 - Builder: the first step says plainly to add either the game and its 2.2.0 update, or one game file that already has the update in it.
 - Pause menu: no longer flickers between the one-screen layout and both screens side by side.
 

@@ -44,11 +44,19 @@ function Get-Tool($what, $url, $sha, $dir, $top, $at) {
     if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
     New-Item -ItemType Directory -Force -Path $tmp | Out-Null
     $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
-    if (Test-Path $tar) {
+    $ok = $false
+    if ((Test-Path $tar) -and -not $env:FUSEPORT_TEST_NO_TAR) {
         & $tar -xf $zip -C $tmp
-        if ($LASTEXITCODE -ne 0) { throw "could not unpack $what (tar exit $LASTEXITCODE)" }
-    } else {
-        Expand-Archive -Path $zip -DestinationPath $tmp -Force
+        $ok = $LASTEXITCODE -eq 0
+        if (-not $ok) { Say "tar could not unpack $what (exit $LASTEXITCODE), trying .NET" }
+    }
+    if (-not $ok) {
+        # (tar fails on some PCs: .NET's own zip reader, into a fresh folder)
+        if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
+        New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        try { [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $tmp) }
+        catch { throw "could not unpack $what ($($_.Exception.Message))" }
     }
     $src = if ($top) { Join-Path $tmp $top } else { $tmp }
     Move-Item -Path $src -Destination $dest
