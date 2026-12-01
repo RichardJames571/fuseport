@@ -29,13 +29,12 @@ focus top when world == 9 and choice == 1
 # Title screen: the game shows its logo (top) and the Main Menu (bottom) at once. Here the logo comes first, alone,
 # with "Press [Start] to start" under it; the game gets no input until Start is pressed (startgate), then the Main
 # Menu fills the window. Told by two points of the logo (the red D and the orange of "BALL"); armed again once an
-# adventure or Continue has loaded, so quitting to the title asks again. Also told while the logo is still in its
-# white flash (both points bright and the white version number top right), so both screens never show first.
+# adventure or Continue has loaded, so quitting to the title asks again. Also told while the logo flies in and flashes
+# (both points bright, the first not pure white: the intro's white screens are), so both screens never show first.
 value tlogo1 = runtime top_px_92_52
 value tlogo2 = runtime top_px_196_68
-value tver = runtime top_px_370_8
 value sg = runtime startgate
-startgate when mode == 1 and world != 9 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 or mode == 1 and world != 9 and tver >= 0xf0f0f0 and tlogo1 >= 0xf00000 and tlogo2 >= 0xf00000 reset when mode == 10 or world == 9
+startgate when mode == 1 and world != 9 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 or mode == 1 and world != 9 and tlogo1 >= 0xf00000 and tlogo1 < 0xfff000 and tlogo2 >= 0xf00000 reset when mode == 10 or world == 9
 focus top when sg == 1
 image ui/press_start_key.png at 137.7 173 124.6 when sg == 1 and gamepad == 0 or sg == 1 and padkind == 0
 image ui/press_start_xbox.png at 146.35 173 107.3 when sg == 1 and gamepad == 1 and padkind == 1
@@ -107,8 +106,11 @@ piece 18 189 302 20 at 216 154 184 when world == 9 and ptitle >= 0xc00000 and pt
 # and the pause menu (which keeps its card, so the battle's own screen is not "focus top" then).
 focus both when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0
 focus top when world == 9 and bptr != 0 and bphase != 20
-# (the radar's own green backdrop made fully transparent, so only the round map is drawn)
-uipatch 0x3fa738 0x430 0x10 Picture_map_back01@btl_map_icon 0x78 0x0000a01a
+# (the radar's own backdrop picture made a see-through black instead, and kept out of sight: while the team key is
+# held it is stretched over the whole screen, as a dim backing behind both teams' lists)
+uipatch 0x3fa738 0x430 0x10 Picture_map_back01@btl_map_icon 0x78 0xb0000000
+uinode btl_map_b.bl Picture_map_back01 0 2000 0.01
+uinode btl_map_b.bl Picture_map_back01 -409.5 252 2.4 2.45 when teamkey == 1
 uitop 0x3fd2e4 btl_map_b.bl 372 14 0.42 hide when bphase < 3 or bphase == 7 or bphase == 10 or bphase == 11 or bphase == 12 or bphase == 13 or bphase == 20 or ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0
 uihide btl_map_b.bl Null_map_shadow   # the radar's corner shading: square, so it showed as a dark box beside the round radar
 uitop 0x3fd2e4 btl_order_b.bl 200 120 1 hide when bphase < 3 or bphase == 7 or bphase == 10 or bphase == 11 or bphase == 12 or bphase == 13 or bphase == 20 or ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0
