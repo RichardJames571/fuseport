@@ -46,9 +46,13 @@ function Get-Tool($what, $url, $sha, $dir, $top, $at) {
     $tar = Join-Path $env:SystemRoot 'System32\tar.exe'
     $ok = $false
     if ((Test-Path $tar) -and -not $env:FUSEPORT_TEST_NO_TAR) {
-        & $tar -xf $zip -C $tmp
-        $ok = $LASTEXITCODE -eq 0
-        if (-not $ok) { Say "tar could not unpack $what (exit $LASTEXITCODE), trying .NET" }
+        # (under 'Stop', Windows PowerShell would end the script at tar's first line on stderr, before the fallback)
+        $eap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        $tarzip = if ($env:FUSEPORT_TEST_TAR_FAIL) { "$zip.missing" } else { $zip }  # (tests: tar failing)
+        try { & $tar -xf $tarzip -C $tmp 2>&1 | ForEach-Object { Say "$_" }; $ok = $LASTEXITCODE -eq 0 } catch { $ok = $false }
+        $ErrorActionPreference = $eap
+        if (-not $ok) { Say "tar could not unpack $what, trying .NET" }
     }
     if (-not $ok) {
         # (tar fails on some PCs: .NET's own zip reader, into a fresh folder)

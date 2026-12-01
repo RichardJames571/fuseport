@@ -448,8 +448,10 @@ bool fetch_zip(const std::string &url, const char *want_sum, const std::string &
     // tar fails on some PCs ("unpacking failed" for players with antivirus off too): then .NET's own zip reader,
     // through PowerShell, into a fresh scratch folder
     if (r && r != CANCELLED) {
-        log("  tar could not unpack it (exit " + std::to_string(r) + "), trying PowerShell");
+        log(wexists(tar) && !test_no_tar ? "  tar could not unpack it (exit " + std::to_string(r) + "), trying PowerShell"
+                                          : std::string("  no tar here, trying PowerShell"));
         const std::wstring ps = sys32(L"WindowsPowerShell\\v1.0\\powershell.exe");
+        if (!wexists(ps)) log("  no PowerShell here either: this needs Windows 10 (1803 or newer) or Windows 11");
         if (wexists(ps) && remove_tree(tmp) && CreateDirectoryW(tmp.c_str(), nullptr)) {
             r = run({narrow(ps), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
                      "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; "
