@@ -9,6 +9,8 @@ On the title screen: a centred "Press [key] to start" banner, START named as eac
 (Enter on a keyboard, the runtime's START key; Menu on an Xbox pad, OPTIONS on a PlayStation one, + on a Nintendo
 one), drawn the same way.
 
+Beside the game's Back button (bottom left of its menus): the word "Back".
+
 Usage: tools/make_prompts.py
 """
 import os
@@ -23,8 +25,8 @@ SS = 4      # drawn larger still, then reduced (smooth edges)
 
 PROMPTS = {  # file -> (key label, action)
     "teams_key.png": ("C", "Teams"),
-    "teams_xbox.png": ("LT", "Teams"),
-    "teams_playstation.png": ("L2", "Teams"),
+    "teams_xbox.png": ("LB", "Teams"),
+    "teams_playstation.png": ("L1", "Teams"),
     "teams_nintendo.png": ("ZL", "Teams"),
 }
 
@@ -130,8 +132,32 @@ def press_start(kind):
     return im.resize((max(1, w // SS), START_H * UP), Image.LANCZOS)
 
 
+def label(text, h_px=13):
+    """A word beside one of the game's own buttons (on the bottom screen): white with a dark outline, as the game's
+    own labels, h_px bottom-screen pixels tall."""
+    k = UP * SS
+    h = int(h_px * k)
+    f = ImageFont.truetype(FONT, int(h * 0.78))
+    probe = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+    l, t, tw, th = text_size(probe, text, f)
+    sw = int(h * 0.11)
+    w = int(tw + 2 * sw + h * 0.1)
+    im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.text((sw - l, (h - th) / 2 - t), text, font=f, fill=(255, 255, 255, 255), stroke_width=sw,
+           stroke_fill=(20, 20, 30, 255))
+    return im.resize((max(1, w // SS), h_px * UP), Image.LANCZOS)
+
+
+LABELS = {"back_label.png": "Back"}  # next to the game's Back button (bottom left of its menus)
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
+    for name, text in LABELS.items():
+        im = label(text)
+        im.save(os.path.join(OUT, name))
+        print(name, "%dx%d" % im.size, "(%.1f bottom-screen pixels wide)" % (im.size[0] / UP))
     for name, (key, action) in PROMPTS.items():
         im = prompt(key, action)
         im.save(os.path.join(OUT, name))

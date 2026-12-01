@@ -55,8 +55,8 @@ COLOURS = {"A": (16, 140, 40), "B": (200, 30, 30), "X": (20, 90, 200), "Y": (230
 # what each kind of gamepad calls the button the port maps to that 3DS button (the runtime's mapping: A / cross
 # confirms and B / circle goes back, as in PC games; X and Y by position: the top button plays the 3DS's X)
 LABELS = {
-    "xbox": {"R": "RB", "L": "LB", "X": "Y", "Y": "X", "A": "A", "B": "B", "START": "MENU"},
-    "playstation": {"R": "R1", "L": "L1", "X": "triangle", "Y": "square", "A": "cross", "B": "circle",
+    "xbox": {"R": "RT", "L": "LT", "X": "Y", "Y": "X", "A": "A", "B": "B", "START": "MENU"},
+    "playstation": {"R": "R2", "L": "L2", "X": "triangle", "Y": "square", "A": "cross", "B": "circle",
                     "START": "OPTIONS"},
 }
 
