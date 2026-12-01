@@ -147,14 +147,15 @@ image ui/teams_nintendo.png at 344 57 56 when bhud == 1 and gamepad == 1 and pad
 uitop 0x3fd2e4 msg_button_select01_b.bl
 uihide msg_button_select01_b.bl Part_msg_back01
 uinode msg_button_select01_b.bl Part_window_dra01 2000 2000
-# the battle's attack menu (Melee / Ki Blasts / Special Move, top left on your turn) and the special move list stand
-# aside while the team key is held, so they do not cover your team's list (their big yellow backdrop stays: it is
-# drawn apart from these layouts)
+# the battle's attack menu (Melee / Ki Blasts / Special Move, top left on your turn), the special move list and the
+# fighter's name tag (with the big yellow backdrop behind the menu) stand aside while the team key is held, so they do
+# not cover your team's list
 uitop 0x3fd2e4 btl_order02_tb.bl keep hide when teamkey == 1
 uitop 0x3fd2e4 btl_order02_l2_tb.bl keep hide when teamkey == 1
 uitop 0x3fd2e4 btl_finsel_tb.bl keep hide when teamkey == 1
 uitop 0x3fd2e4 btl_finsel_l2_tb.bl keep hide when teamkey == 1
 uitop 0x3fd2e4 btl_finsel_l3_tb.bl keep hide when teamkey == 1
+uitop 0x3fd2e4 btl_order_st_name01_tb.bl keep hide when teamkey == 1
 # after a battle, the EXP screens (bottom) over the victory pose (top): header top left, the team's cards bottom right,
 # the reserve bar under them, Next / Skip top right. Told by the red star corner of the bottom screen, while the top
 # one is not the Results card (that one is laid out below).
