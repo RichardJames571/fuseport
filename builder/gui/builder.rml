@@ -65,7 +65,7 @@
 					<div class="grow fbody">
 						<div class="flabel">Update 2.2.0</div>
 						<div class="fpath" data-if="update != ''">{{ update_name }}</div>
-						<div class="fpath none" data-if="update == '' &amp;&amp; !extracted">Choose the .cia file</div>
+						<div class="fpath none" data-if="update == '' &amp;&amp; !extracted">Choose the .cia file (not needed if your game file already has 2.2.0 in it)</div>
 						<div class="fpath none" data-if="update == '' &amp;&amp; extracted">Already read: not needed again</div>
 					</div>
 					<div class="browse">Browse</div>
@@ -192,7 +192,8 @@
 				<div class="sum">
 					<div class="sk">Update</div>
 					<div class="sv grow" data-if="update != ''">{{ update_name }}</div>
-					<div class="sv grow" data-if="update == ''">Already read</div>
+					<div class="sv grow" data-if="update == '' &amp;&amp; game == ''">Already read</div>
+					<div class="sv grow" data-if="update == '' &amp;&amp; game != ''">In the game file</div>
 				</div>
 				<div class="sum">
 					<div class="sk">Texture pack</div>
@@ -310,7 +311,8 @@
 			<button class="link" data-event-click="copy_log">{{ copied ? 'Copied' : 'Copy the details' }}</button>
 			<div class="hint grow">Also in builder.log, next to FuseportBuilder.exe.</div>
 			<button class="ghost" data-event-click="back">Back</button>
-			<button class="primary" data-event-click="build">Try again</button>
+			<button class="primary" data-if="need_key != ''" data-event-click="pick_key">Choose your {{ need_key }}</button>
+			<button class="primary" data-if="need_key == ''" data-event-click="build">Try again</button>
 		</div>
 	</div>
 

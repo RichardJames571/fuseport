@@ -149,18 +149,40 @@ def run_tool(script, argv, module=False, quiet=False):
         os.chdir(old_cwd)
 
 
+KEYS = [None]  # the folder keeping the key files the player chose (fuseport\keys), set by main()
+
+
 def key_args():
-    """Key files for an encrypted dump, from an emulator's sysdata folder on Windows (extract.py looks only next to
-    the dump, in the current folder and in the Linux and macOS ones). A decrypted dump needs none."""
+    """Key files for an encrypted dump: the ones the player chose before (fuseport\\keys), else an emulator's
+    sysdata folder on Windows (extract.py looks only next to the dump, in the current folder and in the Linux and
+    macOS ones). A decrypted dump needs none."""
     args = []
     appdata = os.environ.get("APPDATA")
     for flag, name in (("--boot9", "boot9.bin"), ("--keys", "aes_keys.txt"), ("--seeddb", "seeddb.bin")):
-        for app in ("Azahar", "Citra", "Lime3DS"):
-            p = os.path.join(appdata, app, "sysdata", name) if appdata else ""
-            if p and os.path.isfile(p):
+        where = [os.path.join(KEYS[0], name)] if KEYS[0] else []
+        where += [os.path.join(appdata, app, "sysdata", name) for app in ("Azahar", "Citra", "Lime3DS")] if appdata else []
+        for p in where:
+            if os.path.isfile(p):
                 args += [flag, p]
                 break
     return args
+
+
+def add_key(path):
+    """Keeps a key file the player chose (their own console's boot9.bin, or an aes_keys.txt) in fuseport\\keys for
+    decrypting their dump. Only these two kinds are taken, told apart by their contents, not their names."""
+    size = os.path.getsize(path)
+    if size in (0x10000, 0x8000):
+        name = "boot9.bin"
+    else:
+        with open(path, "rb") as f:
+            head = f.read(1 << 16).decode("utf-8", "replace")
+        if not re.search(r"(?im)^\s*(slot0x[0-9a-f]{2}key[xyn]|common\d)\s*=\s*[0-9a-f]{32}", head):
+            raise RuntimeError(f"{os.path.basename(path)} is not a boot9.bin (64 KiB) or an aes_keys.txt")
+        name = "aes_keys.txt"
+    os.makedirs(KEYS[0], exist_ok=True)
+    shutil.copyfile(path, os.path.join(KEYS[0], name))
+    say(f"  your {name} is kept for decrypting your dump")
 
 
 def extract_dump(path, out, what):
@@ -172,11 +194,14 @@ def extract_dump(path, out, what):
         if "needs KeyX" not in str(e) and "aes_keys" not in str(e):
             raise
         log_only(f"# {e}")
+        key = "boot9.bin" if "--boot9" in str(e) else "aes_keys.txt"
+        print(f"need-key: {key}", flush=True)  # (FuseportBuilder.exe then offers to choose it)
+        how = ("your own 3DS's boot9.bin (GodMode9 saves it from the [M:] drive)" if key == "boot9.bin" else
+               "an aes_keys.txt with your own 3DS's keys (the one Azahar or Citra use)")
         raise RuntimeError(
-            f"the {what} file is still encrypted ({os.path.basename(path)}). Use a decrypted dump: in GodMode9, open "
-            f"the file and choose \"Decrypt file (...)\" (or dump it again as a decrypted copy). Or put your own "
-            f"console's boot9.bin (and aes_keys.txt for the update, from GodMode9's or Azahar's key dumps) next to the "
-            f"file, then build again.") from None
+            f"the {what} file is still encrypted ({os.path.basename(path)}). The builder can decrypt it with {how}: "
+            f"choose it, or put it next to the file. Or use a decrypted dump (GodMode9: open the file, \"Decrypt "
+            f"file\").") from None
 
 
 def title_of(exheader):
@@ -230,24 +255,27 @@ def extract(base, update, game_dir, work):
             return
         try:
             with open(stamp) as f:
-                if json.load(f) == {"base": file_id(base), "update": file_id(update)}:
+                if json.load(f) == {"base": file_id(base), "update": update and file_id(update)}:
                     say("  already extracted from these files")
                     return
         except (OSError, ValueError):
             pass
-    if not (base and update):
+    if not base:
         raise RuntimeError("choose the game and its update (nothing extracted yet)")
     for p, what in ((base, "game"), (update, "update")):
-        if not os.path.isfile(p):
+        if p and not os.path.isfile(p):
             raise RuntimeError(f"the {what} file is not there: {p}")
     upd = os.path.join(work, "update")
     bas = os.path.join(work, "base")
     for d in (upd, bas):
         shutil.rmtree(d, ignore_errors=True)
-    say("  the update (its code and files)...")
-    extract_dump(update, upd, "update")
+    if update:
+        say("  the update (its code and files)...")
+        extract_dump(update, upd, "update")
     say("  the game (its files)...")
     extract_dump(base, bas, "game")
+    if not update:
+        return extract_merged(base, bas, game_dir, stamp)
     for d, what in ((upd, "update"), (bas, "game")):
         t = title_of(os.path.join(d, "exheader.bin"))
         if t not in (TITLE, "0004000e001aa900"):
@@ -281,13 +309,73 @@ def extract(base, update, game_dir, work):
         json.dump({"base": file_id(base), "update": file_id(update)}, f)
 
 
+def romfs_names(path):
+    """The files in a RomFS image's top folder (extract.py's romfs.bin: the level-3 image, its header first). Reads
+    only the header and the file table, never the data."""
+    with open(path, "rb") as f:
+        h = f.read(0x28)
+        if len(h) < 0x28 or int.from_bytes(h[0:4], "little") != 0x28:
+            return []
+        file_meta_off = int.from_bytes(h[0x1C:0x20], "little")
+        file_meta_len = int.from_bytes(h[0x20:0x24], "little")
+        dir_meta_off = int.from_bytes(h[0x0C:0x10], "little")
+        f.seek(dir_meta_off)
+        first = int.from_bytes(f.read(16)[12:16], "little")  # (the root folder's first file)
+        f.seek(file_meta_off)
+        meta = f.read(min(file_meta_len, 1 << 20))
+    names, off = [], first
+    while off != 0xFFFFFFFF and off + 32 <= len(meta) and len(names) < 4096:
+        n = int.from_bytes(meta[off + 28:off + 32], "little")
+        names.append(meta[off + 32:off + 32 + n].decode("utf-16-le", "replace"))
+        off = int.from_bytes(meta[off + 4:off + 8], "little")
+    return names
+
+
+def extract_merged(base, bas, game_dir, stamp):
+    """A game file with the 2.2.0 update already in it (its code and its RomFS with the update's DOF_patch.cpk next
+    to DOF.cpk), given without a separate update: the game's own files stand in for both. The game reads the update's
+    archive as a RomFS of its own and looks DOF_patch.cpk up by name, so the same image serves as both (a hard link,
+    no second copy)."""
+    t = title_of(os.path.join(bas, "exheader.bin"))
+    if t != TITLE:
+        raise RuntimeError(f"the game is not Dragon Ball Fusions (USA): title {t}")
+    romfs = os.path.join(bas, "romfs.bin")
+    if not os.path.exists(romfs):
+        raise RuntimeError("the game file has no RomFS (is it the update? choose the .3ds / .cci as the game)")
+    names = romfs_names(romfs)
+    log_only(f"# dump: game {os.path.getsize(base) // 1000000} MB, no separate update; RomFS: {', '.join(names[:8])}")
+    if "DOF_patch.cpk" not in names:
+        raise RuntimeError("this game file is version 1.0 (no 2.2.0 update in it): also choose its 2.2.0 update (.cia)")
+    os.makedirs(game_dir, exist_ok=True)
+    for name in ("code.bin", "romfs_update.bin"):
+        try:
+            os.remove(os.path.join(game_dir, name))
+        except FileNotFoundError:
+            pass
+    try:
+        os.remove(stamp)
+    except FileNotFoundError:
+        pass
+    put(romfs, os.path.join(game_dir, "romfs.bin"))
+    try:
+        os.link(os.path.join(game_dir, "romfs.bin"), os.path.join(game_dir, "romfs_update.bin"))
+    except OSError:
+        shutil.copyfile(os.path.join(game_dir, "romfs.bin"), os.path.join(game_dir, "romfs_update.bin"))
+    for name in sorted(os.listdir(bas), key=lambda n: n == "code.bin"):
+        put(os.path.join(bas, name), os.path.join(game_dir, name))
+    shutil.rmtree(bas, ignore_errors=True)
+    with open(stamp, "w") as f:
+        json.dump({"base": file_id(base), "update": None}, f)
+
+
 def same_dump(work, base, update):
     """Whether the last extraction was from these files (or no files are given: built again from what it kept)."""
-    if not (base and update):
+    if not base:
         return True
     try:
         with open(os.path.join(work, "extract.json")) as f:
-            return json.load(f) == {"base": file_id(os.path.abspath(base)), "update": file_id(os.path.abspath(update))}
+            return json.load(f) == {"base": file_id(os.path.abspath(base)),
+                                    "update": update and file_id(os.path.abspath(update))}
     except (OSError, ValueError):
         return False
 
@@ -795,7 +883,9 @@ def log_summary(t0, result):
 def main():
     ap = argparse.ArgumentParser(description="Build fuseport from your own Dragon Ball Fusions dump")
     ap.add_argument("--base", help="the game: a decrypted .3ds / .cci (or .cia)")
-    ap.add_argument("--update", help="the 2.2.0 update: a decrypted .cia")
+    ap.add_argument("--key", action="append", default=[],
+                    help="a key file for an encrypted dump (boot9.bin or aes_keys.txt), kept in <out>\\keys")
+    ap.add_argument("--update", help="the 2.2.0 update: a decrypted .cia (left out: a game file with the update in it)")
     ap.add_argument("--check-update", action="store_true", help="only say whether a newer release exists (exit 10 if so)")
     ap.add_argument("--self-update", action="store_true", help="install the newest release over this one")
     ap.add_argument("--status", action="store_true", help="only say whether the game is built and current (exit 0 if so)")
@@ -815,6 +905,7 @@ def main():
     if a.self_update:
         return self_update()
     out = os.path.abspath(a.out)
+    KEYS[0] = os.path.join(out, "keys")
     if a.find_saves:
         return find_saves()
     if a.pack_status:
@@ -854,8 +945,10 @@ def main():
     log_only(f"# {a.jobs} compiles at a time; dump given: {bool(a.base)}")
     try:
         step(1, 5, "Reading your dump")
-        if bool(a.base) != bool(a.update):
-            raise RuntimeError("give both the game (--base) and its update (--update), or neither")
+        for k in a.key:
+            add_key(os.path.abspath(k))
+        if a.update and not a.base:
+            raise RuntimeError("give the game (--base) with its update (--update)")
         extract(a.base and os.path.abspath(a.base), a.update and os.path.abspath(a.update), game_dir, work)
         step(2, 5, "Translating the game's code to C")
         translate(game_dir, os.path.join(work, "gen"))

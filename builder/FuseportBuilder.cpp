@@ -158,6 +158,7 @@ struct Ui {
     Rml::String game, update, game_name, update_name;
     // a newer release
     Rml::String new_version, update_msg;
+    Rml::String need_key;  // the key file an encrypted dump needs ("boot9.bin", "aes_keys.txt"), from builder.py
     bool updating = false;
     // the work screen
     Rml::String work_title, detail, elapsed, bar_width = "0%", log_rml;
@@ -193,7 +194,8 @@ static bool extracted() {
            host::exists(host::join(game, "exheader.bin"));
 }
 
-static bool have_game() { return ui.extracted || (!ui.game.empty() && !ui.update.empty()); }
+// (the update may be left out: a game file that already has the 2.2.0 update in it; builder.py checks that)
+static bool have_game() { return ui.extracted || !ui.game.empty(); }
 static bool can_build() { return ui.ready && !ui.busy && have_game(); }
 static bool can_next() { return !ui.busy && have_game(); }
 
@@ -462,6 +464,8 @@ static void build_line(const std::string &line) {
     int n = 0, of = 0, d = 0, secs = 0, jobs = 0;
     if (sscanf(line.c_str(), "[%d/%d]", &n, &of) == 2 && n >= 1 && n <= LAST_STEP) {  // "[3/5] Compiling it"
         set_step(n);
+    } else if (starts(t, "need-key: ")) {  // (an encrypted dump: the error page offers to choose the key file)
+        ui.need_key = t.substr(10);
     } else if (starts(t, "BUILD FAILED: ")) {
         prog.error = t.substr(14);
     } else if (!prog.error.empty() && prog.error.back() == ':' && !t.empty()) {
@@ -514,9 +518,14 @@ static void build_finished(int r, bool built) {
     prog.active = -1;
 }
 
+static std::string g_key_file;  // a key file the player just chose for an encrypted dump (passed once, then kept)
+
 static void start_build() {
     if (!can_build()) return;
     std::vector<std::string> args = {"--out", rel("fuseport"), "--tools", rel("tools"), "--cc", compiler()};
+    if (!g_key_file.empty()) args.insert(args.end(), {"--key", g_key_file});
+    g_key_file.clear();
+    ui.need_key = "";
     // the chosen files when there are some (builder.py reads them again only if they changed), else the dump already
     // extracted
     // (a chosen file that is no longer there, moved or on a drive that is gone, is forgotten, and said so)
@@ -528,8 +537,10 @@ static void start_build() {
         write_last();
         host::log("no longer there: " + gone);
     }
-    if (!ui.game.empty() && !ui.update.empty())
-        args.insert(args.end(), {"--base", ui.game, "--update", ui.update});
+    if (!ui.game.empty()) {
+        args.insert(args.end(), {"--base", ui.game});
+        if (!ui.update.empty()) args.insert(args.end(), {"--update", ui.update});
+    }
     else if (!ui.extracted) {
         ui.screen = "game";
         ui.solo = false;
@@ -849,6 +860,7 @@ static void bind_model(Rml::Context *context) {
     c.Bind("update_name", &ui.update_name);
     c.Bind("new_version", &ui.new_version);
     c.Bind("update_msg", &ui.update_msg);
+    c.Bind("need_key", &ui.need_key);
     c.Bind("updating", &ui.updating);
     c.Bind("work_title", &ui.work_title);
     c.Bind("detail", &ui.detail);
@@ -887,6 +899,14 @@ static void bind_model(Rml::Context *context) {
     };
     on("pick_game", [] { on_pick(host::Pick::Game); });
     on("pick_update", [] { on_pick(host::Pick::Update); });
+    on("pick_key", [] {  // (an encrypted dump: the player's own key file, then the build again)
+        if (ui.busy) return;
+        const std::string p = host::pick_file(g_window, host::Pick::Key, "");
+        if (p.empty()) return;
+        host::log("key file chosen: " + host::file_name(p));
+        g_key_file = p;
+        start_build();
+    });
     on("build", start_build);
     on("play", play);
     on("open_folder", open_folder);
@@ -1092,7 +1112,7 @@ static void demo_scene(const std::string &scene) {
             ui.save_done = true;
             ui.save_from = "Brought over from Azahar";
         }
-    } else if (scene == "work" || scene == "work-log" || scene == "error" || scene == "done") {
+    } else if (scene == "work" || scene == "work-log" || scene == "error" || scene == "error-key" || scene == "done") {
         ui.busy = scene != "error" && scene != "done";
         ui.screen = "work";
         prog = Progress{};
@@ -1104,8 +1124,16 @@ static void demo_scene(const std::string &scene) {
                                "[3/5] Compiling it", "  1736 of 1736 files, 7 at a time (this is the long part: minutes)"};
         for (const char *l : lines) build_line(l);
         for (int d = 4; d <= 812; d += 4) build_line("  " + std::to_string(d) + "/1736 (" + std::to_string(d / 9) + " s)");
-        ui.show_log = scene == "work-log" || scene == "error";
-        if (scene == "error") {
+        ui.show_log = scene == "work-log" || scene == "error" || scene == "error-key";
+        if (scene == "error-key") {
+            for (const char *l : {"need-key: boot9.bin",
+                                  "BUILD FAILED: the game file is still encrypted (Dragon Ball Fusions (USA).3ds). The "
+                                  "builder can decrypt it with your own 3DS's boot9.bin (GodMode9 saves it from the [M:] "
+                                  "drive): choose it, or put it next to the file. Or use a decrypted dump (GodMode9: open "
+                                  "the file, \"Decrypt file\")."})
+                build_line(l);
+            build_finished(1, false);
+        } else if (scene == "error") {
             for (const char *l : {"", "BUILD FAILED: compiling code_0203.c failed:",
                                   "code_0203.c:1:10: fatal error: 'cpu.h' file not found", "1 error generated."})
                 build_line(l);

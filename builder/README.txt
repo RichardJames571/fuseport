@@ -52,10 +52,15 @@ What you need
 -------------
 
   - Your own copy of Dragon Ball Fusions (USA), dumped from your own 3DS
-    with GodMode9, decrypted:
+    with GodMode9:
       1. the game: a .3ds or .cci file
-      2. its 2.2.0 update: a .cia file
+      2. its 2.2.0 update: a .cia file (not needed if your game file
+         already has the 2.2.0 update in it)
     Other regions and other update versions do not work (yet).
+    Decrypted dumps work as they are. For an encrypted one the builder asks
+    for your own 3DS's boot9.bin (GodMode9 saves it from the [M:] drive;
+    an encrypted update also needs an aes_keys.txt) and decrypts it itself.
+    Key files Azahar or Citra already have are found on their own.
   - Windows 10 or 11, 64-bit.
   - A graphics card with Vulkan support.
   - An internet connection for the first build: the builder downloads
@@ -136,8 +141,9 @@ Troubleshooting
 
   - "the ... is not Dragon Ball Fusions (USA)": the file is another game or
     another region. Only the USA version and its 2.2.0 update work.
-  - Extraction fails: the dump must be decrypted. Dump it again with
-    GodMode9 and choose the decrypted option.
+  - "the ... file is still encrypted": press "Choose your boot9.bin" (or
+    aes_keys.txt) and pick the file from your own 3DS, or dump the game
+    again with GodMode9 and choose the decrypted option.
   - "The builder folder is missing": unzip the whole zip, not just the exe.
   - A download fails: check your internet connection and run the builder
     again.

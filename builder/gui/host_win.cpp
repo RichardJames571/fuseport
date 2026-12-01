@@ -509,6 +509,12 @@ std::string pick_file(SDL_Window *owner, Pick what, const std::string &initial) 
         filter = L"Texture pack (*.zip;*.rar;*.7z)\0*.zip;*.rar;*.7z\0All files\0*.*\0";
         name = "pack";
         break;
+    case Pick::Key:
+        // (an encrypted dump: the player's own console's boot9.bin or aes_keys.txt; builder.py checks which it is)
+        title = L"Your own 3DS's boot9.bin (or aes_keys.txt for the update)";
+        filter = L"3DS key file (boot9.bin;aes_keys.txt)\0boot9.bin;aes_keys.txt;*.bin;*.txt\0All files\0*.*\0";
+        name = "key";
+        break;
     }
     std::vector<wchar_t> file(32768, L'\0');
     const std::wstring init = widen(initial);

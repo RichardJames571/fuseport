@@ -4,8 +4,11 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
 ## 0.1.2
 
-- Builder: a game or update file that is still encrypted now gets a plain answer (decrypt it in GodMode9, or put
-  your console's boot9.bin next to it) instead of a key error.
+- Builder: a game or update file that is still encrypted is now said so plainly, and the builder decrypts it
+  itself with your own 3DS's boot9.bin (and aes_keys.txt for the update), which it asks for (or finds in Azahar's
+  or Citra's folder).
+- Builder and RecompLauncher: a game file that already has the 2.2.0 update in it works on its own; the update
+  .cia is then left out.
 - Windows: if the game crashes, `log.txt` now ends with a short crash report (the error, where it happened and the
   call stack), so bug reports can say what went wrong.
 - Xbox and PlayStation pads: A / cross confirms and B / circle goes back, and the on-screen prompts say so.
