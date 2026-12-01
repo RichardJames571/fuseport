@@ -24,6 +24,8 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
   renderer instead of reading as black; a likely fix for the dark open sea (not yet checked there).
 - Xbox and PlayStation pads: 13 more of the game's 3DS button icons follow the pad (the touch buttons' A / X / Y,
   START, the D-pad and the Circle Pad shown in the game's text).
+- Settings: "Skip intro" goes straight to the title screen (about 12 seconds after start), past the logos and the
+  opening movie. Off by default.
 
 ## 0.1.1
 

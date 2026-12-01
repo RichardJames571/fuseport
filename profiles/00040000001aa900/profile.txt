@@ -36,6 +36,11 @@ value tlogo2 = runtime top_px_196_68
 value sg = runtime startgate
 startgate when mode == 1 and world != 9 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 or mode == 1 and world != 9 and tlogo1 >= 0xf00000 and tlogo1 < 0xfff000 and tlogo2 >= 0xf00000 reset when mode == 10 or world == 9
 focus top when sg == 1
+# "Skip intro" setting: A pressed for the player through the opening logos and movie until the title's logo is up
+# (told by the same logo points as the gate; the gate holds input back from there); off, or once the title has come up,
+# it never presses again
+value skip = runtime skipintro
+autopress A every 20 until skip == 0 or sg == 1 or world == 9 or mode == 10 or tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 or tlogo1 >= 0xf00000 and tlogo1 < 0xfff000 and tlogo2 >= 0xf00000
 image ui/press_start_key.png at 137.7 173 124.6 when sg == 1 and gamepad == 0 or sg == 1 and padkind == 0
 image ui/press_start_xbox.png at 146.35 173 107.3 when sg == 1 and gamepad == 1 and padkind == 1
 image ui/press_start_playstation.png at 133.85 173 132.3 when sg == 1 and gamepad == 1 and padkind == 2

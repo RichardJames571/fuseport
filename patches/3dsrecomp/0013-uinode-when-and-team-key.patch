@@ -28,17 +28,20 @@
  }
  static int scale = 2;
  std::string g_screens_shot;  // set by a profile's snapshot rule: both screens as <it>_top.ppm / _bottom.ppm at the next frame
-@@ -913,6 +926,9 @@
+@@ -913,6 +926,12 @@
      static const long fps60_from = getenv("RECOMP_FPS60_FROM") ? atol(getenv("RECOMP_FPS60_FROM")) : -1;
      if (fps60_from >= 0 && (long)frame_count >= fps60_from) g_settings.fps60 = true;  // (tests: the setting turned on mid-game)
      profile::set_runtime("fps60", g_settings.fps60);
 +    static const char *flight_env = getenv("RECOMP_FLIGHT");  // (tests: 100, 150 or 200)
 +    const int flight = flight_env ? atoi(flight_env) : g_settings.flight_speed;
 +    profile::set_runtime("flight", flight >= 200 ? 2 : flight >= 150 ? 1 : 0);
++    static const char *skip_env = getenv("RECOMP_SKIP_INTRO");  // (tests)
++    static const bool scripted = getenv("RECOMP_INPUT") != nullptr;  // (a script's frames stay as written)
++    profile::set_runtime("skipintro", skip_env ? atoi(skip_env) != 0 : !scripted && g_settings.skip_intro);
      profile::set_runtime("outlines", g_settings.outlines);
      static const bool debug = getenv("RECOMP_PROFILE_DEBUG");  // (a "debug" runtime flag for writing profiles)
      profile::set_runtime("debug", debug);
-@@ -1001,8 +1017,9 @@
+@@ -1001,8 +1020,9 @@
      }
      auto in = [&](const SDL_FRect &q) { return lx >= q.x && lx < q.x + q.w && ly >= q.y && ly < q.y + q.h; };
      pip_hover = pip_drag || (pip_alpha > 0.5f && (in(r) || in(pip_grip) || in(pip_handle)));
@@ -50,7 +53,7 @@
      const bool want = (g_settings.pip == 2 && !top_only) || auto_focus() == profile::FOCUS_BOTH || pip_hover ||
                        (g_settings.pip == 1 && now < pip_active_until && !top_only);
      // (dropped at once for "focus top": the other screen is empty or a fade to black there, a fading card shows a box)
-@@ -1372,6 +1389,10 @@
+@@ -1372,6 +1392,10 @@
      // the HUD over the top screen: the bottom screen's information when it is out of sight (or always)
      const bool bottom_seen = window2 || (pl.bottom.w && (pl.pip != 1 || pl.alpha > 0.5f));
      if (pl.top.w && pl.pip != 0 && (g_settings.hud == 2 || (g_settings.hud == 1 && !bottom_seen))) hud::draw(renderer, pl.top);
@@ -61,7 +64,7 @@
      onescreen::draw(renderer, t_bottom, f);
      if (touch::enabled() && !menu::is_open() && !menu::keyboard_open()) touch::draw();
      menu::draw();
-@@ -1413,8 +1434,8 @@
+@@ -1413,8 +1437,8 @@
  }
  
  // scripted input for testing: RECOMP_INPUT="frame:BUTTONS:duration,..." (BUTTONS like A+START; T@x/y touches
@@ -72,7 +75,7 @@
  // host keys for testing the menu: "frame:KEY_<SDL key name>" (KEY_Escape, KEY_Down, KEY_Return...), typed text
  // ("frame:TEXT_<text>", for the software keyboard, or taps on the game's own keyboard from the profile's keys), the mouse in layout coordinates: "frame:MOUSE_DOWN@x/y"
  // (also MOUSE_MOVE, MOUSE_UP) and "frame:MOUSE_WHEEL@x/y/dy", and fingers in window points for the touch controls:
-@@ -1498,7 +1519,7 @@
+@@ -1498,7 +1522,7 @@
          if (has("RSDOWN")) rsy = -1;
          if (has("RSLEFT")) rsx = -1;
          if (has("RSRIGHT")) rsx = 1;
@@ -81,7 +84,7 @@
      }
  }
  
-@@ -1530,16 +1551,18 @@
+@@ -1530,16 +1554,18 @@
          }
      if (!pad) return h;
      const std::pair<SDL_GamepadButton, u32> btns[] = {
@@ -105,7 +108,15 @@
      const float x = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTX) / 32767.0f,
                  y = -SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY) / 32767.0f;
      if (std::fabs(x) > std::fabs(rsx)) rsx = x;
-@@ -1652,12 +1675,15 @@
+@@ -1580,6 +1606,7 @@
+     update_aim(rsx, rsy);
+     if (freecam::update(rsx, rsy)) rsx = rsy = 0;  // (the right stick turns the camera: no pointer, no binds)
+     buttons |= profile::rstick_buttons(rsx);
++    buttons |= profile::autopress_buttons();
+     constexpr float CSTICK_RADIUS = 0x7FF;
+     const bool own = onescreen::active();
+     sx = own ? 0 : (s16)(rsx * CSTICK_RADIUS);
+@@ -1652,12 +1679,15 @@
      cy = (s16)std::lround(fy * 155);
      if (pad) {
          auto btn = [&](SDL_GamepadButton b) { return SDL_GetGamepadButton(pad, b); };
@@ -125,7 +136,7 @@
          if (btn(SDL_GAMEPAD_BUTTON_START)) buttons |= BTN_START;
          if (btn(SDL_GAMEPAD_BUTTON_BACK)) buttons |= BTN_SELECT;
          if (btn(SDL_GAMEPAD_BUTTON_DPAD_UP)) buttons |= BTN_UP;
-@@ -1665,14 +1691,23 @@
+@@ -1665,14 +1695,23 @@
          if (btn(SDL_GAMEPAD_BUTTON_DPAD_LEFT)) buttons |= BTN_LEFT;
          if (btn(SDL_GAMEPAD_BUTTON_DPAD_RIGHT)) buttons |= BTN_RIGHT;
          // (while aiming the triggers fire (L) and play R, as the shoulders do: a shooter's hands)
@@ -151,7 +162,7 @@
      for (auto &e : script)
          if (frame_count >= e.frame && frame_count < e.frame + e.dur) {
              buttons |= e.buttons;
-@@ -2014,6 +2049,16 @@
+@@ -2014,6 +2053,16 @@
                  frontend_set_layout(g_settings.layout);
                  settings_save();
              }
@@ -168,7 +179,7 @@
              if ((ev.type == SDL_EVENT_KEY_DOWN && ev.key.scancode == SDL_SCANCODE_TAB && !ev.key.repeat) ||
                  (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && ev.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK))
                  swap_screens();
-@@ -2093,6 +2138,8 @@
+@@ -2093,6 +2142,8 @@
              s16 sx, sy;
              poll_input(b, cx, cy, touch, tx, ty, sx, sy);
              if (paused || menu::keyboard_open()) b = 0, cx = cy = sx = sy = 0, touch = false;
@@ -239,7 +250,7 @@
  //       or a bar it alone has), "fps60" is 1
  //       while the user's "60 fps" setting is on (the setting shows for the games whose profile reads it: the
  //       profile's "set" lines then change the game's own frame rate).
-+//       "flight" is the user's "Flight speed" setting: 0 (100%), 1 (150%) or 2 (200%); the row shows for the games
++//       "skipintro" is 1 while the user's "Skip intro" setting is on. "flight" is the user's "Flight speed" setting: 0 (100%), 1 (150%) or 2 (200%); the row shows for the games
 +//       whose profile reads it.
  //   set <value> = <number> [when <condition>]
  //       Writes the number to the value's place in guest memory every frame while the condition holds (data
@@ -290,10 +301,15 @@
  //   uipatch <function> <names> <index> <object> <offset> <value>
  //       A change to the game's own 2D layout data as it builds a layout object: on entering <function> (the
  //       game's object builder: r0 the layout, r1 the object's data), when the object's name (string number
-@@ -205,6 +220,14 @@
+@@ -205,6 +220,19 @@
  //   show <icon> at <x> <y> [when <condition>]
  //   button tap <x> <y> [when <condition>]
  //       What the HUD action button (keyboard E, gamepad left stick click) does: tap the bottom screen there.
++//   autopress <buttons> every <frames> until <condition>
++//       Presses the buttons (held 4 frames) every so many frames from the start, as if the player did, until the
++//       condition first holds, for a minute at most; then never again until the game is started again. For
++//       skipping a game's opening logos and movie: "until" a setting is off or the title screen is up. Not START
++//       (it would open a "startgate").
 +//   startgate when <condition> [reset when <condition>]
 +//       A "Press Start" gate (a title screen): while it is armed and the first condition holds, the game gets no
 +//       input at all (buttons, circle pads, touch; from the keyboard, gamepads, the mouse, fingers and RECOMP_INPUT
@@ -305,7 +321,7 @@
  //   keyboard [when <condition>]
  //       When the game's own keyboard is on the bottom screen: the Mac's keyboard then types by tapping its keys.
  //   key <characters | space | backspace | shift | enter | escape> at <x> <y> [step <dx>]
-@@ -228,7 +251,9 @@
+@@ -228,7 +256,9 @@
  #include <cctype>
  #include <cmath>
  #include <fstream>
@@ -315,7 +331,17 @@
  #include <mutex>
  #include <sstream>
  
-@@ -301,14 +326,21 @@
+@@ -290,6 +320,9 @@
+ std::vector<SnapRule> snap_rules;
+ std::vector<int> texdump_rules;
+ struct RStick { u32 left, right; int cond; };
++struct AutoPress { u32 buttons; int every, until; bool done = false; };
++std::vector<AutoPress> autopress_rules;
++u32 autopress_now = 0;  // in force this frame
+ std::vector<RStick> rstick_rules;
+ u32 rstick_l = 0, rstick_r = 0;  // in force this frame
+ std::vector<Piece> piece_list;
+@@ -301,14 +334,21 @@
  std::vector<Icon> icon_list;
  std::vector<Button> buttons;
  int keyboard_cond = -2;  // -2: no keyboard
@@ -340,7 +366,7 @@
  std::vector<UiNode> ui_nodes;
  std::vector<UiTopRoot> ui_top_roots;  // placed roots (game thread adds, the frontend's update reads)
  std::mutex ui_top_roots_m;
-@@ -747,15 +779,17 @@
+@@ -747,15 +787,17 @@
          size_t n = t.size();
          for (size_t i = 3; i < t.size(); i++)
              if (t[i] == "hide") n = i;
@@ -363,7 +389,7 @@
                  return false;
              }
              if ((r.hide = when(t, n + 1, err)) < 0) {
-@@ -767,12 +801,38 @@
+@@ -767,12 +809,38 @@
          return true;
      }
      if (d == "uinode") {
@@ -406,7 +432,25 @@
          return true;
      }
      if (d == "uihide") {  // a node of a "uitop" layout that is never drawn (the rest of the layout is)
-@@ -1350,6 +1410,20 @@
+@@ -809,6 +877,17 @@
+         scale_rules.push_back({(u32)fn & ~1u, reg, (u32)off, (u32)count, (float)pct / 100.0f, c});
+         return true;
+     }
++    if (d == "autopress") {
++        AutoPress r{};
++        if (t.size() < 6 || !(r.buttons = button_mask(t[1])) || (r.buttons >> 28) || (r.buttons & button_mask("START")) || t[2] != "every" ||
++            !(r.every = atoi(t[3].c_str())) || r.every < 8 || t[4] != "until") {
++            err = "expected 'autopress <buttons> every <frames (8 or more)> until <condition>'";
++            return false;
++        }
++        if ((r.until = parse_cond(t, 5, err)) == -2) return false;
++        autopress_rules.push_back(r);
++        return true;
++    }
+     if (d == "rstick") {
+         RStick r{};
+         if (t.size() < 3 || !(r.left = button_mask(t[1])) || !(r.right = button_mask(t[2])) || ((r.left | r.right) >> 28)) {
+@@ -1350,6 +1429,20 @@
          buttons.push_back(b);
          return true;
      }
@@ -427,7 +471,7 @@
      if (d == "keyboard") {
          keyboard_cond = when(t, 1, err);
          return keyboard_cond != -2;
-@@ -1393,17 +1467,26 @@
+@@ -1393,17 +1486,26 @@
  // The loader takes the screen as r3 bit 24 (0x01000000: the bottom one), the two words on the stack (1, 1 for the
  // bottom) and its size in s0, s1: a bottom-screen layout named in the rule is loaded for the top screen instead.
  // a layout's node by name (+0x18; links as in ui_top_show below), 0 if none
@@ -458,7 +502,7 @@
  }
  
  void ui_top_hook(CPU *c) {
-@@ -1415,22 +1498,26 @@
+@@ -1415,22 +1517,26 @@
          const bool prefix = !r.file.empty() && r.file.back() == '*';
          const u32 len = (u32)r.file.size() + (prefix ? -1 : 1);
          if (!kernel::guest_readable(name, len) || memcmp(g_mem + name, r.file.c_str(), len)) continue;
@@ -494,7 +538,7 @@
          inside = true;
          const u32 layout = c->r[0];
          const u32 result = rt_guest_call(c, pc, c->r[0], c->r[1], c->r[2], c->r[3]);
-@@ -1452,8 +1539,8 @@
+@@ -1452,8 +1558,8 @@
                  if (!n || !kernel::guest_readable(n, 0x1a8)) continue;
                  float f[6];
                  memcpy(f, g_mem + n + 0x68, 16), memcpy(f + 4, g_mem + n + 0x78, 8);
@@ -505,7 +549,7 @@
                  if (const u32 next = r32(n + 0xc); next && n != root) todo.push_back({next - 4, depth});
                  if (const u32 child = r32(n + 8)) todo.push_back({child - 4, depth + 1});
              }
-@@ -1468,25 +1555,43 @@
+@@ -1468,25 +1574,43 @@
              ui_top_roots.push_back({root, r32(root), (size_t)(&r - ui_tops.data())});
          }
          for (const UiNode *n : nodes) {
@@ -555,7 +599,7 @@
          c->r[0] = result;
          c->pc = c->r[14];
          return;
-@@ -1640,6 +1745,8 @@
+@@ -1640,6 +1764,8 @@
              }
      }
      if (path.empty()) return false;
@@ -564,7 +608,7 @@
      std::ifstream in(path);
      if (!in) {
          LOG("[profile] cannot read %s\n", path.c_str());
-@@ -1680,13 +1787,14 @@
+@@ -1680,13 +1806,14 @@
  }
  
  bool loaded() { return is_loaded; }
@@ -580,7 +624,7 @@
      struct Item { u32 node; bool parent_visible; };
      std::vector<Item> todo{{root, true}};
      for (int count = 0; !todo.empty() && count < 4096; count++) {
-@@ -1695,7 +1803,8 @@
+@@ -1695,7 +1822,8 @@
          if (!kernel::guest_readable(it.node, 0x1a8)) continue;
          if (it.node == root) {  // the root's own flag too, for while the game is still updating the layout
              const u8 own = g_mem[root + 0x170];
@@ -590,7 +634,7 @@
          }
          const bool visible = show && it.parent_visible && (g_mem[it.node + 0x170] & 1);
          const u8 f = g_mem[it.node + 0x1a4];
-@@ -1778,11 +1887,55 @@
+@@ -1778,11 +1906,55 @@
                  continue;
              }
              const bool hide = cond(ui_tops[u.rule].hide);
@@ -647,7 +691,31 @@
      if (!keyblack_rules.empty()) {
          bool on = false;
          for (int c : keyblack_rules) on |= c < 0 || conds[c].state;
-@@ -1953,6 +2106,18 @@
+@@ -1806,6 +1978,15 @@
+         for (int c : gametext_rules) on |= c < 0 || conds[c].state;
+         texpack::set_game_text(on);
+     }
++    autopress_now = 0;
++    for (auto &r : autopress_rules) {
++        if (r.done || frames < 30) continue;  // (the first frames: the runtime's flags, settings among them, are not all set yet)
++        if (r.until < 0 || conds[r.until].state || frames >= 3600) {  // (and a minute at most, whatever the screens do)
++            r.done = true;
++            continue;
++        }
++        if (frames % (u32)r.every < 4) autopress_now |= r.buttons;
++    }
+     rstick_l = rstick_r = 0;
+     for (auto &r : rstick_rules)
+         if (r.cond < 0 || conds[r.cond].state) {
+@@ -1908,6 +2089,7 @@
+ bool pieces_on() { return piece_any; }
+ // (until the layout follows, at most a few seconds: a screen fading out can take longer than the layout's hold)
+ bool pieces_recent() { return !piece_any && (piece_since <= layout_hold + 2 || (piece_wait && piece_since < 120)); }
++u32 autopress_buttons() { return autopress_now; }
+ u32 rstick_buttons(float x) { return x < -0.45f ? rstick_l : x > 0.45f ? rstick_r : 0; }
+ const Tools &tools() { return tool_cfg; }
+ const Stacks &stacks() { return stack_cfg; }
+@@ -1953,6 +2135,18 @@
      a = values[i].at;
      return true;
  }
@@ -678,7 +746,7 @@
  bool key(const std::string &k, int &x, int &y);  // where a character or named key is on the bottom screen
  const std::vector<UnsavedMark> &unsaved_marks();
  bool uses_runtime(const std::string &flag);        // the profile has a value reading that flag
-@@ -153,6 +156,14 @@
+@@ -153,6 +156,15 @@
  const MapArea &minimap();
  const MapArea &pip();  // "pip" in force (x: percent of the height, y: corner as the pip_corner setting; w 0: none)
  const std::vector<Piece> &pieces();  // (on: drawn this frame)
@@ -690,6 +758,7 @@
 +    bool bottom = false;   // over the bottom screen instead (its 320x240)
 +};
 +const std::vector<Image> &images();
++u32 autopress_buttons();               // "autopress": the 3DS buttons pressed for the player this frame
  u32 rstick_buttons(float x);            // "rstick": the 3DS buttons the right stick at x (-1..1) holds
  bool pieces_on();                    // any of them is
  bool pieces_recent();                // none now, but some did a moment ago (the layout has not caught up yet)
@@ -732,17 +801,20 @@
  
  namespace kernel {
  std::string save_root();  // (kernel.h clashes with MacTypes.h)
-@@ -384,6 +386,9 @@
+@@ -384,6 +386,12 @@
              r.push_back({"60 fps", onoff(s.fps60), "Experimental: the game drawn 60 times a second instead of 30. "
                                                      "Some animations or effects may run at the wrong speed.",
                           [&s](int) { s.fps60 = !s.fps60; }});
 +        if (profile::uses_runtime("flight"))
 +            r.push_back({"Flight speed", std::to_string(s.flight_speed) + "%", "How fast you fly, out in the open.",
 +                         [&s](int d) { cycle(s.flight_speed, {100, 150, 200}, d); }});
++        if (profile::uses_runtime("skipintro"))
++            r.push_back({"Skip intro", onoff(s.skip_intro), "Goes straight to the title screen when the game starts (from the next start).",
++                         [&s](int) { s.skip_intro = !s.skip_intro; }});
          r.push_back({"Frame rate counter", onoff(s.show_fps), "", [&s](int) { s.show_fps = !s.show_fps; }});
          r.push_back({"Volume", s.volume ? std::to_string(s.volume) + "%" : "Muted", "", [&s](int d) {
                           s.volume = std::clamp(s.volume + d * 10, 0, 100);
-@@ -651,8 +656,8 @@
+@@ -651,8 +659,8 @@
          return true;
      }
      case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
@@ -753,7 +825,7 @@
          return true;
      case SDL_EVENT_MOUSE_BUTTON_DOWN: {
          const float d = SDL_GetWindowPixelDensity(win);
-@@ -864,16 +869,13 @@
+@@ -864,16 +872,13 @@
          return true;
      }
      if (pad) {
@@ -791,25 +863,27 @@
                  }
 --- a/runtime/settings.h
 +++ b/runtime/settings.h
-@@ -23,6 +23,7 @@
+@@ -23,6 +23,8 @@
      bool outlines = true;   // the game's outline pass (the profile's "outlines" flag: "skippost when ...")
      bool fps60 = false;     // the game at 60 frames a second, for games whose profile can (its "fps60" flag)
      bool show_fps = false;  // frame rate counter in the corner
++    bool skip_intro = false; // the game's opening logos and movie skipped (games whose profile reads "skipintro")
 +    int flight_speed = 100; // percent: how fast the player flies (games whose profile reads the "flight" flag: 0 = 100, 1 = 150, 2 = 200)
      int aim_speed = 100;    // percent: aiming with the right stick and the mouse (games with an "aim" profile)
      s64 clock_offset = 0;   // seconds added to the Mac's clock for the 3DS clock
      bool auto_backup = true;  // copy the save into backups/ at each launch (the last 5 are kept)
 --- a/runtime/settings.cpp
 +++ b/runtime/settings.cpp
-@@ -50,6 +50,7 @@
+@@ -50,6 +50,8 @@
      num("volume", s.volume);
      num("show_fps", s.show_fps);
      num("aim_speed", s.aim_speed);
 +    num("flight_speed", s.flight_speed);
++    num("skip_intro", s.skip_intro);
      num("clock_offset", s.clock_offset);
      num("auto_backup", s.auto_backup);
      num("forgive_unsaved", s.forgive_unsaved);
-@@ -73,6 +74,7 @@
+@@ -73,6 +75,7 @@
      s.speed = std::clamp(s.speed, 25, 400);
      s.volume = std::clamp(s.volume, 0, 100);
      s.aim_speed = std::clamp(s.aim_speed, 25, 400);
@@ -817,12 +891,12 @@
      s.pip = std::clamp(s.pip, 0, 2);
      s.pip_corner = std::clamp(s.pip_corner, 0, 3);
      s.pip_size = std::clamp(s.pip_size, 15, 80);
-@@ -94,7 +96,7 @@
+@@ -94,7 +97,7 @@
        << "\nforgive_unsaved=" << s.forgive_unsaved
        << "\npip=" << s.pip << "\npip_corner=" << s.pip_corner << "\npip_x=" << s.pip_x << "\npip_y=" << s.pip_y
        << "\npip_size=" << s.pip_size << "\nauto_focus=" << s.auto_focus << "\nhud=" << s.hud
 -      << "\ntex_filter=" << s.tex_filter << "\ntexture_pack=" << s.texture_pack << "\npack_ui=" << s.pack_ui << "\nfps60=" << s.fps60 << "\noutlines=" << s.outlines << "\nitem_stacks=" << s.stack_items << "\naim_speed=" << s.aim_speed
-+      << "\ntex_filter=" << s.tex_filter << "\ntexture_pack=" << s.texture_pack << "\npack_ui=" << s.pack_ui << "\nfps60=" << s.fps60 << "\noutlines=" << s.outlines << "\nitem_stacks=" << s.stack_items << "\naim_speed=" << s.aim_speed << "\nflight_speed=" << s.flight_speed
++      << "\ntex_filter=" << s.tex_filter << "\ntexture_pack=" << s.texture_pack << "\npack_ui=" << s.pack_ui << "\nfps60=" << s.fps60 << "\noutlines=" << s.outlines << "\nitem_stacks=" << s.stack_items << "\naim_speed=" << s.aim_speed << "\nflight_speed=" << s.flight_speed << "\nskip_intro=" << s.skip_intro
        << "\nfree_camera=" << s.free_camera << "\ncamera_invert_y=" << s.camera_invert_y << "\n";
  }
  
