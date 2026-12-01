@@ -79,10 +79,12 @@ minimap 160 106 106 below 25 when world == 9 and fctl == 1 and helpbtn == 0 and 
 # line, which only comes in at the end of the slide, so both screens flickered in turn as it opened): its backdrop (the stars and bands,
 # shared with the top screen's pause panel) hidden, what is left of the old picture behind it (the green map) keyed
 # out, and its buttons and hint line floated over the right of the top screen, beside the game's own pause panel.
+# The two white points sit inside the letters' strokes ("u" and the last "u"): points on the letters' edges or in the
+# gaps between them changed once the backdrop was hidden, so the rules turned off and on every other frame (a flicker).
 value ptitle = runtime bottom_px_100_20
 value pp = runtime bottom_px_12_20
-value pa = runtime bottom_px_46_18
-value ps = runtime bottom_px_66_20
+value pa = runtime bottom_px_38_22
+value ps = runtime bottom_px_144_22
 hidetex 33B6DC20F61185AA when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0
 hidetex 3E9FA7DB60CEEC43 when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0
 hidetex 4858DC9A59117B44 when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0

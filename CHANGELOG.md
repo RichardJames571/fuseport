@@ -2,6 +2,10 @@
 
 Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
+## Unreleased
+
+- Pause menu: no longer flickers between the one-screen layout and both screens side by side.
+
 ## 0.1.2
 
 - Builder: a game or update file that is still encrypted is now said so plainly, and the builder decrypts it
