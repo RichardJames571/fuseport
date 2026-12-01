@@ -62,12 +62,13 @@
      // (SetThreadDescription: Windows 10 1607 and later, looked up so older systems still start)
      using SetDesc = HRESULT(WINAPI *)(HANDLE, PCWSTR);
      static const auto set_desc =
-@@ -92,6 +97,83 @@
+@@ -92,6 +97,97 @@
  bool can_single_step() { return false; }
  void set_single_step(void *, bool) {}
  
 +// ---- crash reports
 +static void (*crash_write)(const char *);
++static LPTOP_LEVEL_EXCEPTION_FILTER crash_previous;  // (MinGW's own, which maps faults to signal handlers)
 +
 +// "fuseport.exe+0x1a2b3c" (the module holding the address, by its file name), or the bare address
 +static void describe_address(uint64_t a, char *out, size_t n) {
@@ -96,7 +97,14 @@
 +
 +static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
 +    static volatile LONG once;
-+    if (InterlockedExchange(&once, 1)) return EXCEPTION_CONTINUE_SEARCH;  // (a crash while reporting one)
++    static DWORD reporter;
++    if (InterlockedExchange(&once, 1)) {
++        // a crash while reporting one (this thread) ends the process; another thread crashing too waits, so the
++        // report being written is not cut short
++        if (reporter == GetCurrentThreadId()) return EXCEPTION_CONTINUE_SEARCH;
++        Sleep(INFINITE);
++    }
++    reporter = GetCurrentThreadId();
 +    const EXCEPTION_RECORD *er = ep->ExceptionRecord;
 +    char where[MAX_PATH + 32], line[MAX_PATH + 256];
 +    describe_address((uint64_t)er->ExceptionAddress, where, sizeof where);
@@ -111,15 +119,16 @@
 +    }
 +#if defined(_M_X64) || defined(__x86_64__)
 +    // the return addresses on the stack, by unwinding the crashed context (x64 unwind tables; no symbols needed)
++    // (a fixed buffer, not the heap: the crash may have been in the heap)
 +    CONTEXT ctx = *ep->ContextRecord;
-+    std::string stack = "CRASH: stack";
++    static char stack[16 * (MAX_PATH + 32) + 64];
++    size_t len = snprintf(stack, sizeof stack, "CRASH: stack");
 +    for (int i = 0; i < 16 && ctx.Rip; i++) {
 +        DWORD64 image = 0;
 +        PRUNTIME_FUNCTION fn = RtlLookupFunctionEntry(ctx.Rip, &image, nullptr);
-+        if (i) {
++        if (i && len < sizeof stack) {
 +            describe_address(ctx.Rip, where, sizeof where);
-+            stack += " ";
-+            stack += where;
++            len += snprintf(stack + len, sizeof stack - len, " %s", where);
 +        }
 +        if (fn) {
 +            void *handler_data;
@@ -130,17 +139,22 @@
 +            ctx.Rsp += 8;
 +        }
 +    }
-+    stack += "\n";
-+    crash_write(stack.c_str());
++    if (len < sizeof stack - 1) {
++        stack[len] = '\n';
++        stack[len + 1] = 0;
++    }
++    crash_write(stack);
 +#endif
 +    crash_write("CRASH: please attach this whole log.txt to a bug report\n");
-+    return EXCEPTION_CONTINUE_SEARCH;  // (Windows ends the process as before)
++    return crash_previous ? crash_previous(ep) : EXCEPTION_CONTINUE_SEARCH;  // (Windows ends the process as before)
 +}
 +
 +void install_crash_report(void (*write)(const char *text)) {
 +    if (crash_write) return;
 +    crash_write = write;
-+    SetUnhandledExceptionFilter(crash_filter);
++    crash_previous = SetUnhandledExceptionFilter(crash_filter);
++    ULONG guarantee = 32 * 1024;  // (room on the main thread's stack to report a stack overflow)
++    SetThreadStackGuarantee(&guarantee);
 +}
 +
  }  // namespace platform

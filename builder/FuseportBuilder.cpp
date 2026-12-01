@@ -159,6 +159,7 @@ struct Ui {
     // a newer release
     Rml::String new_version, update_msg;
     bool update_in_game = false;  // the game file picked already has the 2.2.0 update in it (builder.py --probe)
+    bool game_needs_update = false;  // ... or is the 1.0 game alone: the update must be chosen too
     Rml::String need_key;  // the key file an encrypted dump needs ("boot9.bin", "aes_keys.txt"), from builder.py
     bool updating = false;
     // the work screen
@@ -195,8 +196,9 @@ static bool extracted() {
            host::exists(host::join(game, "exheader.bin"));
 }
 
-// (the update may be left out: a game file that already has the 2.2.0 update in it; builder.py checks that)
-static bool have_game() { return ui.extracted || !ui.game.empty(); }
+// (the update may be left out: a game file that already has the 2.2.0 update in it, or one the probe could not
+// read, encrypted say, which builder.py then decides; not the 1.0 game alone)
+static bool have_game() { return ui.extracted || (!ui.game.empty() && (!ui.update.empty() || !ui.game_needs_update)); }
 static bool can_build() { return ui.ready && !ui.busy && have_game(); }
 static bool can_next() { return !ui.busy && have_game(); }
 
@@ -300,6 +302,7 @@ static int g_probe_gen = 0;  // (a newer pick makes an older probe's answer stal
 static void probe_game() {
     const int gen = ++g_probe_gen;
     ui.update_in_game = false;
+    ui.game_needs_update = false;
     if (ui.game.empty() || !ui.ready) return;
     const std::string game = ui.game;
     work([gen, game] {
@@ -311,6 +314,7 @@ static void probe_game() {
         post([gen, what] {
             if (gen != g_probe_gen) return;
             ui.update_in_game = what == "merged";
+            ui.game_needs_update = what == "base";
             if (ui.update_in_game) host::log("the game file already has the 2.2.0 update in it");
         });
     });
@@ -889,6 +893,7 @@ static void bind_model(Rml::Context *context) {
     c.Bind("update_msg", &ui.update_msg);
     c.Bind("need_key", &ui.need_key);
     c.Bind("update_in_game", &ui.update_in_game);
+    c.Bind("game_needs_update", &ui.game_needs_update);
     c.Bind("updating", &ui.updating);
     c.Bind("work_title", &ui.work_title);
     c.Bind("detail", &ui.detail);

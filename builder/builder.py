@@ -181,7 +181,9 @@ def add_key(path):
             raise RuntimeError(f"{os.path.basename(path)} is not a boot9.bin (64 KiB) or an aes_keys.txt")
         name = "aes_keys.txt"
     os.makedirs(KEYS[0], exist_ok=True)
-    shutil.copyfile(path, os.path.join(KEYS[0], name))
+    dst = os.path.join(KEYS[0], name)
+    if not (os.path.exists(dst) and os.path.samefile(path, dst)):  # (the kept copy itself, chosen again)
+        shutil.copyfile(path, dst)
     say(f"  your {name} is kept for decrypting your dump")
 
 
@@ -255,7 +257,7 @@ def extract(base, update, game_dir, work):
             return
         try:
             with open(stamp) as f:
-                if json.load(f) == {"base": file_id(base), "update": update and file_id(update)}:
+                if stamp_matches(json.load(f), base, update):
                     say("  already extracted from these files")
                     return
         except (OSError, ValueError):
@@ -363,7 +365,7 @@ def probe(path):
             block = 1 << u32(ivfc, 0x4C)
             level3 = romfs + ((0x60 + u32(ivfc, 8) + block - 1) & ~(block - 1))
             names = romfs_names(path, f, level3)
-    except OSError:
+    except (OSError, IndexError, ValueError):
         return "unknown"
     if "DOF.cpk" not in names:
         return "unknown"  # (the update alone, or another game)
@@ -384,6 +386,7 @@ def extract_merged(base, bas, game_dir, stamp):
     names = romfs_names(romfs)
     log_only(f"# dump: game {os.path.getsize(base) // 1000000} MB, no separate update; RomFS: {', '.join(names[:8])}")
     if "DOF_patch.cpk" not in names:
+        shutil.rmtree(bas, ignore_errors=True)  # (the ~1 GB extraction is no use without the update)
         raise RuntimeError("this game file is version 1.0 (no 2.2.0 update in it): also choose its 2.2.0 update (.cia)")
     os.makedirs(game_dir, exist_ok=True)
     for name in ("code.bin", "romfs_update.bin"):
@@ -407,14 +410,22 @@ def extract_merged(base, bas, game_dir, stamp):
         json.dump({"base": file_id(base), "update": None}, f)
 
 
+def stamp_matches(stamp, base, update):
+    """Whether the last extraction (extract.json) was from these files. The game alone, with no update given, also
+    matches an extraction from the game and an update: the update file may have been moved since (and it is not
+    needed again once read)."""
+    if not isinstance(stamp, dict) or stamp.get("base") != file_id(base):
+        return False
+    return update is None or stamp.get("update") == file_id(update)
+
+
 def same_dump(work, base, update):
     """Whether the last extraction was from these files (or no files are given: built again from what it kept)."""
     if not base:
         return True
     try:
         with open(os.path.join(work, "extract.json")) as f:
-            return json.load(f) == {"base": file_id(os.path.abspath(base)),
-                                    "update": update and file_id(os.path.abspath(update))}
+            return stamp_matches(json.load(f), os.path.abspath(base), update and os.path.abspath(update))
     except (OSError, ValueError):
         return False
 
