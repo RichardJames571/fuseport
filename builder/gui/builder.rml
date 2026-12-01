@@ -49,7 +49,7 @@
 			</div>
 			<div class="card main">
 				<div class="ctitle">Your game</div>
-				<div class="csub">Dumped from your own 3DS with GodMode9. It is read on this PC only.</div>
+				<div class="csub">Add <b>either</b> your game file and its 2.2.0 update, <b>or</b> one game file that already has the 2.2.0 update in it. Dumped from your own 3DS with GodMode9, read on this PC only.</div>
 				<div class="file" data-class-ok="game != ''" data-class-off="busy" data-event-click="pick_game">
 					<div class="num">1</div>
 					<div class="grow fbody">
@@ -67,7 +67,7 @@
 						<div class="fpath" data-if="update_in_game">Already in your game file</div>
 						<div class="fpath" data-if="!update_in_game &amp;&amp; update != ''">{{ update_name }}</div>
 						<div class="fpath none" data-if="!update_in_game &amp;&amp; update == '' &amp;&amp; !extracted &amp;&amp; game_needs_update">Needed: your game file is version 1.0. Choose the .cia file</div>
-						<div class="fpath none" data-if="!update_in_game &amp;&amp; update == '' &amp;&amp; !extracted &amp;&amp; !game_needs_update">Choose the .cia file (not needed if your game file already has 2.2.0 in it)</div>
+						<div class="fpath none" data-if="!update_in_game &amp;&amp; update == '' &amp;&amp; !extracted &amp;&amp; !game_needs_update">Choose the .cia file</div>
 						<div class="fpath none" data-if="!update_in_game &amp;&amp; update == '' &amp;&amp; extracted">Already read: not needed again</div>
 					</div>
 					<div class="browse">Browse</div>
@@ -78,7 +78,7 @@
 		</div>
 		<div class="nav">
 			<div class="hint grow" data-if="missing">The builder folder is missing: unpack the whole release first.</div>
-			<div class="hint grow" data-if="!missing &amp;&amp; !can_next">Choose both files to go on.</div>
+			<div class="hint grow" data-if="!missing &amp;&amp; !can_next">Choose your game and its update (or a game file with 2.2.0 in it) to go on.</div>
 			<div class="grow" data-if="!missing &amp;&amp; can_next"/>
 			<button class="primary" data-class-off="!can_next" data-event-click="next">Next</button>
 		</div>

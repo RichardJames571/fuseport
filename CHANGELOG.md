@@ -4,6 +4,7 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
 ## Unreleased
 
+- Builder: the first step says plainly to add either the game and its 2.2.0 update, or one game file that already has the update in it.
 - Pause menu: no longer flickers between the one-screen layout and both screens side by side.
 
 ## 0.1.2
