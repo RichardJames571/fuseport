@@ -163,6 +163,22 @@ def key_args():
     return args
 
 
+def extract_dump(path, out, what):
+    """extract.py on one of the player's files, with a plain answer when the file is still encrypted (an encrypted
+    dump needs the console's own keys, which a decrypted one doesn't)."""
+    try:
+        run_tool("extract.py", [path, out, "--no-unpack"] + key_args(), quiet=True)  # (its layout dump: not for players)
+    except RuntimeError as e:
+        if "needs KeyX" not in str(e) and "aes_keys" not in str(e):
+            raise
+        log_only(f"# {e}")
+        raise RuntimeError(
+            f"the {what} file is still encrypted ({os.path.basename(path)}). Use a decrypted dump: in GodMode9, open "
+            f"the file and choose \"Decrypt file (...)\" (or dump it again as a decrypted copy). Or put your own "
+            f"console's boot9.bin (and aes_keys.txt for the update, from GodMode9's or Azahar's key dumps) next to the "
+            f"file, then build again.") from None
+
+
 def title_of(exheader):
     with open(exheader, "rb") as f:
         h = f.read(0x400)
@@ -229,9 +245,9 @@ def extract(base, update, game_dir, work):
     for d in (upd, bas):
         shutil.rmtree(d, ignore_errors=True)
     say("  the update (its code and files)...")
-    run_tool("extract.py", [update, upd, "--no-unpack"] + key_args(), quiet=True)  # (its layout dump: not for players)
+    extract_dump(update, upd, "update")
     say("  the game (its files)...")
-    run_tool("extract.py", [base, bas, "--no-unpack"] + key_args(), quiet=True)  # (its layout dump: not for players)
+    extract_dump(base, bas, "game")
     for d, what in ((upd, "update"), (bas, "game")):
         t = title_of(os.path.join(d, "exheader.bin"))
         if t not in (TITLE, "0004000e001aa900"):

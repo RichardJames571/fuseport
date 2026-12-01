@@ -2,8 +2,10 @@
 
 Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
-## Unreleased
+## 0.1.2
 
+- Builder: a game or update file that is still encrypted now gets a plain answer (decrypt it in GodMode9, or put
+  your console's boot9.bin next to it) instead of a key error.
 - Windows: if the game crashes, `log.txt` now ends with a short crash report (the error, where it happened and the
   call stack), so bug reports can say what went wrong.
 - Xbox and PlayStation pads: A / cross confirms and B / circle goes back, and the on-screen prompts say so.
