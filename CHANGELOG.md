@@ -18,7 +18,9 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 - Profiles: a colour check that tests red, green and blue separately (`in 0xRRGGBB..0xRRGGBB`), used by the new
   Options rules; the older checks stay as they are until each is measured (a blind conversion broke three screens in
   testing). A menu's node is moved only while it is still that menu's (a freed menu's memory can hold another one).
-- One screen: the Character List, Training List and Options (pause menu and title) are drawn on one screen.
+- One screen: the Character List, Training List and Options (pause menu and title) are drawn on one screen, and
+  Team Members shows its team strip. Polish across the pause menu's entries: bigger Event List and Warp lists, a
+  "Back" label beside every B button, Options' help line and mission bar no longer cut off.
 - An Xbox button icon no longer generated was still shipped; removed.
 
 ### 0.1.3 (never released on its own)
