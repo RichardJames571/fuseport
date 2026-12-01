@@ -1,0 +1,526 @@
+diff --git a/runtime/services/cam.cpp b/runtime/services/cam.cpp
+new file mode 100644
+index 0000000..620f0a7
+--- /dev/null
++++ b/runtime/services/cam.cpp
+@@ -0,0 +1,290 @@
++// cam:u: the cameras. There is no camera behind them: an activated, capturing port delivers a plain grey picture
++// (mid-grey RGB565, or Y = U = V = 0x80 in YUV422) at 30 frames a second into the buffer the game gave with
++// SetReceiving, and signals the receive event and the port's VSync event, as the hardware does.
++// As a stub, its "success" replies left no event handles where the game reads them (Dragon Ball Fusions' Photo
++// Fusions then stopped with a fatal error on an invalid handle).
++// Ports: bit 0 CAM1 (the outer right or the inner camera), bit 1 CAM2 (the outer left camera); camera selects:
++// bit 0 OUT1, bit 1 IN1, bit 2 OUT2.
++#include <algorithm>
++#include <cstring>
++
++#include "../service.h"
++#include "services.h"
++
++namespace kernel {
++
++namespace {
++
++enum OutputFormat { YUV422, RGB565 };
++constexpr u32 kMinTransferUnit = 256, kMaxTransferUnit = 5120;  // bytes
++constexpr u64 kTicksPerFrame = 268111856 / 30;
++constexpr u32 kResultOutOfRange = 0xE0E053FD;  // CAM: out of range (invalid argument)
++
++struct Port {
++    std::shared_ptr<Event> receive = make_event(ONESHOT, "cam receive");
++    std::shared_ptr<Event> vsync = make_event(ONESHOT, "cam vsync");
++    std::shared_ptr<Event> buffer_error = make_event(ONESHOT, "cam buffer error");
++    u32 dst = 0, size = 0;
++    s32 unit = 0;
++    bool pending = false;  // SetReceiving done, the frame not delivered yet
++    bool capturing = false, trimming = false;
++    s16 x0 = 0, y0 = 0, x1 = 0, y1 = 0;
++    u32 transfer_bytes = kMaxTransferUnit;
++    u64 vsync_ticks[5] = {};  // the latest VSync times, newest first
++};
++
++struct CamState {
++    Port port[2];
++    u32 active = 0;           // the activated camera selects
++    u32 context[3] = {};      // per camera: its current context (0 A, 1 B)
++    u32 format[3][2] = {};    // per camera and context
++    u64 next_frame = 0;
++} cam;
++
++// the camera a port takes its pictures from
++int port_camera(int p) { return p == 1 ? 2 : (cam.active & 2) ? 1 : 0; }
++
++// calls f for each port in a port mask
++template <typename F>
++void each_port(u32 mask, F f) {
++    for (int p = 0; p < 2; p++)
++        if (mask & (1u << p)) f(cam.port[p]);
++}
++
++template <typename F>
++void each_camera(u32 select, F f) {
++    for (int c = 0; c < 3; c++)
++        if (select & (1u << c)) f(c);
++}
++
++Port &first_port(u32 mask) { return cam.port[(mask & 1) || !(mask & 2) ? 0 : 1]; }
++
++// one frame into the port's buffer
++void deliver(int p) {
++    Port &pt = cam.port[p];
++    std::copy_backward(pt.vsync_ticks, pt.vsync_ticks + 4, pt.vsync_ticks + 5);
++    pt.vsync_ticks[0] = system_tick();
++    pt.vsync->signal();
++    if (!pt.pending) return;
++    pt.pending = false;
++    // (no guest_readable() here: it takes kmutex, which the caller holds. The buffer is the one the game gave
++    // SetReceiving for this frame, as y2r writes its own destination.)
++    if (pt.dst && pt.size && (u64)pt.dst + pt.size <= 0x100000000ull) {
++        const int c = port_camera(p);
++        if (cam.format[c][cam.context[c]] == RGB565) {
++            const u16 grey = 0x8410;
++            for (u32 i = 0; i + 1 < pt.size; i += 2) w16(pt.dst + i, grey);
++        } else {
++            memset(gptr(pt.dst), 0x80, pt.size);
++        }
++    }
++    pt.receive->signal();
++}
++
++void reply_value(IPC &ipc, u32 v) {
++    ipc.ok(2);
++    ipc.set(2, v);
++}
++
++struct Cam : Service {
++    using Service::Service;
++    void handle(IPC &ipc) override {
++        switch (ipc.cmd()) {
++        case 0x0001:  // StartCapture(port)
++            each_port(ipc[1], [](Port &p) { p.capturing = true; });
++            if (!cam.next_frame) cam.next_frame = system_tick() + kTicksPerFrame;
++            ipc.ok();
++            break;
++        case 0x0002:  // StopCapture(port)
++            each_port(ipc[1], [](Port &p) { p.capturing = false; });
++            ipc.ok();
++            break;
++        case 0x0003: {  // IsBusy(port)
++            bool busy = false;
++            each_port(ipc[1], [&](Port &p) { busy |= p.capturing; });
++            reply_value(ipc, busy);
++            break;
++        }
++        case 0x0004:  // ClearBuffer(port)
++            ipc.ok();
++            break;
++        case 0x0005:  // GetVsyncInterruptEvent(port)
++            ipc.ok(1, 2);
++            ipc.handles(2, {first_port(ipc[1]).vsync});
++            break;
++        case 0x0006:  // GetBufferErrorInterruptEvent(port): nothing overflows
++            ipc.ok(1, 2);
++            ipc.handles(2, {first_port(ipc[1]).buffer_error});
++            break;
++        case 0x0007: {  // SetReceiving(destination, port, image size, transfer unit, process handle)
++            Port &p = first_port(ipc[2]);
++            p.dst = ipc[1];
++            p.size = ipc[3];
++            p.unit = (s16)ipc[4];
++            p.pending = true;
++            p.receive->clear();
++            if (g_verbose) LOG("[cam] receiving port %u: %08x size %x unit %d\n", ipc[2], p.dst, p.size, p.unit);
++            ipc.ok(1, 2);
++            ipc.handles(2, {p.receive});
++            break;
++        }
++        case 0x0008:  // IsFinishedReceiving(port)
++            reply_value(ipc, !first_port(ipc[1]).pending);
++            break;
++        case 0x0009:  // SetTransferLines(port, lines, width, height)
++            each_port(ipc[1], [&](Port &p) { p.transfer_bytes = (u16)ipc[2] * (u16)ipc[3] * 2; });
++            ipc.ok();
++            break;
++        case 0x000A: {  // GetMaxLines(width, height)
++            const u32 w = (u16)ipc[1], h = (u16)ipc[2];
++            u32 res = 0, lines = w ? std::min(kMaxTransferUnit / (2 * w), h) : 0;
++            while (lines && (h % lines || (lines * w * 2) % kMinTransferUnit)) lines--;
++            if (!lines) res = kResultOutOfRange;
++            ipc.result(res, 2);
++            ipc.set(2, lines);
++            break;
++        }
++        case 0x000B:  // SetTransferBytes(port, bytes, width, height)
++            each_port(ipc[1], [&](Port &p) { p.transfer_bytes = (u16)ipc[2]; });
++            ipc.ok();
++            break;
++        case 0x000C:  // GetTransferBytes(port)
++            reply_value(ipc, first_port(ipc[1]).transfer_bytes);
++            break;
++        case 0x000D: {  // GetMaxBytes(width, height)
++            const u32 image = (u16)ipc[1] * (u16)ipc[2] * 2;
++            u32 res = 0, bytes = kMaxTransferUnit;
++            if (!image || image % kMinTransferUnit) {
++                res = kResultOutOfRange;
++            } else {
++                while (image % bytes) bytes -= kMinTransferUnit;
++            }
++            ipc.result(res, 2);
++            ipc.set(2, bytes);
++            break;
++        }
++        case 0x000E:  // SetTrimming(port, on)
++            each_port(ipc[1], [&](Port &p) { p.trimming = ipc[2] & 0xff; });
++            ipc.ok();
++            break;
++        case 0x000F:  // IsTrimming(port)
++            reply_value(ipc, first_port(ipc[1]).trimming);
++            break;
++        case 0x0010:  // SetTrimmingParams(port, x0, y0, x1, y1)
++            each_port(ipc[1], [&](Port &p) {
++                p.x0 = (s16)ipc[2], p.y0 = (s16)ipc[3], p.x1 = (s16)ipc[4], p.y1 = (s16)ipc[5];
++            });
++            ipc.ok();
++            break;
++        case 0x0011: {  // GetTrimmingParams(port)
++            const Port &p = first_port(ipc[1]);
++            ipc.ok(5);
++            ipc.set(2, (u32)(s32)p.x0);
++            ipc.set(3, (u32)(s32)p.y0);
++            ipc.set(4, (u32)(s32)p.x1);
++            ipc.set(5, (u32)(s32)p.y1);
++            break;
++        }
++        case 0x0012:  // SetTrimmingParamsCenter(port, trim width, trim height, camera width, camera height)
++            each_port(ipc[1], [&](Port &p) {
++                const s16 tw = (s16)ipc[2], th = (s16)ipc[3], cw = (s16)ipc[4], ch = (s16)ipc[5];
++                p.x0 = (s16)((cw - tw) / 2), p.y0 = (s16)((ch - th) / 2);
++                p.x1 = (s16)(p.x0 + tw), p.y1 = (s16)(p.y0 + th);
++            });
++            ipc.ok();
++            break;
++        case 0x0013:  // Activate(camera select): none, one camera, or both outer ones
++            cam.active = ipc[1] & 7;
++            ipc.ok();
++            break;
++        case 0x0014:  // SwitchContext(camera select, context)
++            each_camera(ipc[1], [&](int c) { cam.context[c] = (ipc[2] & 2) ? 1 : 0; });
++            ipc.ok();
++            break;
++        case 0x001A:  // IsAutoExposure
++        case 0x001C:  // IsAutoWhiteBalance
++            reply_value(ipc, 1);
++            break;
++        case 0x0025:  // SetOutputFormat(camera select, format, context)
++            each_camera(ipc[1], [&](int c) {
++                if (ipc[3] & 1) cam.format[c][0] = ipc[2] & 0xff;
++                if (ipc[3] & 2) cam.format[c][1] = ipc[2] & 0xff;
++            });
++            ipc.ok();
++            break;
++        case 0x002A: {  // GetLatestVsyncTiming(port, count) -> static buffer 0
++            const Port &p = first_port(ipc[1]);
++            const u32 count = std::min(ipc[2], 5u);
++            const u32 dst = ipc.static_buffer(0);
++            for (u32 i = 0; i < count; i++) w64(dst + 8 * i, p.vsync_ticks[i]);
++            ipc.ok(1, 2);
++            ipc.static_desc(2, 0, count * 8);
++            break;
++        }
++        case 0x002B: {  // GetStereoCameraCalibrationData: a nominal calibration
++            ipc.ok(17);
++            auto f = [](float v) { u32 u; memcpy(&u, &v, 4); return u; };
++            const u32 words[16] = {0, f(1.0f), 0, 0, 0, 0, 0, f(64.6669f), f(64.6669f), f(250.0f), f(35.0f),
++                                   640u | 480u << 16, 0, 0, 0, 0};
++            for (int i = 0; i < 16; i++) ipc.set(2 + i, words[i]);
++            break;
++        }
++        case 0x0034:  // SetPackageParameterWithContext(camera select, context, flip, effect, size)
++            ipc.ok();
++            break;
++        case 0x0036:  // GetSuitableY2rStandardCoefficient: ITU-R BT.601
++            reply_value(ipc, 0);
++            break;
++        case 0x0038:  // PlayShutterSound(sound)
++            ipc.ok();
++            break;
++        case 0x0039:  // DriverInitialize
++        case 0x003A:  // DriverFinalize
++            for (Port &p : cam.port) {
++                p.capturing = p.pending = p.trimming = false;
++                p.dst = p.size = 0;
++                p.transfer_bytes = kMaxTransferUnit;
++            }
++            cam.active = 0;
++            for (int c = 0; c < 3; c++) cam.context[c] = 0, cam.format[c][0] = cam.format[c][1] = YUV422;
++            ipc.ok();
++            break;
++        case 0x003B:  // GetActivatedCamera
++            reply_value(ipc, cam.active);
++            break;
++        case 0x003C:  // GetSleepCamera
++            reply_value(ipc, 0);
++            break;
++        default:
++            // camera settings (exposure, white balance, sharpness, size, frame rate, effect, contrast, lens
++            // correction, noise filter, windows, ...): taken, and nothing to do with them
++            if ((ipc.cmd() >= 0x0015 && ipc.cmd() <= 0x0029) || ipc.cmd() == 0x0033 || ipc.cmd() == 0x0035 ||
++                ipc.cmd() == 0x003D || ipc.cmd() == 0x003E) {
++                ipc.ok();
++            } else {
++                unimplemented(ipc);
++            }
++        }
++    }
++};
++
++}  // namespace
++
++void cam_poll() {
++    if (!cam.next_frame) return;
++    const u64 now = system_tick();
++    if (now < cam.next_frame) return;
++    cam.next_frame = std::max(cam.next_frame + kTicksPerFrame, now);
++    bool any = false;
++    for (int p = 0; p < 2; p++) {
++        if (cam.port[p].capturing) {  // (whether or not its camera was activated: frames always come)
++            deliver(p);
++            any = true;
++        }
++    }
++    if (!any) cam.next_frame = 0;  // (until the next StartCapture)
++}
++
++void register_cam() { register_service(std::make_shared<Cam>("cam:u")); }
++
++}  // namespace kernel
+diff --git a/runtime/services/hid.cpp b/runtime/services/hid.cpp
+index 8bc0968..1f25482 100644
+--- a/runtime/services/hid.cpp
++++ b/runtime/services/hid.cpp
+@@ -1,6 +1,8 @@
+ // hid:USER / hid:SPVR: pad, circle pad, touch screen, accelerometer and gyroscope through shared memory.
+ #include <algorithm>
+ #include <atomic>
++#include <mutex>
++#include <vector>
+ #include "../service.h"
+ #include "services.h"
+ 
+@@ -51,6 +53,118 @@ static void ensure_shm() {
+ // queued command holds its input),
+ // "DRAG <x>/<y> <x1>/<y1> <frames>" touches and moves (bottom-screen pixels), "PAD <host inputs> <frames>" plays host inputs by position (one-screen play: "PAD zl 6", "PAD rs-up 30"),
+ // "KEY <SDL key name>" presses a host key, "TEXT <text>" types on the game's own keyboard (the profile's keys), "WINSHOT" writes the whole window at the next frame (window_<frame>.ppm, as RECOMP_WINSHOT).
++// "CALL <function> [<r0> [<r1> [<r2> [<r3> [<stack words>...]]]]] [@<hook>]" (when reached; "CALLNOW ...": at once)
++// runs a guest function on the game's own thread the next time the game dispatches to <hook> (a function it calls
++// indirectly every frame, such as a virtual update: the call runs between two of the game's own; RECOMP_CALL_AT=<hook>
++// is the default), with up to 4 stack words ([sp], [sp+4], ...) after r0-r3, and logs what it returned. Values are
++// hex numbers, "buf" (4 KiB of zeroed guest memory kept for the test, for a structure the function takes) and
++// "[<value>]" (the word at that address when the call runs) added together ("[[6fd868]+430]+1c"), in POKE8 / POKE32
++// too, and in "PEEK <address> [<words>]" (when reached), which logs guest memory.
++namespace {
++std::mutex live_call_m;
++struct LiveCall {
++    u32 hook = 0, fn = 0;
++    std::string arg[8];  // (r0-r3, then the stack words)
++};
++std::vector<LiveCall> live_calls;  // (waiting for their hook)
++std::vector<u32> live_call_hooks;
++u32 live_buf;
++
++// a value: terms joined by '+' (and '-'), each hex, "buf" or "[<value>]", the word at that address
++u32 live_value(const char *&p) {
++    u32 v = 0;
++    for (bool neg = false;;) {
++        u32 t = 0;
++        if (*p == '[') {
++            const u32 at = live_value(++p);
++            if (*p == ']') p++;
++            t = kernel::guest_readable(at, 4) ? r32(at) : 0;
++        } else if (!strncmp(p, "buf", 3)) {
++            if (!live_buf) live_buf = mem::hle_alloc(0x1000);
++            t = live_buf, p += 3;
++        } else {
++            char *end;
++            t = (u32)strtoul(p, &end, 16);
++            p = end;
++        }
++        v = neg ? v - t : v + t;
++        if (*p != '+' && *p != '-') return v;
++        neg = *p++ == '-';
++    }
++}
++u32 live_value(const std::string &s) {
++    const char *p = s.c_str();
++    return live_value(p);
++}
++
++void live_call_hook(CPU *c) {
++    const u32 pc = c->pc & ~1u;
++    std::vector<LiveCall> now;
++    {
++        std::lock_guard<std::mutex> lock(live_call_m);
++        for (size_t i = 0; i < live_calls.size();)
++            if (live_calls[i].hook == pc) now.push_back(live_calls[i]), live_calls.erase(live_calls.begin() + i);
++            else i++;
++    }
++    for (const LiveCall &k : now) {
++        u32 a[8] = {};
++        for (int i = 0; i < 8; i++)
++            if (!k.arg[i].empty()) a[i] = live_value(k.arg[i]);
++        const u32 sp = c->r[13];
++        c->r[13] = (sp - 0x100) & ~7u;  // (the stack words at the bottom of a frame of their own)
++        for (int i = 4; i < 8; i++) w32(c->r[13] + (i - 4) * 4, a[i]);
++        const u32 r = rt_guest_call(c, k.fn, a[0], a[1], a[2], a[3]);  // (c as it was afterwards)
++        c->r[13] = sp;
++        LOG("[live] CALL %08x(%08x, %08x, %08x, %08x | %08x %08x %08x %08x) at %08x returned %08x\n", k.fn, a[0], a[1],
++            a[2], a[3], a[4], a[5], a[6], a[7], pc, r);
++    }
++}
++
++void live_call(const std::string &line) {
++    LiveCall k;
++    static const char *at = getenv("RECOMP_CALL_AT");
++    k.hook = at ? (u32)strtoul(at, nullptr, 16) & ~1u : 0;
++    char w[10][64] = {};
++    const int n = sscanf(line.c_str() + 5, "%63s %63s %63s %63s %63s %63s %63s %63s %63s %63s", w[0], w[1], w[2], w[3],
++                         w[4], w[5], w[6], w[7], w[8], w[9]);
++    int args = 0;
++    for (int i = 0; i < n; i++) {
++        if (w[i][0] == '@') k.hook = (u32)strtoul(w[i] + 1, nullptr, 16) & ~1u;
++        else if (!k.fn) k.fn = (u32)strtoul(w[i], nullptr, 16);
++        else if (args < 8) k.arg[args++] = w[i];
++    }
++    if (!k.fn || !k.hook) {
++        LOG("[live] CALL needs a function and a hook (@<address> or RECOMP_CALL_AT): %s\n", line.c_str());
++        return;
++    }
++    std::lock_guard<std::mutex> lock(live_call_m);
++    if (std::find(live_call_hooks.begin(), live_call_hooks.end(), k.hook) == live_call_hooks.end()) {
++        if (live_call_hooks.size() >= 2) {  // (the runtime has 8 dispatch hooks in all, the profile's first)
++            LOG("[live] CALL: no more hooks (%08x)\n", k.hook);
++            return;
++        }
++        live_call_hooks.push_back(k.hook);
++        rt_add_dispatch_hook(k.hook, live_call_hook);
++    }
++    live_calls.push_back(k);
++    LOG("[live] CALL %08x queued for the next call to %08x\n", k.fn, k.hook);
++}
++
++void live_peek(const std::string &line) {  // "PEEK <address> [<words>]": guest memory in the log
++    char at[64] = {};
++    unsigned n = 1;
++    if (sscanf(line.c_str() + 5, "%63s %u", at, &n) < 1) return;
++    const u32 a = live_value(at);
++    std::string words;
++    for (u32 i = 0; i < std::min(n, 64u) && kernel::guest_readable(a + i * 4, 4); i++) {
++        char w[12];
++        snprintf(w, sizeof w, " %08x", r32(a + i * 4));
++        words += w;
++    }
++    LOG("[live] PEEK %08x:%s\n", a, words.c_str());
++}
++}  // namespace
++
+ namespace {
+ struct LiveCmd {
+     u32 buttons = 0;
+@@ -98,6 +212,11 @@ LiveCmd parse_live(const std::string &line) {
+         c.frames = 1;
+         return c;
+     }
++    if (line.rfind("CALL ", 0) == 0 || line.rfind("PEEK ", 0) == 0) {  // a guest function, at the hook's next call
++        c.memdump = "@call:" + line;
++        c.frames = 1;
++        return c;
++    }
+     if (line == "WINSHOT") {  // the whole window at the next frame (window_<frame>.ppm)
+         c.memdump = "@window";
+         c.frames = 1;
+@@ -155,11 +274,12 @@ void live_input(u32 &buttons, s16 &cx, s16 &cy, bool &touch, u16 &tx, u16 &ty) {
+             float dx = 0, dy = 0;
+             if (sscanf(line.c_str() + 9, "%f %f", &dx, &dy) == 2) frontend_live_mouse(dx, dy);
+         }
++        else if (line.rfind("CALLNOW ", 0) == 0) live_call("CALL " + line.substr(8));  // right away: at the hook's next call
+         else if (line.rfind("POKE32 ", 0) == 0 || line.rfind("POKEF ", 0) == 0) {  // right away: a word or a float
+-            unsigned a = 0;
+-            char v[64] = {};
+-            if (sscanf(line.c_str() + line.find(' ') + 1, "%x %63s", &a, v) == 2) {
+-                u32 w = (u32)strtoul(v, nullptr, 16);
++            char at[64] = {}, v[64] = {};
++            if (sscanf(line.c_str() + line.find(' ') + 1, "%63s %63s", at, v) == 2) {
++                const u32 a = live_value(at);
++                u32 w = live_value(v);
+                 if (line[4] == 'F') {
+                     const float f = strtof(v, nullptr);
+                     memcpy(&w, &f, 4);
+@@ -174,8 +294,8 @@ void live_input(u32 &buttons, s16 &cx, s16 &cy, bool &touch, u16 &tx, u16 &ty) {
+             }
+         }
+         else if (line.rfind("POKE8 ", 0) == 0) {  // right away: "POKE8 <address> <value>" writes a byte of guest memory
+-            unsigned a = 0, v = 0;
+-            if (sscanf(line.c_str() + 6, "%x %x", &a, &v) == 2) w8(a, (u8)v);
++            char a[64] = {}, v[64] = {};
++            if (sscanf(line.c_str() + 6, "%63s %63s", a, v) == 2) w8(live_value(a), (u8)live_value(v));
+         }
+         else if (!line.empty()) live.queue.push_back(parse_live(line));
+     }
+@@ -195,6 +315,9 @@ void live_input(u32 &buttons, s16 &cx, s16 &cy, bool &touch, u16 &tx, u16 &ty) {
+             g_winshot_request = 1;
+         } else if (live.cur.memdump.rfind("@key:", 0) == 0) {
+             frontend_live_key(live.cur.memdump.substr(5));
++        } else if (live.cur.memdump.rfind("@call:", 0) == 0) {
++            if (live.cur.memdump.compare(6, 4, "PEEK") == 0) live_peek(live.cur.memdump.substr(6));
++            else live_call(live.cur.memdump.substr(6));
+         } else if (live.cur.memdump.rfind("@text:", 0) == 0) {
+             frontend_live_text(live.cur.memdump.substr(6));
+         } else if (!live.cur.memdump.empty()) {
+@@ -226,8 +349,9 @@ void hid_update(u32 buttons, s16 cx, s16 cy, bool touch, u16 tx, u16 ty, s16 sx,
+     live_input(buttons, cx, cy, touch, tx, ty);
+     Lock lk(kmutex);
+     ir_poll(buttons, sx, sy);
++    cam_poll();
+     if (!hid.shm) {
+-        schedule_async();  // (the IR service may have signalled its event)
++        schedule_async();  // (the IR or camera service may have signalled its events)
+         return;
+     }
+     u32 b = hid.shm->backing;
+diff --git a/runtime/services/misc.cpp b/runtime/services/misc.cpp
+index ee01e78..364d3e1 100644
+--- a/runtime/services/misc.cpp
++++ b/runtime/services/misc.cpp
+@@ -722,9 +722,10 @@ void register_misc() {
+     register_service(std::make_shared<Ir>("ir:USER"));
+     register_service(std::make_shared<Ir>("ir:u"));
+     register_y2r();
++    register_cam();
+     register_service(std::make_shared<NimAoc>("nim:aoc"));
+     register_service(std::make_shared<Uds>("nwm::UDS"));
+-    for (const char *n : {"news:u", "cam:u", "soc:U", "ssl:C", "http:C", "dlp:FKCL", "dlp:SRVR",
++    for (const char *n : {"news:u", "soc:U", "ssl:C", "http:C", "dlp:FKCL", "dlp:SRVR",
+                           "pxi:dev", "act:u", "am:app", "qtm:u", "csnd:SND"})
+         register_service(std::make_shared<Generic>(n));
+ }
+diff --git a/runtime/services/services.h b/runtime/services/services.h
+index 3857733..1eab975 100644
+--- a/runtime/services/services.h
++++ b/runtime/services/services.h
+@@ -14,6 +14,7 @@ void register_dsp();
+ void register_misc();
+ void register_ro();
+ void register_y2r();
++void register_cam();
+ 
+ std::shared_ptr<SharedMem> load_shared_font();
+ // a file of a system archive (system_archives/<title id>.romfs), empty if missing
+@@ -50,6 +51,8 @@ extern GxStats gx_stats;
+ void hid_update(u32 buttons, s16 cx, s16 cy, bool touch, u16 tx, u16 ty, s16 sx, s16 sy);
+ // ir (lock held): the Circle Pad Pro's state, sent to the game at the polling period it asked for
+ void ir_poll(u32 buttons, s16 sx, s16 sy);
++// cam (lock held): the cameras' frames, at their frame rate
++void cam_poll();
+ // dsp
+ void dsp_tick();  // (host thread, lock not held) one audio frame
+ }

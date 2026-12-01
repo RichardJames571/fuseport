@@ -35,10 +35,14 @@ value charlist = runtime uitop24
 value trlist = runtime uitop26
 value opt = runtime uitop28
 value team = runtime uitop31
+value shop = runtime uitop32
+value shopl = runtime uitop35
 focus top when bblack >= 97
 focus top when world == 9 and choice == 1
 # the Save menu and its question box, drawn on the top screen over the field (rules at the end of the uitop rules)
 focus top when world == 9 and smenu == 1
+# the Clothing Shop (rules with its uitop rules)
+focus top when world == 9 and shop == 1 or world == 9 and shopl == 1
 # Title screen: the game shows its logo (top) and the Main Menu (bottom) at once. Here the logo comes first, alone,
 # with "Press [Start] to start" under it; the game gets no input until Start is pressed (startgate), then the Main
 # Menu fills the window. Told by two points of the logo (the red D and the orange of "BALL"); armed again once an
@@ -462,6 +466,29 @@ uinode nakama01_b.bl Null_cost01 -118 -85
 # (not while the system message box is up). The X / Y tabs, if the game shows them, stay at the top right (x 220-400,
 # y 0-28), clear of the type icon, which is moved down as in the Character List.
 image ui/back_label.png at 35 217.5 27.6 when team == 1 and smsg == 0
+# Clothing Shop: one screen. The top screen keeps the shop's own picture (title top left, Energy Needed on the left,
+# the character a little left of the middle, Current Energy bottom right); the bottom screen's lists (Buy / Change Clothing, then
+# the outfits) take the right half above Current Energy (x 239-389, y 43-139), at 0.6, with their heading line
+# ("Pick an outfit to buy!") above them. "shop" is 1 while the first list is up, "shopl" while the outfits are.
+uitop 0x3fd2e4 shop_cos_b.bl 320 88 0.6
+uitop 0x3fd2e4 shop_cos_l2_b.bl 320 88 0.6
+uitop 0x3fd2e4 shop_cos_l3_b.bl 320 88 0.6
+uitop 0x3fd2e4 shop_cos02_b.bl 320 88 0.6
+uitop 0x3fd2e4 shop_cos02_l2_b.bl 320 88 0.6
+uitop 0x3fd2e4 charamake_cos_t.bl keep
+# the dragon window frames (3D models of the bottom screen's backdrop) and the bottom screen's heading corner and
+# help bar are not drawn; the heading's text is kept, above the list
+uihide shop_cos_l3_b.bl Part_window_dra01
+uihide shop_cos_l2_b.bl Null_midasi_back Part_help01
+uihide shop_cos02_l2_b.bl Null_midasi_back
+uinode shop_cos_l2_b.bl Null_0 -83 -100
+uinode shop_cos02_l2_b.bl Null_0 -83 -100
+# Back where the bottom screen has it (bottom left, under Energy Needed), with "Back" beside it
+uinode shop_cos_b.bl Part_button_back01 -321.2 120.3
+uinode shop_cos02_b.bl Part_button_back01 -321.2 120.3
+image ui/back_label.png at 35 217.5 27.6 when shop == 1 and smsg == 0 or shopl == 1 and smsg == 0
+# the character 25 to the left, clear of the lists (its hands then end at about x 222)
+uinode charamake_cos_t.bl Null_model_char -25 0 when shop == 1 or shopl == 1
 # after a battle, the EXP screens (bottom) over the victory pose (top): header top left, the team's cards bottom right,
 # the reserve bar under them, Next / Skip top right. Told by the red star corner of the bottom screen, while the top
 # one is not the Results card (that one is laid out below).
