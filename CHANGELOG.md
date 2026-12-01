@@ -20,6 +20,8 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
   opens.
 - Settings: "Flight speed" (100%, 150%, 200%) makes flying faster; walking in towns and other characters are
   unchanged, and it works with 60 fps on or off.
+- Graphics: the 3DS's procedural textures (generated in the GPU, often used for water) are now drawn by the PC
+  renderer instead of reading as black; a likely fix for the dark open sea (not yet checked there).
 
 ## 0.1.1
 

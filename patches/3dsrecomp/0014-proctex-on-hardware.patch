@@ -1,0 +1,320 @@
+--- a/runtime/gpu/fsgen.cpp
++++ b/runtime/gpu/fsgen.cpp
+@@ -329,6 +329,94 @@
+         "    fpc = packl(dsum); fsc = packl(ssum);\n");
+ }
+ 
++
++// procedural texture (as sample_proctex() in fragment.cpp): the noise's random gradients, and a lookup in its LUTs
++// (ptl, hwshared.h: base 0 noise (hi false) and colour map (hi true), base 128 alpha map)
++void proctex_helpers(Gen &g) {
++    g.f(g.glsl ? "uint pt_rand1d(uint v) { const uint t[16] = uint[16](0u, 4u, 10u, 8u, 4u, 9u, 7u, 12u, 5u, 15u, 13u, 14u, 11u, 15u, 2u, 11u);\n"
++               : "static inline uint pt_rand1d(uint v) { const uint t[16] = {0u, 4u, 10u, 8u, 4u, 9u, 7u, 12u, 5u, 15u, 13u, 14u, 11u, 15u, 2u, 11u};\n");
++    g.f("    return (((v %% 9u + 2u) * 3u) & 15u) ^ t[(v / 9u) & 15u]; }\n");
++    g.f(g.glsl ? "float pt_rand2d(uint x, uint y) { const uint t[16] = uint[16](10u, 2u, 15u, 8u, 0u, 7u, 4u, 5u, 5u, 13u, 2u, 6u, 13u, 9u, 3u, 14u);\n"
++               : "static inline float pt_rand2d(uint x, uint y) { const uint t[16] = {10u, 2u, 15u, 8u, 0u, 7u, 4u, 5u, 5u, 13u, 2u, 6u, 13u, 9u, 3u, 14u};\n");
++    g.f("    const uint u2 = pt_rand1d(x); uint v2 = pt_rand1d(y);\n"
++        "    v2 += (u2 & 3u) == 1u ? 4u : 0u; v2 ^= (u2 & 1u) * 6u; v2 += 10u + u2; v2 &= 15u; v2 ^= t[u2];\n"
++        "    return -1.0 + float(v2) * 2.0 / 15.0; }\n");
++    g.f(g.glsl ? "float ptlut_(uint b, bool hi, float c) {\n"
++               : "static inline float ptlut(device const float4 *ptl, uint b, bool hi, float c) {\n");
++    g.f("    c *= 128.0; int i = c < 0.0 ? 0 : int(c); if (i > 127) i = 127;\n"
++        "    const float4 e = ptl[b + uint(i)]; const float f = c - float(i);\n"
++        "    return hi ? e.z + f * e.w : e.x + f * e.y; }\n");
++    if (g.glsl) g.f("#define ptlut(T, b, h, c) ptlut_(b, h, c)\n");
++}
++
++// the procedural texture's colour in tx3 (as sample_proctex())
++void gen_proctex(Gen &g, const ProcTexState &p) {
++    auto shift = [](u32 mode, u32 clamp_mode, const char *c) {
++        const char *off = clamp_mode == 3 ? "1.0" : "0.5";
++        char b[96];
++        if (mode == 1) snprintf(b, sizeof b, "%s * float((int(%s) / 2) %% 2)", off, c);
++        else if (mode == 2) snprintf(b, sizeof b, "%s * float(((int(%s) + 1) / 2) %% 2)", off, c);
++        else snprintf(b, sizeof b, "0.0");
++        return std::string(b);
++    };
++    auto clampc = [&](u32 mode, const char *c) {
++        switch (mode) {
++        case 0: g.f("      if (%s > 1.0) %s = 0.0;\n", c, c); break;
++        case 2: g.f("      %s = %s - floor(%s);\n", c, c, c); break;
++        case 3: g.f("      { const int i = int(%s); const float f = %s - float(i); %s = (i %% 2) == 0 ? f : 1.0 - f; }\n", c, c, c); break;
++        case 4: g.f("      %s = %s <= 0.5 ? 0.0 : 1.0;\n", c, c); break;
++        default: g.f("      %s = min(%s, 1.0);\n", c, c); break;
++        }
++    };
++    auto comb = [](u32 m) -> const char * {
++        switch (m) {
++        case 0: return "pu";
++        case 1: return "pu * pu";
++        case 2: return "pv";
++        case 3: return "pv * pv";
++        case 4: return "(pu + pv) * 0.5";
++        case 5: return "(pu * pu + pv * pv) * 0.5";
++        case 6: return "min(sqrt(pu * pu + pv * pv), 1.0)";
++        case 7: return "min(pu, pv)";
++        case 8: return "max(pu, pv)";
++        case 9: return "min(((pu + pv) * 0.5 + sqrt(pu * pu + pv * pv)) * 0.5, 1.0)";
++        default: return "0.0";
++        }
++    };
++    const char *coord = p.coord == 0 ? "c0" : p.coord == 1 ? "c1" : "c2";
++    g.f("    { // procedural texture\n");
++    if (!g.glsl) g.f("      device const float4 *ptp = (device const float4 *)(fogl + 128); device const float4 *ptl = ptp + 2;\n");
++    g.f("      const float4 pp0 = ptp[0], pp1 = ptp[1];  // noise amplitude u, v, phase u, v; frequency u, v, LUT offset, width\n"
++        "      float pu = abs(%s.x), pv = abs(%s.y);\n", coord, coord);
++    g.f("      const float us = %s, vs = %s;\n", shift(p.u_shift, p.u_clamp, "pv").c_str(),
++        shift(p.v_shift, p.v_clamp, "pu").c_str());
++    if (p.noise)
++        g.f("      { const float x = 9.0 * pp1.x * abs(pu + pp0.z), y = 9.0 * pp1.y * abs(pv + pp0.w);\n"
++            "        const int xi = int(x), yi = int(y); const float xf = x - float(xi), yf = y - float(yi);\n"
++            "        const float g0 = pt_rand2d(uint(xi), uint(yi)) * (xf + yf);\n"
++            "        const float g1 = pt_rand2d(uint(xi + 1), uint(yi)) * (xf + yf - 1.0);\n"
++            "        const float g2 = pt_rand2d(uint(xi), uint(yi + 1)) * (xf + yf - 1.0);\n"
++            "        const float g3 = pt_rand2d(uint(xi + 1), uint(yi + 1)) * (xf + yf - 2.0);\n"
++            "        const float xn = ptlut(ptl, 0u, false, xf), yn = ptlut(ptl, 0u, false, yf);\n"
++            "        const float na = g0 * (1.0 - xn) + g1 * xn, nb = g2 * (1.0 - xn) + g3 * xn;\n"
++            "        const float n = na * (1.0 - yn) + nb * yn;\n"
++            "        pu = abs(pu + n * pp0.x); pv = abs(pv + n * pp0.y); }\n");
++    g.f("      pu += us; pv += vs;\n");
++    clampc(p.u_clamp, "pu");
++    clampc(p.v_clamp, "pv");
++    g.f("      float idx = pp1.z + ptlut(ptl, 0u, true, %s) * (pp1.w - 1.0);\n"
++        "      if (isnan(idx) || !(idx >= 0.0)) idx = 0.0; if (idx > 255.0) idx = 255.0;\n",
++        comb(p.color_comb));
++    if (p.filter == 1 || p.filter == 3 || p.filter == 5)
++        g.f("      { const int ii = int(idx); const float fr = idx - float(ii);\n"
++            "        tx3 = uint4(int4(ptl[256 + ii] + fr * ptl[512 + ii]) & int4(255)); }\n");
++    else
++        g.f("      { int ii = int(round(idx)); if (ii > 255) ii = 255; tx3 = uint4(ptl[256 + ii]); }\n");
++    if (p.separate_alpha)
++        g.f("      tx3.a = uint(int(ptlut(ptl, 128u, false, %s) * 255.0)) & 255u;\n", comb(p.alpha_comb));
++    g.f("    }\n");
++}
++
+ }  // namespace
+ 
+ // can the PICA blend / logic op be done by Metal's fixed-function blender?
+@@ -380,6 +468,11 @@
+     put(ds.blend | ds.eq_rgb << 1 | ds.eq_a << 4 | ds.sf_rgb << 8 | ds.df_rgb << 12 | ds.sf_a << 16 |
+         ds.df_a << 20 | ds.logic_op << 24);
+     put(ds.color_mask);
++    if (ds.need_tex[3]) {  // (appended: the keys of draws without a procedural texture are as they were)
++        const ProcTexState &p = ds.proctex;
++        put(1 | p.coord << 1 | p.u_clamp << 3 | p.v_clamp << 6 | p.color_comb << 9 | p.alpha_comb << 13 |
++            p.separate_alpha << 17 | p.noise << 18 | p.u_shift << 19 | p.v_shift << 21 | p.filter << 23);
++    }
+     return k;
+ }
+ 
+@@ -387,7 +480,10 @@
+ // GLSL: the shader's resources (Metal: fs_main's parameters), as vulkan.cpp binds them (set 0)
+ void glsl_resources(Gen &g, const DrawState &ds, const FsOptions &o, bool fetch) {
+     if (ds.need_shade && ds.lighting) g.f("layout(std430, set = 0, binding = 1) readonly buffer Lut { vec2 lut[]; };\n");
+-    if (ds.need_shade && ds.fog) g.f("layout(std430, set = 0, binding = 2) readonly buffer FogLut { vec2 fogl[]; };\n");
++    if (ds.need_shade && ds.need_tex[3])  // (the procedural texture's block: hwshared.h, kProcTexBytes)
++        g.f("layout(std430, set = 0, binding = 2) readonly buffer FogLut { vec2 fogl[128]; vec4 ptp[2]; vec4 ptl[768]; };\n");
++    else if (ds.need_shade && ds.fog)
++        g.f("layout(std430, set = 0, binding = 2) readonly buffer FogLut { vec2 fogl[]; };\n");
+     bool cube = false;
+     for (int i = 0; i < 3; i++)
+         if (ds.need_shade && ds.need_tex[i] && !ds.tex[i].null_tex) {
+@@ -465,6 +561,7 @@
+                 "    else { const float fl = floor(r * 128.0); const int si = int(clamp(fl, -128.0, 127.0)); delta = r * 128.0 - float(si); idx = uint(si) & 255u; }\n"
+                 "    const vec2 e = lut[s * 256u + idx]; return e.x + e.y * delta; }\n"
+                 "#define lutv(L, s, r, a, t) lutv_(s, r, a, t)\n");
++        if (ds.need_shade && ds.need_tex[3]) proctex_helpers(g);
+         g.f("FOut fs_main() {\n    FOut o;\n");
+     } else {
+     g.s = kCommonMSL;
+@@ -479,10 +576,11 @@
+         "    if (absm) { r = two ? abs(r) : max(r, 0.0); const float fl = floor(r * 256.0); idx = uint(clamp(fl, 0.0, 255.0)); delta = r * 256.0 - float(idx); }\n"
+         "    else { const float fl = floor(r * 128.0); const int si = int(clamp(fl, -128.0, 127.0)); delta = r * 128.0 - float(si); idx = uint(si) & 255u; }\n"
+         "    const float2 e = lut[s * 256 + idx]; return e.x + e.y * delta; }\n");
++    if (ds.need_shade && ds.need_tex[3]) proctex_helpers(g);
+     // parameters
+     g.f("fragment FOut fs_main(VOut in [[stage_in]], constant Uni &u [[buffer(0)]]");
+     if (ds.need_shade && ds.lighting) g.f(", device const float2 *lut [[buffer(1)]]");
+-    if (ds.need_shade && ds.fog) g.f(", device const float2 *fogl [[buffer(2)]]");
++    if (ds.need_shade && (ds.fog || ds.need_tex[3])) g.f(", device const float2 *fogl [[buffer(2)]]");
+     bool cube = false;
+     for (int i = 0; i < 3; i++)
+         if (ds.need_shade && ds.need_tex[i] && !ds.tex[i].null_tex) {
+@@ -574,6 +672,7 @@
+         else
+             g.f("      tx%d = tou(sv); }\n", i);
+     }
++    if (ds.need_tex[3]) gen_proctex(g, ds.proctex);
+     if (ds.lighting) gen_lighting(g, ds.light);
+     // texture combiners
+     g.f("    uint4 outc = unpack(u.tevc.x), buf = unpack(u.tevc.y), nxt = unpack(u.tevc.z);\n");
+@@ -742,6 +841,21 @@
+     ds.df_a = w >> 20 & 15;
+     ds.logic_op = w >> 24 & 15;
+     ds.color_mask = get();
++    if (p + 4 <= k.size()) {
++        w = get();
++        ProcTexState &t = ds.proctex;
++        ds.need_tex[3] = t.enabled = w & 1;
++        t.coord = std::min(w >> 1 & 3, 2u);
++        t.u_clamp = w >> 3 & 7;
++        t.v_clamp = w >> 6 & 7;
++        t.color_comb = w >> 9 & 15;
++        t.alpha_comb = w >> 13 & 15;
++        t.separate_alpha = w >> 17 & 1;
++        t.noise = w >> 18 & 1;
++        t.u_shift = w >> 19 & 3;
++        t.v_shift = w >> 21 & 3;
++        t.filter = w >> 23 & 7;
++    }
+     return ds;
+ }
+ 
+--- a/runtime/gpu/hwshared.h
++++ b/runtime/gpu/hwshared.h
+@@ -43,6 +43,14 @@
+ constexpr size_t kUniformAlign = 256;
+ size_t uniform_bytes(const MBatch &mb);
+ 
++// A draw with a procedural texture binds, in the fog LUT's place (GLSL binding 2, Metal buffer 2), a block that
++// starts with the fog LUT (128 float2) and goes on with the procedural texture: 2 float4 of parameters (noise
++// amplitude u, v, phase u, v; noise frequency u, v, LUT offset, LUT width), then 768 float4 of LUTs: [i] noise value,
++// difference, colour map value, difference; [128 + i] alpha map value, difference; [256 + i] colour (bytes r, g, b,
++// a); [512 + i] colour difference (the layout fsgen.cpp's shader reads)
++constexpr size_t kProcTexBytes = sizeof(FogLut) + 16 * (2 + 768);
++void fill_proctex(void *dst, const DrawState &ds);
++
+ // ---- render targets: GPU copies of images in guest memory, kept in step with it. A backend's target derives from
+ // TargetState, adding its textures; the backend keeps its targets in a TargetList.
+ struct TargetState {
+--- a/runtime/gpu/hwshared.cpp
++++ b/runtime/gpu/hwshared.cpp
+@@ -80,10 +80,41 @@
+         const DrawState &ds = *seg.ds;
+         if (ds.lighting && luts.insert(ds.light.luts.get()).second) n += kUniformAlign + sizeof(LightLuts);
+         if (ds.fog && luts.insert(ds.fog_lut.get()).second) n += kUniformAlign + sizeof(FogLut);
++        if (ds.need_shade && ds.need_tex[3]) n += kUniformAlign + kProcTexBytes;  // (at most one per draw)
+     }
+     return n;
+ }
+ 
++void fill_proctex(void *dst, const DrawState &ds) {
++    float *o = (float *)dst;
++    if (ds.fog && ds.fog_lut) memcpy(o, ds.fog_lut->vd, sizeof(FogLut));
++    else memset(o, 0, sizeof(FogLut));
++    o += sizeof(FogLut) / sizeof(float);
++    const ProcTexState &pt = ds.proctex;
++    const float par[8] = {pt.noise_amp_u, pt.noise_amp_v, pt.noise_phase_u, pt.noise_phase_v,
++                          pt.noise_freq_u, pt.noise_freq_v, (float)pt.lut_offset, (float)pt.lut_width};
++    memcpy(o, par, sizeof par);
++    o += 8;
++    const ProcTexLuts &L = *pt.luts;
++    for (u32 i = 0; i < 128; i++) {
++        float *e = o + 4 * i, *a = o + 4 * (128 + i);
++        e[0] = L.noise_v[i];
++        e[1] = L.noise_d[i];
++        e[2] = L.cmap_v[i];
++        e[3] = L.cmap_d[i];
++        a[0] = L.amap_v[i];
++        a[1] = L.amap_d[i];
++        a[2] = a[3] = 0;
++    }
++    for (u32 i = 0; i < 256; i++) {
++        float *c = o + 4 * (256 + i), *d = o + 4 * (512 + i);
++        for (u32 k = 0; k < 4; k++) {
++            c[k] = (float)((L.color[i] >> (8 * k)) & 255);
++            d[k] = (float)L.cdiff[i][k];
++        }
++    }
++}
++
+ LoadAction sync_target(TargetState &r) {
+     LoadAction la;
+     const u8 *p = pptr(r.addr);
+--- a/runtime/gpu/vulkan.cpp
++++ b/runtime/gpu/vulkan.cpp
+@@ -78,7 +78,7 @@
+ std::atomic<u32> want_scale{0};
+ bool active = false, tried = false;
+ bool log_timing = false, eager_writeback = false, dump_shaders = false, sync_shaders = false, verify_keys = false;
+-bool warned_shadow = false, warned_proctex = false, warned_fetch = false;
++bool warned_shadow = false, warned_fetch = false;
+ VkDeviceSize storage_align = 256;  // minStorageBufferOffsetAlignment
+ 
+ #define VK_CHECK(x)                                                                                                    \
+@@ -2610,7 +2610,7 @@
+         bool fetch;  // the shader reads the destination
+         VkRect2D sc;
+         size_t uo, lo = 0, fo = 0;
+-        bool lut = false, fog = false;
++        bool lut = false, fog = false, pt = false;  // pt: binding 2 holds the procedural texture's block (fo)
+         VkImageView tv[3], fv[5];
+         VkSampler sm[3];
+     };
+@@ -2639,10 +2639,6 @@
+             warned_fetch = true;
+             continue;
+         }
+-        if (ds.need_tex[3] && !warned_proctex) {
+-            LOG("gpu vulkan: procedural textures are not supported (texture 3 reads as 0)\n");
+-            warned_proctex = true;
+-        }
+         Prep pr{};
+         pr.seg = &seg;
+         pr.pipe = pipe;
+@@ -2680,6 +2676,11 @@
+             }
+             pr.fog = true;
+         }
++        if (ds.need_shade && ds.need_tex[3]) {
++            pr.fo = ualloc(kProcTexBytes);
++            fill_proctex(ub + pr.fo, ds);
++            pr.pt = true;
++        }
+         for (int k = 0; k < 3; k++) {
+             pr.tv[k] = black->view;
+             pr.sm[k] = dummy_sampler;
+@@ -2915,7 +2916,8 @@
+         put_buf(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, us.buf->b, us.off + pr.uo, sizeof(Uni));
+         if (pr.lut) put_buf(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, us.buf->b, us.off + pr.lo, 24 * 256 * 8);
+         else put_buf(1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, dummy_buf->b, 0, VK_WHOLE_SIZE);
+-        if (pr.fog) put_buf(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, us.buf->b, us.off + pr.fo, 128 * 8);
++        if (pr.pt) put_buf(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, us.buf->b, us.off + pr.fo, kProcTexBytes);
++        else if (pr.fog) put_buf(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, us.buf->b, us.off + pr.fo, 128 * 8);
+         else put_buf(2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, dummy_buf->b, 0, VK_WHOLE_SIZE);
+         for (int k = 0; k < 3; k++) put_img(3 + k, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, pr.tv[k], VK_NULL_HANDLE);
+         for (int k = 0; k < 3; k++) put_img(6 + k, VK_DESCRIPTOR_TYPE_SAMPLER, VK_NULL_HANDLE, pr.sm[k]);
+--- a/runtime/gpu/metal.mm
++++ b/runtime/gpu/metal.mm
+@@ -1523,7 +1523,7 @@
+ DisplayImages<DisplayImage> displays;  // (disp_mtx held)
+ 
+ bool eager_writeback = false;
+-bool warned_shadow = false, warned_proctex = false;
++bool warned_shadow = false;
+ 
+ // ---------------------------------------------------------------- deferred display transfers
+ // A display transfer from a target with GPU work in flight is not waited for: one command buffer encodes the target
+@@ -2183,10 +2183,6 @@
+                 col.skipped++;
+                 continue;
+             }
+-            if (ds.need_tex[3] && !warned_proctex) {
+-                LOG("gpu metal: procedural textures are not supported (texture 3 reads as 0)\n");
+-                warned_proctex = true;
+-            }
+             [re setRenderPipelineState:ps];
+             [re setDepthStencilState:get_dss(ds)];
+             {
+@@ -2241,6 +2237,11 @@
+                 }
+                 [re setFragmentBuffer:ubuf offset:us.off + fo atIndex:2];
+             }
++            if (ds.need_shade && ds.need_tex[3]) {  // the fog LUT and the procedural texture (hwshared.h)
++                const size_t po = ualloc(kProcTexBytes);
++                fill_proctex(ub + po, ds);
++                [re setFragmentBuffer:ubuf offset:us.off + po atIndex:2];
++            }
+             [re setFragmentBuffer:ubuf offset:us.off + uo atIndex:0];
+             // textures
+             if (ds.need_shade) {
