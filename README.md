@@ -21,6 +21,7 @@ screen is redrawn into one picture, as if the game had been made for a single sc
 - **Texture packs.** Azahar / Citra packs (PNG or DDS, as a folder, .zip, .rar or .7z) load at run time; the 4K
   community pack works out of the box.
 - **60 fps.** An experimental setting that runs the game's own logic at 60 (on by default).
+- **Flight speed.** Fly at 100%, 150% or 200% of the normal speed (settings menu); walking in towns is unchanged.
 - **Made for controllers and keyboards.** On-screen prompts follow the device you are using (keyboard, Xbox,
   PlayStation or Nintendo layouts).
 - **Keep your progress.** The builder imports a save from Azahar or Citra.

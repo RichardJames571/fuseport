@@ -236,5 +236,13 @@ set fx = 0x40000000 when fx == 0x3f800000 and fps60 == 0 or fx == 0x3f800000 and
 set astep = 0x3f800000 when fps60 == 0 or mode != 10 and world != 9
 scale 0x5161a0 r0 0x3c 3 50 when fps60 == 1 and mode == 10 or fps60 == 1 and world == 9
 
-
-
+# "Flight speed" setting (100%, 150%, 200%). The area's field movement speed, a float the game copies from the area's
+# record as it loads ([0x6fcb78] + 0x1784 + 0x30, read only by 0x413414): 25 where you fly, 13 in towns, where you
+# walk. Only the flying value is changed (25, 37.5 or 50), so walking stays as it is; each area load puts 25 back,
+# and the rule then sets it again. It is the speed the player's own movement eases towards, so the partner keeps
+# up and other characters are not affected; with 60 fps on the distance per second is the same.
+value flight = runtime flight
+value fspd = u32 0x6fcb78 > 0x17b4
+set fspd = 0x41c80000 when flight == 0 and fspd == 0x42160000 or flight == 0 and fspd == 0x42480000
+set fspd = 0x42160000 when flight == 1 and fspd == 0x41c80000 or flight == 1 and fspd == 0x42480000
+set fspd = 0x42480000 when flight == 2 and fspd == 0x41c80000 or flight == 2 and fspd == 0x42160000

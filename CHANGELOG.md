@@ -18,6 +18,8 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
   are clear.
 - Field: no more brief two-screen flash as a battle starts, and no black box in the minimap corner as a dialogue
   opens.
+- Settings: "Flight speed" (100%, 150%, 200%) makes flying faster; walking in towns and other characters are
+  unchanged, and it works with 60 fps on or off.
 
 ## 0.1.1
 
