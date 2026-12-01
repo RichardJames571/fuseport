@@ -1,0 +1,72 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "fuseport",
+  "repo": "RichardJames571/fuseport",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your decrypted dump of Dragon Ball Fusions, USA release (.3ds or .cci).",
+      "formats": [{ "type": "file", "extensions": ["3ds", "cci", "cia"] }]
+    },
+    {
+      "id": "update",
+      "label": "Its decrypted 2.2.0 update (.cia).",
+      "role": "update",
+      "formats": [{ "type": "file", "extensions": ["cia"] }]
+    }
+  ],
+  "start": {
+    "program": ["fuseport/fuseport.exe"]
+  },
+  "prepare": {
+    "program": ["builder/launcher_setup.bat"],
+    "label": "Building the game from your copy (once; about 10 minutes)",
+    "env": { "FUSEPORT_GAME": "{input:game}", "FUSEPORT_UPDATE": "{input:update}" },
+    "done": ["{install}/fuseport/build/built.json"],
+    "keeps_copy": true
+  },
+  "saves": [
+    "{install}/fuseport/save/00040000001aa900/savedata",
+    "{install}/fuseport/save/00040000001aa900/savedata.format"
+  ],
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [{ "path": "{install}/fuseport/save/00040000001aa900/settings.ini" }],
+      "new": { "fps60": "1", "outlines": "0" }
+    }
+  ],
+  "settings": [
+    {
+      "id": "fps60", "label": "60 fps",
+      "help": "Runs the game at 60 frames a second instead of 30. Experimental.",
+      "choices": [
+        { "label": "On", "set": { "fps60": "1" } },
+        { "label": "Off", "set": { "fps60": "0" } }
+      ],
+      "defaults": { "fps60": "1" }
+    },
+    {
+      "id": "outlines", "label": "Outlines",
+      "help": "The dark outlines around characters, as on the 3DS.",
+      "choices": [
+        { "label": "Off", "set": { "outlines": "0" } },
+        { "label": "On", "set": { "outlines": "1" } }
+      ],
+      "defaults": { "outlines": "0" }
+    }
+  ],
+  "folders": {
+    "game": [{ "path": "{install}/fuseport" }],
+    "saves": [{ "path": "{install}/fuseport/save/00040000001aa900" }],
+    "logs": [{ "path": "{install}/fuseport/save/00040000001aa900" }]
+  },
+  "actions": [
+    { "id": "saves", "label": "Saves", "help": "Your save, settings and the game's log.", "open": "saves" }
+  ],
+  "system": {
+    "windows": { "version": "10", "graphics": { "vulkan": "1.1" } }
+  }
+}

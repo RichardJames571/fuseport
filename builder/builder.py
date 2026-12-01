@@ -66,12 +66,28 @@ def say(msg):
 STEP_TIMES = []  # (step name, seconds) of this run, for the summary at the end of builder.log
 _step_at = [None, None]
 
+# --prepare (RecompLauncher's setup step, run with no window): besides the usual lines, "progress <0..1> <text>" lines,
+# which the launcher shows as a bar. The build's five steps share the bar after the tools (builder\launcher_setup.ps1
+# prints 0 to 0.1 while it gets Python and the compiler), each its own slice of it.
+PROGRESS = [False]
+SLICES = {1: (0.10, 0.18), 2: (0.18, 0.30), 3: (0.30, 0.92), 4: (0.92, 0.97), 5: (0.97, 1.0)}
+_slice = [(0.0, 1.0)]
+
+
+def progress(frac, msg):
+    """A progress line for the launcher: frac is how far into the current step (0..1)."""
+    if PROGRESS[0]:
+        lo, hi = _slice[0]
+        print(f"progress {lo + (hi - lo) * max(0.0, min(1.0, frac)):.3f} {msg}", flush=True)
+
 
 def step(n, total, msg):
     now = time.time()
     if _step_at[0]:
         STEP_TIMES.append((_step_at[0], now - _step_at[1]))
     _step_at[:] = [msg, now]
+    _slice[0] = SLICES.get(n, (0.0, 1.0))
+    progress(0, msg)
     say(f"\n[{n}/{total}] {msg}")
     log_only(f"# {time.strftime('%H:%M:%S')} step {n} starts")
 
@@ -249,6 +265,17 @@ def extract(base, update, game_dir, work):
         json.dump({"base": file_id(base), "update": file_id(update)}, f)
 
 
+def same_dump(work, base, update):
+    """Whether the last extraction was from these files (or no files are given: built again from what it kept)."""
+    if not (base and update):
+        return True
+    try:
+        with open(os.path.join(work, "extract.json")) as f:
+            return json.load(f) == {"base": file_id(os.path.abspath(base)), "update": file_id(os.path.abspath(update))}
+    except (OSError, ValueError):
+        return False
+
+
 def translate(game_dir, gen_dir):
     stamp = os.path.join(gen_dir, "builder.json")
     want = {"code": sha256(os.path.join(game_dir, "code.bin")), "dispatched": sha256(os.path.join(HERE, "dispatched.txt")),
@@ -351,6 +378,7 @@ def compile_all(cc, gen_dir, obj_dir, jobs):
             done += 1
             if done % 4 == 0 or done == len(todo):
                 say(f"  {done}/{len(todo)} ({int(time.time() - t0)} s)")
+                progress(done / len(todo), f"Compiling it ({done} of {len(todo)} files)")
     finally:  # (on an error, the files not started yet are dropped instead of all being compiled first)
         ex.shutdown(wait=True, cancel_futures=True)
         took.sort(reverse=True)
@@ -430,6 +458,13 @@ def version_key(v):
     return tuple(nums)
 
 
+def launcher_managed():
+    """Whether RecompLauncher installed this release (it starts us with RECOMPLAUNCHER=1, and keeps its recompdata
+    folder in the release folder). It installs and updates the game itself, so this release never replaces itself
+    then: a self-update would put files under the launcher and break its version tracking."""
+    return os.environ.get("RECOMPLAUNCHER") == "1" or os.path.isdir(os.path.join(RELEASE, "recompdata"))
+
+
 def latest():
     import urllib.request
     req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/latest",
@@ -437,12 +472,16 @@ def latest():
     with urllib.request.urlopen(req, timeout=15) as r:
         rel = json.load(r)
     for asset in rel.get("assets", []):
-        if asset["name"].endswith("-windows.zip"):
+        name = asset["name"].lower()  # (fuseport-0.1.0-windows.zip; from 0.1.1 fuseport-v0.1.1-x64-windows.zip)
+        if name.endswith(".zip") and "windows" in name and "source" not in name:
             return rel["tag_name"], asset
     raise RuntimeError("the newest release has no Windows zip")
 
 
 def check_update():
+    if launcher_managed():
+        say(f"  RecompLauncher keeps this up to date ({version()})")
+        return 0
     try:
         tag, _ = latest()
     except Exception as e:
@@ -461,6 +500,9 @@ def check_update():
 def self_update():
     import urllib.request
     import zipfile
+    if launcher_managed():
+        say("RecompLauncher installed this copy and keeps it up to date: update it there.")
+        return 1
     try:
         tag, asset = latest()
     except Exception as e:
@@ -749,6 +791,8 @@ def main():
     ap.add_argument("--tools", default=os.path.join(RELEASE, "tools"), help="where llvm-mingw is")
     ap.add_argument("--cc", help="the compiler (x86_64-w64-mingw32-clang.exe); found in --tools if not given")
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 1))
+    ap.add_argument("--prepare", action="store_true",
+                    help="RecompLauncher's setup step: no questions, progress lines, nothing done if already built")
     a = ap.parse_args()
     if a.check_update:
         return check_update()
@@ -765,6 +809,22 @@ def main():
         return import_save(a.import_save, out)
     if a.status:
         return 0 if is_current(out) else 1
+    if a.prepare:
+        PROGRESS[0] = True
+        if not a.base:
+            # (built again without the copy, from what the last build extracted: the launcher leaves out the game's
+            # argument then, and the update alone is no use)
+            a.update = None
+        if is_current(out) and same_dump(os.path.join(out, "build"), a.base, a.update):
+            say("The game is already built from this copy and this release.")
+            print("progress 1 Already built", flush=True)
+            return 0
+    for p, what in ((a.base, "game"), (a.update, "update")):  # (before anything is undone: a wrong path changes nothing)
+        if p and not os.path.isfile(p):
+            say(f"\nBUILD FAILED: the {what} file is not there: {p}")
+            if a.prepare:
+                say(f"Setup failed: the {what} file is not there: {p}")
+            return 1
     try:
         os.remove(os.path.join(out, "build", "built.json"))  # (until this build is through)
     except OSError:
@@ -802,8 +862,12 @@ def main():
         import traceback
         log_only("# " + traceback.format_exc().replace("\n", "\n# "))
         log_summary(t0, "failed")
+        if PROGRESS[0]:  # (the launcher shows the last lines: the reason, in one line, goes last)
+            say("Setup failed: " + (str(e).splitlines() or ["unknown error"])[0])
         return 1
     log_summary(t0, "done")
+    if PROGRESS[0]:
+        print("progress 1 Built", flush=True)
     say(f"\nDone in {int(time.time() - t0) // 60} min. The game is in {out}: start fuseport.exe.")
     say("(The build folder in it can be deleted to save space; keeping it makes the next build faster.)")
     return 0

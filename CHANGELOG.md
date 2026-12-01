@@ -2,6 +2,14 @@
 
 Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
+## 0.1.1
+
+- RecompLauncher support: `recomplauncher.json` in the release. The launcher asks for your game and update, builds
+  the game with a windowless setup step (`builder\launcher_setup.bat`, the same build as the builder's), starts it,
+  backs up its saves and shows the 60 fps and outlines settings on the game's page. A copy installed by the launcher
+  never updates itself; the launcher does.
+- The release zip is now named `fuseport-vX.Y.Z-x64-windows.zip`.
+
 ## 0.1.0 (first release)
 
 - Builder: a step-by-step window (game and update, texture pack, save import, build) that makes the game from your

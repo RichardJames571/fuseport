@@ -48,6 +48,9 @@ cp "$R"/tools/recomp/*.py "$OUT/builder/recomp/tools/recomp/"
 touch "$OUT/builder/recomp/tools/__init__.py"
 # this edition: the builder, its profile, the hooked functions, the button prompts (drawn from scratch)
 cp "$HERE/builder/builder.py" "$OUT/builder/"
+# RecompLauncher: its manifest at the top of the zip, next to FuseportBuilder.exe, and its windowless setup step
+cp "$HERE/recomplauncher.json" "$OUT/"
+cp "$HERE/builder/launcher_setup.bat" "$HERE/builder/launcher_setup.ps1" "$OUT/builder/"
 cp "$HERE/games/dispatched.txt" "$OUT/builder/dispatched.txt"
 cp "$HERE/profiles/00040000001aa900/profile.txt" "$OUT/builder/profile.txt"
 python3 "$HERE/tools/make_glyphs.py" > /dev/null
@@ -103,12 +106,15 @@ cp "$HERE/tools/fonts/Inter-OFL.txt" "$OUT/licenses/Inter-OFL-1.1.txt"
 } > "$OUT/licenses/third-party.txt"
 
 # checks: nothing from the game, no generated code, no personal data
-for f in FuseportBuilder.exe builder/ui/builder.rml builder/ui/builder.rcss builder/ui/fonts/Inter-Regular.otf \
+for f in FuseportBuilder.exe recomplauncher.json builder/launcher_setup.bat builder/launcher_setup.ps1 builder/ui/builder.rml builder/ui/builder.rcss builder/ui/fonts/Inter-Regular.otf \
          builder/builder.py builder/recomp/tools/extract.py builder/recomp/tools/ctrcrypto.py \
          builder/recomp/tools/__init__.py builder/recomp/tools/recomp/__init__.py builder/recomp/tools/recomp/gen.py \
          builder/include/cpu.h builder/lib/libfuseport.dll.a builder/game_module.def version.txt; do
   [ -f "$OUT/$f" ] || { echo "release check failed: $f is missing" >&2; exit 1; }
 done
+if [ -e "$OUT/fuseport" ]; then  # (the game is built there on the player's PC; a release must not ship that folder)
+  echo "release check failed: $OUT/fuseport exists" >&2; exit 1
+fi
 if find "$OUT" -iname '*.bin' -o -iname 'code_*.c' -o -iname 'table.c' -o -iname '*.3ds' -o -iname '*.cia' -o -iname 'romfs*' \
    | grep -q .; then
   echo "release check failed: game data or generated code in $OUT" >&2; exit 1
@@ -124,5 +130,8 @@ if strings "$OUT/builder/app/fuseport.exe" | grep -q 'f_00100000'; then
   echo "release check failed: the app contains game code" >&2; exit 1
 fi
 python3 "$HERE/tools/audit.py" --dir "$OUT"
-(cd "$W/release" && rm -f "fuseport-$VERSION-windows.zip" && zip -qr "fuseport-$VERSION-windows.zip" "fuseport-$VERSION-windows")
-echo "release: $W/release/fuseport-$VERSION-windows.zip"
+# the zip's name has the version, the processor and the system (what RecompLauncher picks a file by), and ends in
+# -windows.zip, which the builders of 0.1.0 look for when they check for updates
+ZIP="fuseport-v$VERSION-x64-windows.zip"
+(cd "$W/release" && rm -f "$ZIP" && zip -qr "$ZIP" "fuseport-$VERSION-windows")
+echo "release: $W/release/$ZIP"

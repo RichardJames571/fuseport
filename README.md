@@ -1,5 +1,7 @@
 # fuseport
 
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 **Dragon Ball Fusions, rebuilt for PC as a single-screen definitive edition.**
 
 fuseport is a native PC recompilation of Dragon Ball Fusions (Nintendo 3DS). It is an attempt at making a definitive
@@ -36,6 +38,10 @@ it into the PC game on your machine.
    The first build downloads its compiler once (about 180 MB, checked against pinned SHA-256s) and takes a few
    minutes; later builds only redo what changed.
 4. Play `fuseport\fuseport.exe`. Saves live in `fuseport\save`.
+
+**With RecompLauncher:** install fuseport there, pick your game and update on its setup screen, and it builds the
+game for you (the same build, without the builder's window) and keeps it up to date; 60 fps and outlines are on the
+game's page. The launcher then handles updates, so the builder's own update check stays off in that copy.
 
 The builder checks for new releases when it starts, updates itself and rebuilds only what changed, keeping your
 tools, game and saves. The full player guide ships in the zip as `README.txt` (`builder/README.txt` here).
