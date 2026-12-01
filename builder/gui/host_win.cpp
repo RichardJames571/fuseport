@@ -406,11 +406,7 @@ static bool download(const std::wstring &url, const std::wstring &file,
 bool fetch_zip(const std::string &url, const char *want_sum, const std::string &inner, const std::string &final_dir,
                const std::function<void(uint64_t, uint64_t)> &progress, Stop &stop, std::string &error) {
     const std::wstring tools = g_root + L"\\tools", zip = tools + L"\\download.zip", tmp = tools + L"\\unpack.tmp";
-    const std::wstring tar = sys32(L"tar.exe");
-    if (!wexists(tar)) {
-        error = "this needs Windows 10 (version 1803 or newer) or Windows 11, which come with tar";
-        return false;
-    }
+    const std::wstring tar = sys32(L"tar.exe");  // (Windows 10 1803 and newer; PowerShell below if it is missing)
     CreateDirectoryW(tools.c_str(), nullptr);
     DeleteFileW(zip.c_str());
     log("  downloading " + url);
@@ -445,12 +441,27 @@ bool fetch_zip(const std::string &url, const char *want_sum, const std::string &
         return false;
     }
     // (tar is given a path relative to its working folder: it may not take non-ASCII ones)
-    const int r = run({narrow(tar), "-xf", "..\\download.zip"}, narrow(tmp), [](const std::string &l) { log("  " + l); },
-                      stop);
+    static const bool test_no_tar = getenv("FUSEPORT_TEST_NO_TAR") != nullptr;  // (tests: the PowerShell way)
+    int r = wexists(tar) && !test_no_tar ? run({narrow(tar), "-xf", "..\\download.zip"}, narrow(tmp),
+                                              [](const std::string &l) { log("  " + l); }, stop)
+                                        : -1;
+    // tar fails on some PCs ("unpacking failed" for players with antivirus off too): then .NET's own zip reader,
+    // through PowerShell, into a fresh scratch folder
+    if (r && r != CANCELLED) {
+        log("  tar could not unpack it (exit " + std::to_string(r) + "), trying PowerShell");
+        const std::wstring ps = sys32(L"WindowsPowerShell\\v1.0\\powershell.exe");
+        if (wexists(ps) && remove_tree(tmp) && CreateDirectoryW(tmp.c_str(), nullptr)) {
+            r = run({narrow(ps), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command",
+                     "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; "
+                     "[System.IO.Compression.ZipFile]::ExtractToDirectory('..\\download.zip', '.')"},
+                    narrow(tmp), [](const std::string &l) { log("  " + l); }, stop);
+            if (r && r != CANCELLED) log("  PowerShell could not unpack it either (exit " + std::to_string(r) + ")");
+        }
+    }
     DeleteFileW(zip.c_str());
     const std::wstring src = inner.empty() ? tmp : tmp + L"\\" + widen(inner), dst = widen(final_dir);
     if (r || !wexists(src)) {
-        error = r == CANCELLED ? "stopped" : "unpacking failed";
+        error = r == CANCELLED ? "stopped" : "unpacking failed, details in builder.log";
         remove_tree(tmp);
         return false;
     }
