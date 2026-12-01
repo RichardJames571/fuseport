@@ -235,7 +235,16 @@
  }
 --- a/runtime/profile.cpp
 +++ b/runtime/profile.cpp
-@@ -48,8 +48,8 @@
+@@ -39,6 +39,8 @@
+ //       or a bar it alone has), "fps60" is 1
+ //       while the user's "60 fps" setting is on (the setting shows for the games whose profile reads it: the
+ //       profile's "set" lines then change the game's own frame rate).
++//       "flight" is the user's "Flight speed" setting: 0 (100%), 1 (150%) or 2 (200%); the row shows for the games
++//       whose profile reads it.
+ //   set <value> = <number> [when <condition>]
+ //       Writes the number to the value's place in guest memory every frame while the condition holds (data
+ //       changes only: e.g. a layout pane's visible flag).
+@@ -48,8 +50,8 @@
  //       distance a game moves its characters each frame, halved while it runs at twice its frame rate. Up to
  //       eight dispatch hooks in all (rt_add_dispatch_hook).
  //   focus top|bottom|both|panel [after <frames>] [when <condition>]
@@ -246,7 +255,7 @@
  //       screen with the bottom one shown beside it (picture in picture). "panel": in the single-screen layouts,
  //       the bottom screen over the top one, as a card over the dimmed picture (or floating on its own
  //       transparency when its background is hidden, see "set"), nothing when it shows nothing. "after": the
-@@ -141,17 +141,30 @@
+@@ -141,17 +143,30 @@
  //       In the single-screen layouts, that part of the bottom screen (its pixels) is drawn over the top screen at
  //       that place of its 400x240, that wide ("round": as a disc, opaque), while the condition holds: a battle's
  //       bars and radar as a HUD. While any piece shows, the bottom screen does not show in the corner.
@@ -281,7 +290,7 @@
  //   uipatch <function> <names> <index> <object> <offset> <value>
  //       A change to the game's own 2D layout data as it builds a layout object: on entering <function> (the
  //       game's object builder: r0 the layout, r1 the object's data), when the object's name (string number
-@@ -205,6 +218,14 @@
+@@ -205,6 +220,14 @@
  //   show <icon> at <x> <y> [when <condition>]
  //   button tap <x> <y> [when <condition>]
  //       What the HUD action button (keyboard E, gamepad left stick click) does: tap the bottom screen there.
@@ -296,7 +305,7 @@
  //   keyboard [when <condition>]
  //       When the game's own keyboard is on the bottom screen: the Mac's keyboard then types by tapping its keys.
  //   key <characters | space | backspace | shift | enter | escape> at <x> <y> [step <dx>]
-@@ -228,7 +249,9 @@
+@@ -228,7 +251,9 @@
  #include <cctype>
  #include <cmath>
  #include <fstream>
@@ -306,7 +315,7 @@
  #include <mutex>
  #include <sstream>
  
-@@ -301,14 +324,21 @@
+@@ -301,14 +326,21 @@
  std::vector<Icon> icon_list;
  std::vector<Button> buttons;
  int keyboard_cond = -2;  // -2: no keyboard
@@ -331,7 +340,7 @@
  std::vector<UiNode> ui_nodes;
  std::vector<UiTopRoot> ui_top_roots;  // placed roots (game thread adds, the frontend's update reads)
  std::mutex ui_top_roots_m;
-@@ -747,15 +777,17 @@
+@@ -747,15 +779,17 @@
          size_t n = t.size();
          for (size_t i = 3; i < t.size(); i++)
              if (t[i] == "hide") n = i;
@@ -354,7 +363,7 @@
                  return false;
              }
              if ((r.hide = when(t, n + 1, err)) < 0) {
-@@ -767,12 +799,38 @@
+@@ -767,12 +801,38 @@
          return true;
      }
      if (d == "uinode") {
@@ -397,7 +406,7 @@
          return true;
      }
      if (d == "uihide") {  // a node of a "uitop" layout that is never drawn (the rest of the layout is)
-@@ -1350,6 +1408,20 @@
+@@ -1350,6 +1410,20 @@
          buttons.push_back(b);
          return true;
      }
@@ -418,7 +427,7 @@
      if (d == "keyboard") {
          keyboard_cond = when(t, 1, err);
          return keyboard_cond != -2;
-@@ -1393,17 +1465,26 @@
+@@ -1393,17 +1467,26 @@
  // The loader takes the screen as r3 bit 24 (0x01000000: the bottom one), the two words on the stack (1, 1 for the
  // bottom) and its size in s0, s1: a bottom-screen layout named in the rule is loaded for the top screen instead.
  // a layout's node by name (+0x18; links as in ui_top_show below), 0 if none
@@ -449,7 +458,7 @@
  }
  
  void ui_top_hook(CPU *c) {
-@@ -1415,22 +1496,26 @@
+@@ -1415,22 +1498,26 @@
          const bool prefix = !r.file.empty() && r.file.back() == '*';
          const u32 len = (u32)r.file.size() + (prefix ? -1 : 1);
          if (!kernel::guest_readable(name, len) || memcmp(g_mem + name, r.file.c_str(), len)) continue;
@@ -485,7 +494,7 @@
          inside = true;
          const u32 layout = c->r[0];
          const u32 result = rt_guest_call(c, pc, c->r[0], c->r[1], c->r[2], c->r[3]);
-@@ -1452,8 +1537,8 @@
+@@ -1452,8 +1539,8 @@
                  if (!n || !kernel::guest_readable(n, 0x1a8)) continue;
                  float f[6];
                  memcpy(f, g_mem + n + 0x68, 16), memcpy(f + 4, g_mem + n + 0x78, 8);
@@ -496,7 +505,7 @@
                  if (const u32 next = r32(n + 0xc); next && n != root) todo.push_back({next - 4, depth});
                  if (const u32 child = r32(n + 8)) todo.push_back({child - 4, depth + 1});
              }
-@@ -1468,25 +1553,43 @@
+@@ -1468,25 +1555,43 @@
              ui_top_roots.push_back({root, r32(root), (size_t)(&r - ui_tops.data())});
          }
          for (const UiNode *n : nodes) {
@@ -546,7 +555,7 @@
          c->r[0] = result;
          c->pc = c->r[14];
          return;
-@@ -1640,6 +1743,8 @@
+@@ -1640,6 +1745,8 @@
              }
      }
      if (path.empty()) return false;
@@ -555,7 +564,7 @@
      std::ifstream in(path);
      if (!in) {
          LOG("[profile] cannot read %s\n", path.c_str());
-@@ -1680,13 +1785,14 @@
+@@ -1680,13 +1787,14 @@
  }
  
  bool loaded() { return is_loaded; }
@@ -571,7 +580,7 @@
      struct Item { u32 node; bool parent_visible; };
      std::vector<Item> todo{{root, true}};
      for (int count = 0; !todo.empty() && count < 4096; count++) {
-@@ -1695,7 +1801,8 @@
+@@ -1695,7 +1803,8 @@
          if (!kernel::guest_readable(it.node, 0x1a8)) continue;
          if (it.node == root) {  // the root's own flag too, for while the game is still updating the layout
              const u8 own = g_mem[root + 0x170];
@@ -581,7 +590,7 @@
          }
          const bool visible = show && it.parent_visible && (g_mem[it.node + 0x170] & 1);
          const u8 f = g_mem[it.node + 0x1a4];
-@@ -1778,11 +1885,55 @@
+@@ -1778,11 +1887,55 @@
                  continue;
              }
              const bool hide = cond(ui_tops[u.rule].hide);
@@ -638,7 +647,7 @@
      if (!keyblack_rules.empty()) {
          bool on = false;
          for (int c : keyblack_rules) on |= c < 0 || conds[c].state;
-@@ -1953,6 +2104,18 @@
+@@ -1953,6 +2106,18 @@
      a = values[i].at;
      return true;
  }
