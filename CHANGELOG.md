@@ -23,6 +23,12 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
   "Back" label beside every B button, Options' help line and mission bar no longer cut off.
 - An Xbox button icon no longer generated was still shipped; removed.
 - One screen: the Clothing Shop (both of its lists beside the character, above Current Energy).
+- One screen: the Special Move Learning Machine, Team Edit (with Switch Chara.), Dragon Ball History, the Changing
+  Room (parts, outfits and colours; new-game character creation is unchanged), the Adventure Bonus cards and the
+  Tips list, all drawn by the game on the top screen and polished to the pause menu's standard.
+- Profiles: `uitop ... only when <condition>` moves a layout only when the condition holds as it loads (for pages a
+  town menu shares with the new-game screens).
+- Tests: the Clock setting's offset now also applies in deterministic test runs, so once-a-day menus can be reopened.
 - Photo Fusions no longer stops with a fatal error: the game gets a working camera service. The camera view opens
   (a plain grey picture, as there is no camera), but a portrait can't be taken yet.
 - Tests: live `CALL` / `PEEK` commands (RECOMP_LIVE) run a game function from a test, used to open any town

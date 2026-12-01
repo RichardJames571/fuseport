@@ -37,12 +37,32 @@ value opt = runtime uitop28
 value team = runtime uitop31
 value shop = runtime uitop32
 value shopl = runtime uitop35
+value gasha = runtime uitop38
+value gres = runtime uitop40
+value tedit = runtime uitop42
+value teditb = runtime uitop43
+value tsw = runtime uitop44
+value loc = runtime uitop45
+value loct = runtime uitop47
+value chg = runtime uitop48
+value chgl = runtime uitop50
+value chgc = runtime uitop52
+value bonus = runtime uitop54
+value bonusi = runtime uitop56
+value tips = runtime uitop57
 focus top when bblack >= 97
 focus top when world == 9 and choice == 1
 # the Save menu and its question box, drawn on the top screen over the field (rules at the end of the uitop rules)
 focus top when world == 9 and smenu == 1
 # the Clothing Shop (rules with its uitop rules)
 focus top when world == 9 and shop == 1 or world == 9 and shopl == 1
+focus top when world == 9 and chg == 1 or world == 9 and chgl == 1 or world == 9 and chgc == 1
+focus top when world == 9 and bonus == 1 or world == 9 and bonusi == 1
+focus top when world == 9 and tips == 1
+# the Special Move Learning Machine (rules with its uitop rules), also while its result is up
+focus top when world == 9 and gasha == 1 or world == 9 and gres == 1
+# Team Edit and its Switch Chara. page (rules with their uitop rules)
+focus top when world == 9 and tedit == 1 or world == 9 and teditb == 1 or world == 9 and tsw == 1
 # Title screen: the game shows its logo (top) and the Main Menu (bottom) at once. Here the logo comes first, alone,
 # with "Press [Start] to start" under it; the game gets no input until Start is pressed (startgate), then the Main
 # Menu fills the window. Told by two points of the logo (the red D and the orange of "BALL"); armed again once an
@@ -489,9 +509,241 @@ uinode shop_cos02_b.bl Part_button_back01 -321.2 120.3
 image ui/back_label.png at 35 217.5 27.6 when shop == 1 and smsg == 0 or shopl == 1 and smsg == 0
 # the character 25 to the left, clear of the lists (its hands then end at about x 222)
 uinode charamake_cos_t.bl Null_model_char -25 0 when shop == 1 or shopl == 1
+# Special Move Learning Machine: one screen. The top screen keeps the machine's own picture (title top left, Current
+# Energy down the left, Play Coins bottom middle, the yellow dragon window, the field behind); the bottom screen's two
+# lists (Spend Energy, Spend Play Coins) go to the right of the energy list, under the title, at 0.7, with their help
+# line ("Spend either Energy or Play Coins.") above them. "gasha" is 1 while the lists are up.
+# Measured on the top screen: title x 11-377, y ~8-34; the energy bars x 9-209, y 93-233 ("Current Energy" y ~93-106);
+# Play Coins x 223-327, y 191-231.
+# The lists (gasya_b): List_energy at -3,9 and List_gamecoin at -3,103, each with its heading at -22.5,-69 (text from
+# x -125.5) and rows (220x30, cursor frame 252x60) at -52, -20; scroll bars at 123.5. So x -129 (frame) .. 130.5
+# (scroll bar), y -70 (first heading) .. 113 (last row's frame). At 0.7 with the root at 306.5,112: x 216-398 (rows
+# 227-381), y 63-191: "Spend Energy" y ~59-67, its rows y 71-92 and 94-115, "Spend Play Coins" y ~132-139, its rows
+# 137-158 and 159-181 (frames to 191), above Play Coins (191) and right of the energy bars (209).
+# Row text at 0.7.
+uitop 0x3fd2e4 gasya_b.bl 306.5 112 0.7 hide when gres == 1
+uitop 0x3fd2e4 gasya_l2_b.bl 306.5 112 0.7 hide when gres == 1
+# the bottom screen's dragon window (3D models) and its heading's star burst are not drawn (the heading text itself
+# is hidden by the game here; only the help line shows)
+uihide gasya_l2_b.bl Part_window_dra01 Null_midasi_back
+# The help line: drawn from about 5 right of Null_0 (as Options' measured), 278 wide at full size (shot: bottom x
+# 15-293). Made 0.85 of its size (its two boxes keep their left ends: 145 x 0.85 = 123.25, 137.5 x 0.85 = 116.9), so
+# 278 x 0.85 x 0.7 = 165 on the screen; Null_0 at -111.4,-94.3: x 306.5 + (-111.4 + 5) x 0.7 = 232 to 397, y 112 -
+# 94.3 x 0.7 = 46 (~42-50): under the title, above "Spend Energy" (59).
+uinode gasya_l2_b.bl Null_0 -111.4 -94.3
+uinode gasya_l2_b.bl Text_help_1 123.25 0 0.85
+uinode gasya_l2_b.bl Text_help_0 116.9 0 0.85
+# Back (at -185.5,103 inside Part_button_back01: x 0-29, y 206-240, on the Green Energy bar) to the bottom right,
+# right of Play Coins: button centre at screen 348,220 = root (348 - 306.5)/0.7 = 59.3, (220 - 112)/0.7 = 154.3, so
+# the part moved by 244.8,51.3 (button x 338-358, y 208-232); "Back" beside it (20.5 right of the centre and 5.5
+# above it at full size, x 0.7: 362.4,216.2; x 362-382), not while a message box is up
+uinode gasya_b.bl Part_button_back01 244.8 51.3
+image ui/back_label.png at 362.4 216.2 20 when gasha == 1 and smsg == 0
+# The result (the move just learnt, gasya02_t, on the top screen): kept, so the lists can stand aside while it is
+# shown ("gres"); the game draws it where it always does.
+uitop 0x3fd2e4 gasya02_t.bl keep
+# (The machine's first-time talk -- "This is a super cool machine my mom built..." -- is msg_com02_left01_tb loaded
+# for the bottom screen: the existing rule 13 already brings it to the top screen, x 56-343, y 155-238, over the
+# lower rows and the energy list while it is up. A speaker on the right uses msg_com02_right01_tb, which no rule moves
+# yet: see the optional rule below.)
 # after a battle, the EXP screens (bottom) over the victory pose (top): header top left, the team's cards bottom right,
 # the reserve bar under them, Next / Skip top right. Told by the red star corner of the bottom screen, while the top
 # one is not the Results card (that one is laid out below).
+# Team Edit: one screen. The top screen keeps the game's own picture (the field behind, "Team Edit" top left, the
+# chosen team's five cards on their yellow band); the band is made 0.9 of its size, its bottom edge where it was, and
+# the bottom screen's team list (Adventure Mode Only: Team A-D, Multiplayer Mode Only: Team E-H) goes in the top right,
+# between the X / Y tabs and the band, at 0.58. Back (bottom left), Choose (bottom right) and the X / Y tabs (top
+# right) are full size where the 3DS has them. "tedit" is 1 while the list is up ("teditb" for its twin team01b_b).
+#
+# The band (arena_team_t Part_team01, at 0,52: band 400x96, so y 124.5-219.5; cards y 131-213; the "Team A" label at
+# -142,-61 of it, screen x 8, y 111) at 0.9 at 0,56.3 (centre y 176.3): band y 176.3 -/+ 43.2 = 133.1-219.5 (its
+# bottom line where it was), cards (List_char01 at 2,-5 of it; cards at y 0 / 10 of that, 50x72) x 200 + 0.9 x
+# (-131..135) = 82-321.5, y 176.3 + 0.9 x (-41..41) = 139.4-213.2; "Leader" (-104,44 of it) at 106,216 as before;
+# "Team A" from x 200 - 0.9 x 192 = 27, y 121 (above the band's top line). Only while Team Edit's list is up: the same
+# layout is the top screen of the Colosseum's pages (arena_tnm, arena_btl) and the network team pick.
+uitop 0x3fd2e4 arena_team_t.bl keep
+uinode arena_team_t.bl Part_team01 0 56.3 0.9 when tedit == 1 or teditb == 1
+# The list (team01a_b), whole layout at 0.58, root at 315,76. Its parts (measured in the bottom shot, the game moves
+# the two headings from where the file has them): "Adventure Mode Only" at y -73 (text from x -150), buttons 137x30
+# (cursor frame 169x60) at x -/+73.5, y -49, -17; "Multiplayer Mode Only" at y 16; buttons at y 40, 72. So x -142..142
+# (buttons), y -80 (first heading's top) .. 87 (last row). On the screen: x 315 - 0.58 x 142 = 232.6 to 397.4 (frames
+# 223-407, clipped), headings from x 228; "Adventure Mode Only" y ~30-38, rows y 39-56 / 57-75, "Multiplayer Mode
+# Only" y ~81-89, rows y 90-108 / 109-127 (the selected row's frame to 135): under the tabs (y 0-28), above the band's
+# top line (133). Button text at 0.58 (the Clothing Shop's is 0.6). The left of that strip (x 0-222, y 35-125) is the
+# field and "Team A", as on the 3DS top screen.
+uitop 0x3fd2e4 team01a_b.bl 315 76 0.58
+uitop 0x3fd2e4 team01b_b.bl 315 76 0.58
+# Back, the X / Y tabs and Choose brought back to full size, where a root at 200,120 at 1 would put them: each part
+# (400x240 at 0,0) placed at ((200 - 315) / 0.58, (120 - 76) / 0.58) = -198.276,75.862 at 1 / 0.58 = 1.724138, so a
+# point x of it is drawn at 315 + 0.58 x -198.276 + x = 200 + x. Back x 0-29, y 206-240 (Button_0 at -185.5,103);
+# the tabs (88x38 at 64 and 156, y -111) x 220-308 and 312-400, y 0-28; Choose (88x32 at 156,112) x 312-400, y 216-240.
+uinode team01a_b.bl Part_button_back01 -198.276 75.862 1.724138
+uinode team01a_b.bl Part_button_shortcut_set01 -198.276 75.862 1.724138
+uinode team01a_b.bl Part_button_shortcut_a01 -198.276 75.862 1.724138
+uinode team01b_b.bl Part_button_back01 -198.276 75.862 1.724138
+uinode team01b_b.bl Part_button_shortcut_set01 -198.276 75.862 1.724138
+# the empty short-help line (top left, over the title) is not drawn
+uihide team01a_b.bl Text_short_help01
+uihide team01b_b.bl Text_short_help01
+# (team01_l2_b, the bottom screen's heading "Select team!" with its star and the yellow dragon window, is not moved:
+# it stays on the bottom screen, which is not shown, so "Team Edit" is the one title, as with the Event List)
+# "Back" beside the button (x 35-63, y 212-223, on the band's left end, under its bottom line; not while a message box
+# is up)
+image ui/back_label.png at 35 217.5 27.6 when tedit == 1 and smsg == 0 or teditb == 1 and smsg == 0
+#
+# Switch Chara. (Y, team02_b; NOT SEEN, from the tree only): the member's card (zukan_t) at 0.75 on the left as in the
+# Character List and Team Members, its 3D model on the right (face y 35-110); the team's five cards and the row of
+# characters to swap in (one scrolling row) in the bottom right under the model, at 0.7, without the yellow band.
+# Root 298,185.6 at 0.7. Its parts: the team's cards (List_char01 at 0,-48, cards 40x58 at x -/+86.4, y -48 / -40)
+# x -106..106, y -77..-11; "Leader" at -85,-9; the row (list_nakama01 at 0,32, at 0.9, cards at 0.8: 36x52, seven in
+# view, x -113..113, the list clipped at -/+143) y 6..58, its scroll bar y 62..74. On the screen: the team's cards x
+# 223-372, y 132-178 ("Leader" y ~179); the row x 198-398 (cards 25x36), y 190-226; scroll bar y 229-238. Left of
+# them the card's art ends at x 192.
+uitop 0x3fd2e4 team02_b.bl 298 185.6 0.7
+# the band behind the team's cards (its full-width lines would cross the member's card) is not drawn, nor the empty
+# short-help line
+uihide team02_b.bl Null_obi Text_short_help01
+# Back and the Y tab (Sort, x 220-308, y 0-28) full size where the 3DS has them: (200 - 298) / 0.7 = -140,
+# (120 - 185.6) / 0.7 = -93.714, at 1 / 0.7 = 1.428571
+uinode team02_b.bl button_back01 -140 -93.714 1.428571
+uinode team02_b.bl Part_button_shortcut_set01 -140 -93.714 1.428571
+# the A hint ("Grab", 88x32 at 156,112 inside Null_deside01) full size in the top right corner beside Sort: centre
+# y 9 instead of 232, so the part 223 / 0.7 = 318.571 higher: -140,-412.286 (x 312-400, y -7..25)
+uinode team02_b.bl Null_deside01 -140 -412.286 1.428571
+# OK (Start; 145x40 at 127.5,110 inside Part_button_decide01) at 0.6 (node 0.857143 x 0.7) bottom left, right of
+# "Back": centre 110,225 = 298 + 0.7 x (x + 0.857143 x 127.5), 185.6 + 0.7 x (y + 0.857143 x 110): the part at
+# -377.857,-38 (x 66.5-153.5, y 213-237)
+uinode team02_b.bl Part_button_decide01 -377.857 -38 0.857143
+# the cost disc (52x52 at 174,5 of Part_team01, at 0,-45: x 420 at this size, off the screen) at the bottom between OK
+# and the row: centre 176,222 = 298 + 0.7 x x, 185.6 + 0.7 x (-45 + y): -174.29,97 (x 158-194, y 204-240)
+uinode team02_b.bl Null_cost01 -174.29 97
+# "Team A" (box 100 wide at -142,-50 of Part_team01, text from its left end: x 164 here, over the card's art) to
+# start at x 200: -90,-50 (y 119)
+uinode team02_b.bl Text_team01 -90 -50
+# the passing note ("The leader can't be changed.", Part_help01 at 0,-77, its text at 18.5,78 of it) centred over the
+# row: x 298 + 0.7 x (-18.5 + 18.5) = 298, y 185.6 + 0.7 x (-46 + 78) = 208
+uinode team02_b.bl Part_help01 -18.5 -46
+image ui/back_label.png at 35 217.5 27.6 when tsw == 1 and smsg == 0
+# the member's card as in the Character List (zukan_t rules there; these hold while this page is up). The fusion bar
+# (which the Character List puts at the bottom left, x 68-202) would be under OK: out of sight here.
+uinode zukan_t.bl Null_status -105.25 24 0.75 when tsw == 1
+uinode zukan_t.bl Null_finisher02 -105.25 46.5 0.75 when tsw == 1
+uinode zukan_t.bl Part_type_all01 181 -72 0.8 when tsw == 1
+uinode zukan_t.bl Null_fusion_now01 32 -87 0.75 when tsw == 1
+uinode zukan_t.bl Null_fusion_info01 0 2000 when tsw == 1
+# Dragon Ball trivia: one screen, as the Event List: the title top left (the bottom screen's own, moved up), the
+# entry's picture shrunk to a card on the left with its name bar under it, the list on the right; Back bottom left
+# and Confirm bottom right where the 3DS has them. "loc" is 1 while the list is up, "loct" while the top layout is.
+# The title (location_l2_b) and the list's layout at full size at their own places (root 200,120 at 1): the star
+# corner and the title at x 0-~200, y 0-35, Back x 0-29 y 206-240, Confirm (A, 88x32 at 156,112) x 312-400 y 216-240.
+uitop 0x3fd2e4 location_b.bl 200 120 1
+uitop 0x3fd2e4 location_l2_b.bl 200 120 1
+# its dragon window (3D models: the big yellow disc) not drawn; the title's two big stars (up to 312x298, to x 178,
+# y 155) would lie over the picture card: not drawn either (as the Event List's), the red corner and letters stay
+uihide location_l2_b.bl Part_window_dra01 Picture_midasi_back02 Picture_midasi_back03
+# The list (List_0, a scroll list at -14,5: rows 220x30 at y -64..64 of it, five in view, text 185 wide; cursor frame
+# 252x60; scroll bar at 123.5, its backing 14x150) at 0.62, at 116,-8: rows x 316 + 0.62 x (-110..110) = 247.8-384.2,
+# scroll bar x 388-397, frames from x 238; rows y 112 + 0.62 x (-64..64) = 72.3 .. 151.7 (-/+9.3: y 63-161), the
+# scroll bar y 65-159. Row text at 0.62 (the Event List's 0.64).
+uinode location_b.bl List_0 116 -8 0.62
+image ui/back_label.png at 35 217.5 27.6 when loc == 1 and smsg == 0
+# The top layout: its picture (Null_0 at 0,0, two pictures the game sizes; assumed the full 400x240) at 0.6 with its
+# centre at 118,112: x -2..238, y 40-184, under the title, left of the list's frames (238). Its name bar
+# (Part_eventlist_text_parts01 at 0,105: a black 400x20 bar, the name centred on it, 3 above its centre) at 0.6 under
+# the picture: centre 118,197 (x -2..238, y 191-203), above Back (206). The name at 0.6, as the Event List card's text.
+# Only while the list is up: the entry's own page (location_t alone) gets them back full size.
+uitop 0x3fd2e4 location_t.bl keep
+uinode location_t.bl Null_0 -82 -8 0.6 when loc == 1
+uinode location_t.bl Part_eventlist_text_parts01 -82 77 0.6 when loc == 1
+# Changing Room: one screen, laid out as the Clothing Shop (same top layout, same places). The top screen keeps its
+# own picture ("Changing Room" top left, "Rotate Chara." top right, the character in the middle on the blue backdrop);
+# the bottom screen's lists (the four parts, then the outfits, then the colours) go in the right half under "Rotate
+# Chara.", at 0.6 with their heading line ("Select part to change!") above them, and the character moves 25 to the
+# left. Root 320,88 at 0.6 for every page, as the shop's (screen = 320 + 0.6 x, 88 + 0.6 y). "chg" is 1 while the
+# parts are up, "chgl" the outfits, "chgc" the colours.
+# The parts (charamake03_b List_0 at -2,-13: buttons 120x30, cursor frame 152x60, two columns at x -64.5 / 65.5, rows
+# at y -63, -31; the Changing Room shows two rows of the file's five): x -124.5..125.5 -> 245.3-395.3 (frames
+# 235.7-404.9, clipped), rows y 41.2-59.2 and 60.4-78.4. Button text at 0.6.
+uitop 0x3fd2e4 charamake03_b.bl 320 88 0.6 only when world == 9
+uitop 0x3fd2e4 charamake03_l2_b.bl 320 88 0.6 only when world == 9
+# The outfits (charamake04_b, as the shop's: a scroll list at -10,7, rows 220x30 at y -64..64 of it, five in view,
+# scroll bar at 123.5): rows x 248-392, y 45-140 (centres 53.8 .. 130.6), scroll bar x 386-396.
+uitop 0x3fd2e4 charamake04_b.bl 320 88 0.6 only when world == 9
+uitop 0x3fd2e4 charamake04_l2_b.bl 320 88 0.6 only when world == 9
+# The colours (charamake05_b, not seen: List_0 at -19,1.1, twelve swatches 50x46 in three staggered rows of four,
+# x -118..108, y -72..77 of the root, cursor frames 82x76): x 249-385 (frames 240-394), y 45-134 (frames to 143).
+uitop 0x3fd2e4 charamake05_b.bl 320 88 0.6 only when world == 9
+uitop 0x3fd2e4 charamake05_l2_b.bl 320 88 0.6 only when world == 9
+# the bottom screen's dragon window (3D models) and its heading's star burst are not drawn; the heading's help line is
+# kept above the list as in the shop: Null_0 to -83,-100 (from x 320 - 49.8 = 270, a few px more as the text starts
+# ~5 in; y 88 - 60 = 28, under "Rotate Chara."). "Select part to change!" (~179 wide at full size in the shot) is
+# x ~273-380; "Choose your clothing!" about as wide.
+uihide charamake03_l2_b.bl Part_window_dra01 Null_midasi_back
+uihide charamake04_l2_b.bl Part_window_dra01 Null_midasi_back
+uihide charamake05_l2_b.bl Part_window_dra01 Null_midasi_back
+uinode charamake03_l2_b.bl Null_0 -83 -100
+uinode charamake04_l2_b.bl Null_0 -83 -100
+uinode charamake05_l2_b.bl Null_0 -83 -100
+# the empty short-help lines (top left) are not drawn
+uihide charamake03_b.bl Text_short_help01
+uihide charamake04_b.bl Text_short_help01
+# Back where the shop has it (bottom left, button centre 16,222 at 0.6), with "Back" beside it
+uinode charamake03_b.bl Part_button_back01 -321.2 120.3
+uinode charamake04_b.bl Part_button_back01 -321.2 120.3
+uinode charamake05_b.bl Part_button_back01 -321.2 120.3
+image ui/back_label.png at 35 217.5 27.6 when chg == 1 and smsg == 0 or chgl == 1 and smsg == 0 or chgc == 1 and smsg == 0
+# The parts page's MENU / OK button (Start: done; 145x40 at 127.5,110 inside Part_button_decide01, which the file has
+# at -86,0; bottom middle of the 3DS screen) at 0.6 (87x24) in the bottom right corner, where the shop has Current
+# Energy and the Changing Room nothing: centre 354.5,224 = 320 + 0.6 x (x + 127.5), 88 + 0.6 x (y + 110): the part at
+# -70,116.67 (x 311-398, y 212-236). (Under the rows, as Options does, would sit in the way of the file's three other
+# rows if the game ever shows them.)
+uinode charamake03_b.bl Part_button_decide01 -70 116.67
+# the character 25 to the left, clear of the lists, as in the shop (its hands then end at about x 222; the lists'
+# frames start at 236-240)
+uinode charamake_cos_t.bl Null_model_char -25 0 when chg == 1 or chgl == 1 or chgc == 1
+# and "This outfit can't be worn" (a 176x120 box at 0,10, centred on the character: x 112-288) with it, x 87-263; the
+# words themselves are narrower than the box (if they reach the rows, also scale it 0.85)
+uinode charamake_cos_t.bl Text_nocos -25 10 when chg == 1 or chgl == 1 or chgc == 1
+# (charamake_cos_t already has its "keep" rule in the Clothing Shop block; a second one would never be used)
+# Adventure bonus: one screen. The top screen's heading stays top left; the three cards come up under it, centred,
+# at 0.7, their spotlights with them, so the dialogue box under them ("Which card do you wish to choose?", from y 172)
+# stays readable. Root at 200,106: cards y 57-155 (x 94-306), the cursor's frame y 44-168. Card text at 0.7.
+uitop 0x3fd2e4 loginbonus_b.bl 200 106 0.7
+uitop 0x3fd2e4 loginbonus_l2_b.bl 200 106 0.7
+# the bottom screen's dragon window and its heading's star burst are not drawn; its heading ("Select Card") goes to
+# the top right corner, clear of the title (top left), the cards and the dialogue: Null_0 at screen 300,14 (the text
+# starts ~10 left of it: x ~290-395)
+uihide loginbonus_l2_b.bl Part_window_dra01 Null_midasi_back
+uinode loginbonus_l2_b.bl Null_0 142.9 -131.4
+# The prize banner: when the game loads it for the bottom screen, drawn on the top one at its own size (it is 400
+# wide: made for a 400 screen), across the middle over the cards, as on the 3DS it is over them. (A copy loaded for
+# the top screen is not touched.)
+uitop 0x3fd2e4 loginbonus_info01_tb.bl 200 120 1
+# Tips list: one screen. The tip being read along the top (the loading screen's Tips window at 0.8, its text still
+# large), the list of tips under it at 0.6, centred, with its help line above it; Back bottom left. "tips" is 1
+# while the list is up.
+uitop 0x3fd2e4 loading_tipslist_b.bl 200 120 1
+uitop 0x3fd2e4 loading_tipslist_l2_b.bl 200 120 1
+# the list at 0.6: it spans x -126 (frame) .. 130.5 (scroll bar) of List_0, so its centre is 2 right of it; List_0
+# at -1,60 (screen 199,180): x 123-277; the rows in view (-80..80 of the list: 96 at this size) y 132-228, the first
+# row y 133-151 (frame from 124), the fifth y 209-227 (frame to 236). Row text at 0.6.
+uinode loading_tipslist_b.bl List_0 -1 60 0.6
+# Back stays at the bottom left (x 0-29, y 206-240, clear of the list at x 123); "Back" beside it
+image ui/back_label.png at 35 217.5 27.6 when tips == 1 and smsg == 0
+# the bottom screen's dragon window and the heading's star burst are not drawn; the help line at 0.85 (its boxes
+# keep their left ends: 145 x 0.85 = 123.25, 137.5 x 0.85 = 116.9) above the list, from its left end: drawn from ~5
+# right of Null_0, Null_0 at -82,-9: x 123 to at most 123 + 290 x 0.85 = 370, y 111 (~106-116), between the band
+# (to 98) and the first row's frame (124)
+uihide loading_tipslist_l2_b.bl Part_window_dra01 Null_midasi_back
+uinode loading_tipslist_l2_b.bl Null_0 -82 -9
+uinode loading_tipslist_l2_b.bl Text_help_1 123.25 0 0.85
+uinode loading_tipslist_l2_b.bl Text_help_0 116.9 0 0.85
+# The Tips window (loading_t, top; also the loading screens', so moved only while the list is up): band and window
+# at 0.7, centred at y 68 (both parts at 0,-52): band y ~35-101 (full width), under the page's own "Tips" title (top
+# left, y ~5-30, which 0.8 at y 60 half covered), window ~235 wide, its text at 0.7; above the help line (y ~106-116).
+uitop 0x3fd2e4 loading_t.bl keep
+uinode loading_t.bl Part_window_obi01 0 -52 0.7 when tips == 1
+uinode loading_t.bl Null_window 0 -52 0.7 when tips == 1
 value rcorner = runtime bottom_px_10_10
 value tcorner = runtime top_px_10_10
 value ccard = runtime bottom_px_30_100
@@ -508,6 +760,9 @@ value rbar = runtime bottom_px_262_196
 # corner. Told by the red star corners of both screens, the bottom's black "EXP" pill and red reserve bar.
 focus both when world == 9 and bptr != 0 and bphase == 20 and rcorner >= 0xc00000 and rcorner < 0xff3000 and tcorner >= 0xc00000 and tcorner < 0xff3000 and rpill < 0x101010 and rbar >= 0xb00000 and rbar < 0xf02020
 piece 232 220 88 20 at 334 220 66 when world == 9 and bptr != 0 and bphase == 20 and rcorner >= 0xc00000 and rcorner < 0xff3000 and tcorner >= 0xc00000 and tcorner < 0xff3000 and rpill < 0x101010 and rbar >= 0xb00000 and rbar < 0xf02020
+# the same Results card in town, after an EXP prize (Adventure Bonus): same tells, no battle
+focus both when world == 9 and bptr == 0 and rcorner >= 0xc00000 and rcorner < 0xff3000 and tcorner >= 0xc00000 and tcorner < 0xff3000 and rpill < 0x101010 and rbar >= 0xb00000 and rbar < 0xf02020
+piece 232 220 88 20 at 334 220 66 when world == 9 and bptr == 0 and rcorner >= 0xc00000 and rcorner < 0xff3000 and tcorner >= 0xc00000 and tcorner < 0xff3000 and rpill < 0x101010 and rbar >= 0xb00000 and rbar < 0xf02020
 # after a battle: the "DRAGON BALL" loading card shows on both screens; the top one alone (told by the blue corner)
 value lcorner = runtime bottom_px_10_10
 focus top when world == 9 and bptr != 0 and bgreen < 20 and lcorner >= 0x006000 and lcorner < 0x300000
@@ -534,10 +789,12 @@ focus top when world == 9 and charlist == 1
 focus top when world == 9 and trlist == 1
 # Team Members with its team row (uitop rules): the top screen alone (also told by its title, above)
 focus top when world == 9 and team == 1
+# the Dragon Ball list (rules with its uitop rules; fctl: declared above)
+focus top when world == 9 and loc == 1 or world == 9 and loct == 1 and fctl != 1
 
 # (the EXP and Results screens above: the bottom screen "in the corner", so only their pieces show)
 # menus on the bottom screen (special move learning; not the pause menu, floated above): both screens side by side
-pip 30 tr when world == 9 and bptr != 0 and bphase == 20 and rcorner >= 0xc00000 and rcorner < 0xff3000 and tcorner < 0xc00000 or world == 9 and bptr != 0 and bphase == 20 and rcorner >= 0xc00000 and rcorner < 0xff3000 and tcorner >= 0xc00000 and tcorner < 0xff3000 and rpill < 0x101010 and rbar >= 0xb00000 and rbar < 0xf02020
+pip 30 tr when world == 9 and bptr != 0 and bphase == 20 and rcorner >= 0xc00000 and rcorner < 0xff3000 and tcorner < 0xc00000 or world == 9 and bptr != 0 and bphase == 20 and rcorner >= 0xc00000 and rcorner < 0xff3000 and tcorner >= 0xc00000 and tcorner < 0xff3000 and rpill < 0x101010 and rbar >= 0xb00000 and rbar < 0xf02020 or world == 9 and bptr == 0 and rcorner >= 0xc00000 and rcorner < 0xff3000 and tcorner >= 0xc00000 and tcorner < 0xff3000 and rpill < 0x101010 and rbar >= 0xb00000 and rbar < 0xf02020
 pip 50 side when world == 9 and bgreen < 45 and ptitle < 0xc00000 or world == 9 and bgreen < 45 and ptitle > 0xd81818 or world == 9 and bgreen < 45 and pp < 0xd00000 or world == 9 and bgreen < 45 and pp > 0xe02020 or world == 9 and bgreen < 45 and pa < 0xf0f0f0 or world == 9 and bgreen < 45 and ps < 0xf0f0f0
 # character creation and the other new-game pages before the world loads
 pip 50 side when mode == 10 and world != 9

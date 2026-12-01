@@ -1,0 +1,132 @@
+diff --git a/runtime/loader.cpp b/runtime/loader.cpp
+index 4533936..b2ec349 100644
+--- a/runtime/loader.cpp
++++ b/runtime/loader.cpp
+@@ -43,9 +43,10 @@ void update_shared_page_time() {
+     // milliseconds since 1900-01-01
+     s64 local;
+     if (kernel::deterministic()) {
+-        // (a fixed date, as guest time goes: games seed their random numbers with it)
++        // (a fixed date, as guest time goes: games seed their random numbers with it; the Clock page's offset still
++        // applies, so a test can move to another day, e.g. for once-a-day menus)
+         constexpr s64 kDetDate = 1767225600;  // 2026-01-01 00:00
+-        local = kDetDate + (s64)(kernel::now_ns() / 1000000000ull);
++        local = kDetDate + g_settings.clock_offset + (s64)(kernel::now_ns() / 1000000000ull);
+     } else {
+         time_t now = time(nullptr) + (time_t)g_settings.clock_offset;  // the menu's Clock page
+         struct tm lt;
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index 019e98c..92a3ef0 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -144,7 +144,7 @@
+ //       In the single-screen layouts, that part of the bottom screen (its pixels) is drawn over the top screen at
+ //       that place of its 400x240, that wide ("round": as a disc, opaque), while the condition holds: a battle's
+ //       bars and radar as a HUD. While any piece shows, the bottom screen does not show in the corner.
+-//   uitop <layout loader> <file>[*] [<x> <y> <scale> | keep] [hide when <condition>]
++//   uitop <layout loader> <file>[*] [<x> <y> <scale> | keep] [hide when <condition>] [only when <condition>]
+ //       A layout the game loads for the bottom screen (the loader's file name, or every name starting so with '*')
+ //       is loaded for the top screen instead, so the game itself draws it there. With <x> <y> <scale> its root is
+ //       placed with its centre at x,y of the top screen (400x240) at that scale, once the loader has built it.
+@@ -152,6 +152,11 @@
+ //       the layout of the n-th "uitop" rule (from 0) is drawn. (RECOMP_UITREE=1 logs each moved layout's nodes.)
+ //       "keep": a layout the game already loads for the top screen, left where it is, so that "hide when",
+ //       "uinode" and "uihide" rules reach it (e.g. a menu kept out of sight while a key is held).
++//       "only when": the rule applies to a load only if the condition holds as the layout is loaded (its values
++//       read then; runtime values as of the last frame); otherwise that load is left to the game, as if the rule
++//       were not there (the layout stays on its screen, "uitop<n>" stays 0, its "uinode" / "uihide" rules do not
++//       reach it). E.g. the same layout used in town and elsewhere, moved only in town. It comes last, after "hide
++//       when" (whose condition ends where "only when" starts). With "keep" too: kept only while it holds.
+ //   uinode <layout file> <node> <x> <y> [<scale> [<height scale>]] [when <condition>]
+ //       Once a layout a "uitop" rule moved has been loaded, its node of that name (the first found) is placed at
+ //       x,y of its parent (the game's own position, as the layout's objects give it; logged) and scaled (with a
+@@ -354,7 +359,7 @@ std::vector<UnsavedMark> marks;
+ std::vector<SetRule> set_rules;
+ struct UiPatch { u32 fn, names, index; std::string object, file; u32 off, value; };
+ std::vector<UiPatch> ui_patches;  // (fixed once the profile is loaded)
+-struct UiTop { u32 fn; std::string file; bool place = false; float x = 0, y = 0, scale = 1; int hide = -1; bool keep = false; };
++struct UiTop { u32 fn; std::string file; bool place = false; float x = 0, y = 0, scale = 1; int hide = -1; bool keep = false; int only = -1; };
+ struct UiTopRoot { u32 root, vt; size_t rule; bool hidden = false; bool own = true; };  // (own: a kept layout's own flag to give back)
+ struct UiNode { std::string file, node; float x, y, scale; bool hide = false; int cond = -1; float scale_y = 0; };  // (scale_y: 0 = scale)
+ // "uinode ... when <condition>": a node placed there while the condition holds, back where it was otherwise
+@@ -805,16 +810,29 @@ bool parse_line(const std::string &line, std::string &err) {
+     }
+     if (d == "uitop") {
+         s64 fn;
++        // "only when <condition>" (last): split off first, so the "hide when" condition ends before it
++        int only = -1;
++        for (size_t i = 3; i + 1 < t.size(); i++)
++            if (t[i] == "only" && t[i + 1] == "when") {
++                if (i + 2 >= t.size()) {
++                    err = "uitop: expected 'only when <condition>'";
++                    return false;
++                }
++                if ((only = parse_cond(t, i + 2, err)) < 0) return false;
++                t.erase(t.begin() + i, t.end());
++                break;
++            }
+         size_t n = t.size();
+         for (size_t i = 3; i < t.size(); i++)
+             if (t[i] == "hide") n = i;
+         const bool keep = t.size() >= 4 && t[3] == "keep";
+         if ((keep ? n != 4 : n != 3 && n != 6) || !num(t[1], fn)) {
+-            err = "expected 'uitop <layout loader> <layout file> [<x> <y> <scale> | keep] [hide when <condition>]'";
++            err = "expected 'uitop <layout loader> <layout file> [<x> <y> <scale> | keep] [hide when <condition>] [only when <condition>]'";
+             return false;
+         }
+         UiTop r{(u32)fn & ~1u, t[2]};
+         r.keep = keep;  // (a layout already on the top screen, left where it is)
++        r.only = only;
+         if (n == 6 && !keep) r.place = true, r.x = (float)atof(t[3].c_str()), r.y = (float)atof(t[4].c_str()), r.scale = (float)atof(t[5].c_str());
+         if (n < t.size()) {
+             if (!r.place && !r.keep) {
+@@ -1531,6 +1549,8 @@ u32 ui_find_node(u32 root, const std::string &name) {
+ 
+ void ui_top_hook(CPU *c) {
+     const u32 pc = c->pc & ~1u;
++    static thread_local bool inside;
++    bool skipped = false;  // (a rule's "only when" not holding for this load)
+     for (const UiTop &r : ui_tops) {
+         if (r.fn != pc) continue;
+         const u32 name = c->r[2];
+@@ -1538,6 +1558,10 @@ void ui_top_hook(CPU *c) {
+         const bool prefix = !r.file.empty() && r.file.back() == '*';
+         const u32 len = (u32)r.file.size() + (prefix ? -1 : 1);
+         if (!kernel::guest_readable(name, len) || memcmp(g_mem + name, r.file.c_str(), len)) continue;
++        if (r.only >= 0 && !cond_now(r.only)) {  // ("only when": this load is left to the game)
++            skipped = true;
++            continue;
++        }
+         if (!r.keep) {
+             if (!(c->r[3] & 0x01000000u) || !kernel::guest_readable(c->r[13], 8)) continue;
+             c->r[3] &= ~0x01000000u;
+@@ -1556,7 +1580,6 @@ void ui_top_hook(CPU *c) {
+         for (const UiNode &n : ui_nodes)
+             if (!strcmp(n.file.c_str(), (const char *)(g_mem + name))) nodes.push_back(&n);
+         static const bool dump = getenv("RECOMP_UITREE") != nullptr;
+-        static thread_local bool inside;
+         if ((!r.place && r.hide < 0 && nodes.empty() && !dump) || inside) return;
+         inside = true;
+         const u32 layout = c->r[0];
+@@ -1639,6 +1662,21 @@ void ui_top_hook(CPU *c) {
+         c->pc = c->r[14];
+         return;
+     }
++    if (skipped && !inside) {
++        // ("only when" not holding: the game's own load, then what an earlier moved layout left at the same root goes,
++        // so that its "hide when", "uinode ... when" and "uitop<n>" do not act on this one)
++        inside = true;
++        const u32 layout = c->r[0];
++        const u32 result = rt_guest_call(c, pc, c->r[0], c->r[1], c->r[2], c->r[3]);
++        inside = false;
++        if (const u32 root = kernel::guest_readable(layout + 0x1c, 4) ? r32(layout + 0x1c) : 0) {
++            std::lock_guard<std::mutex> lock(ui_top_roots_m);
++            std::erase_if(ui_top_roots, [&](const UiTopRoot &u) { return u.root == root; });
++            std::erase_if(ui_live, [&](const UiLive &l) { return l.root == root; });
++        }
++        c->r[0] = result;
++        c->pc = c->r[14];
++    }
+ }
+ 
+ // Debugging (RECOMP_LOGCALL=<function>, made a dispatched call in the generated code): every call to it is logged
