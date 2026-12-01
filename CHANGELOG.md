@@ -12,6 +12,8 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
   moved to LB / L1. Nintendo pads keep the 3DS layout.
 - Battles: the team view darkens the screen behind both teams' lists so they stand out.
 - Main menu: a "Back" label beside the Back button.
+- Battle results: the Results card fills the screen, with the "Next" button in its corner, instead of two small
+  screens side by side.
 
 ## 0.1.1
 

@@ -149,7 +149,7 @@ uihide msg_button_select01_b.bl Part_msg_back01
 uinode msg_button_select01_b.bl Part_window_dra01 2000 2000
 # after a battle, the EXP screens (bottom) over the victory pose (top): header top left, the team's cards bottom right,
 # the reserve bar under them, Next / Skip top right. Told by the red star corner of the bottom screen, while the top
-# one is not the Results card (then side by side as before).
+# one is not the Results card (that one is laid out below).
 value rcorner = runtime bottom_px_10_10
 value tcorner = runtime top_px_10_10
 value ccard = runtime bottom_px_30_100
@@ -159,6 +159,13 @@ piece 22 48 268 118 at 250 126 148 when world == 9 and bptr != 0 and bphase == 2
 # (before the cards: the bonus rows, such as "Ring Out", instead of the gold backdrop)
 piece 50 60 196 22 at 250 132 148 when world == 9 and bptr != 0 and bphase == 20 and rcorner >= 0xc00000 and rcorner < 0xff3000 and tcorner < 0xc00000 and ccard >= 0xe00000
 piece 232 220 88 20 at 334 6 66 when world == 9 and bptr != 0 and bphase == 20 and rcorner >= 0xc00000 and rcorner < 0xff3000 and tcorner < 0xc00000
+value rpill = runtime bottom_px_150_25
+value rbar = runtime bottom_px_262_196
+# then the Results card of one member (top: stats, LT / RT for the others) over the team's EXP cards (bottom, already
+# shown over the victory pose): the card alone, full size, with the bottom screen's "Next" tab in its bottom right
+# corner. Told by the red star corners of both screens, the bottom's black "EXP" pill and red reserve bar.
+focus both when world == 9 and bptr != 0 and bphase == 20 and rcorner >= 0xc00000 and rcorner < 0xff3000 and tcorner >= 0xc00000 and tcorner < 0xff3000 and rpill < 0x101010 and rbar >= 0xb00000 and rbar < 0xf02020
+piece 232 220 88 20 at 334 220 66 when world == 9 and bptr != 0 and bphase == 20 and rcorner >= 0xc00000 and rcorner < 0xff3000 and tcorner >= 0xc00000 and tcorner < 0xff3000 and rpill < 0x101010 and rbar >= 0xb00000 and rbar < 0xf02020
 # after a battle: the "DRAGON BALL" loading card shows on both screens; the top one alone (told by the blue corner)
 value lcorner = runtime bottom_px_10_10
 focus top when world == 9 and bptr != 0 and bgreen < 20 and lcorner >= 0x006000 and lcorner < 0x300000
@@ -170,9 +177,9 @@ value ttitle = runtime top_px_90_14
 value twhite = runtime top_px_100_12
 focus top when world == 9 and ttitle >= 0xc00000 and ttitle <= 0xd81818 and twhite >= 0xf0f0f0
 
-# menus on the bottom screen (results, special move learning; not the pause menu, floated above): both screens
-# side by side
-pip 30 tr when world == 9 and bptr != 0 and bphase == 20 and rcorner >= 0xc00000 and rcorner < 0xff3000 and tcorner < 0xc00000
+# (the EXP and Results screens above: the bottom screen "in the corner", so only their pieces show)
+# menus on the bottom screen (special move learning; not the pause menu, floated above): both screens side by side
+pip 30 tr when world == 9 and bptr != 0 and bphase == 20 and rcorner >= 0xc00000 and rcorner < 0xff3000 and tcorner < 0xc00000 or world == 9 and bptr != 0 and bphase == 20 and rcorner >= 0xc00000 and rcorner < 0xff3000 and tcorner >= 0xc00000 and tcorner < 0xff3000 and rpill < 0x101010 and rbar >= 0xb00000 and rbar < 0xf02020
 pip 50 side when world == 9 and bgreen < 45 and ptitle < 0xc00000 or world == 9 and bgreen < 45 and ptitle > 0xd81818 or world == 9 and bgreen < 45 and pp < 0xd00000 or world == 9 and bgreen < 45 and pp > 0xe02020 or world == 9 and bgreen < 45 and pa < 0xf0f0f0 or world == 9 and bgreen < 45 and ps < 0xf0f0f0
 # character creation and the other new-game pages before the world loads
 pip 50 side when mode == 10 and world != 9
