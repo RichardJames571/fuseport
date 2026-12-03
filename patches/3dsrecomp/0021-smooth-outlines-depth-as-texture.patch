@@ -1,0 +1,166 @@
+diff --git a/runtime/gpu/vk_shaders.h b/runtime/gpu/vk_shaders.h
+index 1f1ef91..606952b 100644
+--- a/runtime/gpu/vk_shaders.h
++++ b/runtime/gpu/vk_shaders.h
+@@ -457,4 +457,38 @@ void main() {
+ }
+ )";
+ 
++// a depth / stencil target's GPU copy as a texture of its bytes (sampled as RGBA8: Dragon Ball Fusions' character
++// outlines come from comparing its depth buffer at neighbouring texels), at the internal scale, so the comparison is
++// made per scaled pixel: rows upside down (as k_snap), each texel's bytes as guest memory holds them (D24S8: depth
++// low, middle, high, stencil) read as an RGBA8 texel (A, B, G, R in memory); p = width, rows (scaled), scale.
++// Averaged over one guest pixel's worth of scaled pixels around each: the game samples it with bilinear filtering a
++// fraction of a texel apart, so a sharp edge would make a line a fraction of a pixel thin; averaged, a stencil or
++// depth step ramps over one guest pixel as it does at 1x, and the line keeps its thickness with smooth edges
++static const char *const kVkDSnapGLSL = R"(
++layout(std430, set = 0, binding = 0) readonly buffer B0 { float dz[]; };
++layout(std430, set = 0, binding = 1) readonly buffer B1 { uint8_t dsn[]; };
++layout(set = 0, binding = 5, rgba8) uniform writeonly image2D dst;
++vec4 texel(int x, int y) {
++    x = clamp(x, 0, int(p.x) - 1), y = clamp(y, 0, int(p.y) - 1);
++    const uint i = uint(y) * p.x + uint(x);
++    const uint z = min(uint(dz[i] * 16777216.0), 16777215u);
++    return vec4(float(uint(dsn[i])), float((z >> 16) & 255u), float((z >> 8) & 255u), float(z & 255u));
++}
++void main() {
++    const uvec2 gid = gl_GlobalInvocationID.xy;
++    if (gid.x >= p.x || gid.y >= p.y) return;
++    const int x = int(gid.x), y = int(p.y - 1u - gid.y), h = int(p.w) / 2;
++    const bool even = (p.w & 1u) == 0u;
++    vec4 acc = vec4(0.0);
++    float wsum = 0.0;
++    for (int j = -h; j <= h; j++)
++        for (int i = -h; i <= h; i++) {
++            const float w = (even && (i == -h || i == h) ? 0.5 : 1.0) * (even && (j == -h || j == h) ? 0.5 : 1.0);
++            acc += w * texel(x + i, y + j);
++            wsum += w;
++        }
++    imageStore(dst, ivec2(gid), acc / (wsum * 255.0));
++}
++)";
++
+ }  // namespace gpu
+diff --git a/runtime/gpu/vulkan.cpp b/runtime/gpu/vulkan.cpp
+index ddbdcfd..904f79a 100644
+--- a/runtime/gpu/vulkan.cpp
++++ b/runtime/gpu/vulkan.cpp
+@@ -476,7 +476,7 @@ VkShaderModule make_module(const std::vector<u32> &spv) {
+ }
+ 
+ // compute kernels: storage buffers 0-3, storage images 4-5, push constants p, q (uvec4 each)
+-enum Kern { K_ROT, K_ENC, K_DEC, K_DEC_DEPTH, K_ENC_DEPTH, K_TCONV, K_XFER, K_SNAP, K_COUNT };
++enum Kern { K_ROT, K_ENC, K_DEC, K_DEC_DEPTH, K_ENC_DEPTH, K_TCONV, K_XFER, K_SNAP, K_DSNAP, K_COUNT };
+ VkDescriptorSetLayout k_dsl;
+ VkPipelineLayout k_layout;
+ VkPipeline kpipe[K_COUNT];
+@@ -844,6 +844,7 @@ VkBufferImageCopy buf_copy(VkDeviceSize off, u32 w, u32 h, VkImageAspectFlags as
+ // of the render pass for one value
+ LoadAction sync_rt(GRT &r) {
+     LoadAction la = sync_target(r);
++    if (r.depth) r.version++;  // (uploaded or cleared, maybe: a snapshot of it as a texture is made again)
+     if (!la.upload) return la;
+     const u8 *p = pptr(r.addr);
+     const Slice raw = arena(rt_bytes(r));
+@@ -1932,9 +1933,45 @@ struct Snap {
+     u64 id = 0, version = 0;
+ };
+ std::unordered_map<u64, Snap> snaps;
++// A D24S8 depth target sampled as an RGBA8 texture (its bytes as texels): what the guest's texture of that memory
++// would hold, from the GPU copy at the internal scale (see k_dsnap)
++GRT *depth_as_texture(u32 addr, u32 w, u32 fmt) {
++    if (fmt != 0 || depth_format != VK_FORMAT_D32_SFLOAT_S8_UINT) return nullptr;
++    return find_view(rts, addr, w, 3u, true);
++}
++BufP snap_depth, snap_stencil;
++static const bool depth_outlines = !getenv("GPU_NO_DEPTH_TEX");  // (GPU_NO_DEPTH_TEX=1: through guest memory, as before)
+ const Img *surface_snapshot(u32 addr, u32 w, u32 h, u32 fmt) {
+     GRT *r = find_color(rts, addr, w, fmt);
+-    if (!r || r->h < h) return nullptr;
++    if (!r) {
++        GRT *d = depth_as_texture(addr, w, fmt);
++        if (!d || d->h < h) return nullptr;
++        Snap &sn = snaps[(u64)addr << 32 ^ (u64)w << 20 ^ (u64)h << 4 ^ fmt ^ 0x80];
++        if (!sn.tex || sn.tex->w != w * S || sn.tex->h != h * S) {
++            sn.tex = make_img(w * S, h * S, VK_FORMAT_R8G8B8A8_UNORM, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
++            sn.id = 0;
++        } else if (sn.id == d->serial && sn.version == d->version) {
++            return sn.tex.get();
++        }
++        // (the rows the texture covers: its first h of the target's)
++        const u32 W = w * S, H = h * S;
++        ensure_buffer(snap_depth, (size_t)W * H * 4, Mem::Device);
++        ensure_buffer(snap_stencil, (size_t)W * H, Mem::Device);
++        VkCommandBuffer cb = rec();
++        barrier(cb);
++        const VkBufferImageCopy cd = buf_copy(0, W, H, VK_IMAGE_ASPECT_DEPTH_BIT);
++        vkCmdCopyImageToBuffer(cb, d->tex->img, VK_IMAGE_LAYOUT_GENERAL, snap_depth->b, 1, &cd);
++        const VkBufferImageCopy cs = buf_copy(0, W, H, VK_IMAGE_ASPECT_STENCIL_BIT);
++        vkCmdCopyImageToBuffer(cb, d->tex->img, VK_IMAGE_LAYOUT_GENERAL, snap_stencil->b, 1, &cs);
++        barrier(cb);
++        static const int box = getenv("GPU_DEPTH_BOX") ? atoi(getenv("GPU_DEPTH_BOX")) : 100;  // (percent of a guest pixel)
++        const u32 p[4] = {W, H, S, std::max(1u, (u32)(S * box + 50) / 100)};
++        dispatch(cb, K_DSNAP, {kb(0, *snap_depth), kb(1, *snap_stencil), ki(5, *sn.tex)}, p, nullptr, W, H);
++        sn.id = d->serial;
++        sn.version = d->version;
++        return sn.tex.get();
++    }
++    if (r->h < h) return nullptr;
+     Snap &sn = snaps[(u64)addr << 32 ^ (u64)w << 20 ^ (u64)h << 4 ^ fmt];
+     if (!sn.tex || sn.tex->w != w * S || sn.tex->h != h * S) {
+         sn.tex = make_img(w * S, h * S, VK_FORMAT_R8G8B8A8_UNORM, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
+@@ -2287,8 +2324,8 @@ bool vk_init() {
+     vs_module = make_module(compile_glsl(kVkVertexGLSL, shaderc_vertex_shader, "vertex shader"));
+     full_module = make_module(compile_glsl(kVkFullGLSL, shaderc_vertex_shader, "full-screen vertex shader"));
+     const char *ksrc[K_COUNT] = {kVkRotGLSL,       kVkEncGLSL,   kVkDecGLSL,  kVkDecDepthGLSL,
+-                                 kVkEncDepthGLSL,  kVkTconvGLSL, kVkXferGLSL, kVkSnapGLSL};
+-    const char *kname[K_COUNT] = {"k_rot", "k_enc", "k_dec", "k_dec_depth", "k_enc_depth", "k_tconv", "k_xfer", "k_snap"};
++                                 kVkEncDepthGLSL,  kVkTconvGLSL, kVkXferGLSL, kVkSnapGLSL, kVkDSnapGLSL};
++    const char *kname[K_COUNT] = {"k_rot", "k_enc", "k_dec", "k_dec_depth", "k_enc_depth", "k_tconv", "k_xfer", "k_snap", "k_dsnap"};
+     for (int i = 0; i < K_COUNT; i++)
+         if (!(kpipe[i] = make_kernel((std::string(kVkKernelHead) + ksrc[i]).c_str(), kname[i]))) {
+             LOG("gpu vulkan: kernel %s failed, using the software renderer\n", kname[i]);
+@@ -2503,6 +2540,8 @@ void vk_flush(const RTConfig &rt, const MBatch &mb) {
+             if (!t.surf || surf_decoded.count(surf_key(t))) continue;
+             GRT *r = find_color(rts, t.surf_addr, t.w, t.surf_fmt);
+             if (r && r->h >= t.h) continue;
++            if (!r && depth_outlines)
++                if (GRT *d = depth_as_texture(t.surf_addr, t.w, t.surf_fmt); d && d->h >= t.h) continue;
+             vk_guest_read(t.surf_addr, t.w * t.h * pixel_bytes(cbuf_to_pixfmt(t.surf_fmt)));
+             surf_decoded[surf_key(t)] = texcache_get(t.surf_addr, t.w, t.h, t.surf_fmt, 1);
+         }
+@@ -2947,7 +2986,7 @@ void vk_flush(const RTConfig &rt, const MBatch &mb) {
+     vkCmdEndRendering(cb);
+     if (wrote_color) col.gpu_newer = true;
+     col.version++;
+-    if (dep && wrote_depth) dep->gpu_newer = true;
++    if (dep && wrote_depth) dep->gpu_newer = true, dep->version++;  // (a depth target sampled as a texture: see depth_as_texture)
+     if (eager_writeback) {
+         if (col.gpu_newer) write_back_color(col);
+         if (dep && dep->gpu_newer) write_back_depth(*dep);
+@@ -3199,6 +3238,10 @@ bool vk_gpu_transfer(u32 in_paddr, u32 out_paddr, u32 in_dims, u32 out_dims, u32
+ bool vk_surface_for(u32 addr, u32 w, u32 h, u32 fmt) {
+     if (!active || fmt > 4) return false;
+     GRT *r = find_color(rts, addr, w, fmt);
++    if (!r && depth_outlines) {  // (a depth target read as a texture: see depth_as_texture)
++        GRT *d = depth_as_texture(addr, w, fmt);
++        return d && d->synced && !d->clear_next && d->h >= h;
++    }
+     if (!r || !gpu_valid(*r) || r->clear_next) return false;
+     if (r->h < h) r = grow(*r, h);
+     return r != nullptr;
+diff --git a/runtime/menu.cpp b/runtime/menu.cpp
+index ca4dc1b..4b36897 100644
+--- a/runtime/menu.cpp
++++ b/runtime/menu.cpp
+@@ -379,8 +379,8 @@ std::vector<Row> rows(Page p) {
+                                     : "Everything runs at this pace, music included.",
+                      [&s](int d) { cycle(s.speed, {50, 75, 100, 150, 200, 300}, d); }});
+         if (profile::uses_runtime("outlines"))
+-            r.push_back({"Outlines", onoff(s.outlines), "The dark outline the game draws around characters. It is made at the "
+-                         "game's own small resolution, so it looks jagged on a big picture: off removes it.",
++            r.push_back({"Outlines", onoff(s.outlines), "The dark outline the game draws around characters, as thick as on the "
++                         "3DS but drawn at the full picture size, so its edges stay smooth.",
+                          [&s](int) { s.outlines = !s.outlines; }});
+         if (profile::uses_runtime("fps60"))
+             r.push_back({"60 fps", onoff(s.fps60), "Experimental: the game drawn 60 times a second instead of 30. "
