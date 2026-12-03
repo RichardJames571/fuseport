@@ -152,6 +152,12 @@ focus top when world == 9 and bptr == 0 and smsg == 1 and fctl != 1
 # the battle phase now playing (its id; the phase manager sits 0x628 into the battle object at 0x6fbef4):
 # 7 a special move (Zenkai/ultimate), 10-13 an EX/Ultra fusion; the radar and health bars stand aside for them
 value bphase = u32 0x6fbef4 > 0x62c
+# Some areas (the Cell Games arena and its fights) run battles without the usual battle object, so bphase reads 0
+# all fight long: told by the object's own pointer at +0x628 (a heap address in normal battles, a small number
+# there). In those battles the HUD shows while the attack menu or the special move list is up, or the team key is held.
+value bobj = u32 0x6fbef4 > 0x628
+value amenu = runtime uitop3
+value smove = runtime uitop5
 keygreen when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0
 piece 33 44 256 130 at 222 64 172 when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0
 piece 18 189 302 20 at 216 154 184 when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0
@@ -171,15 +177,18 @@ focus top when world == 9 and bptr != 0 and bphase != 20
 uipatch 0x3fa738 0x430 0x10 Picture_map_back01@btl_map_icon 0x78 0xb0000000
 uinode btl_map_b.bl Picture_map_back01 0 2000 0.01
 uinode btl_map_b.bl Picture_map_back01 -409.5 252 2.4 2.45 when teamkey == 1
-uitop 0x3fd2e4 btl_map_b.bl 372 14 0.42 hide when bphase < 3 or bphase == 7 or bphase == 10 or bphase == 11 or bphase == 12 or bphase == 13 or bphase == 20 or ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0
+uitop 0x3fd2e4 btl_map_b.bl 372 14 0.42 hide when bobj >= 0x14000000 and bphase < 3 or bobj >= 0x14000000 and bphase == 7 or bobj >= 0x14000000 and bphase == 10 or bobj >= 0x14000000 and bphase == 11 or bobj >= 0x14000000 and bphase == 12 or bobj >= 0x14000000 and bphase == 13 or bobj >= 0x14000000 and bphase == 20 or ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0 or bobj < 0x14000000 and amenu == 0 and smove == 0 and teamkey == 0
 uihide btl_map_b.bl Null_map_shadow   # the radar's corner shading: square, so it showed as a dark box beside the round radar
-uitop 0x3fd2e4 btl_order_b.bl 200 120 1 hide when bphase < 3 or bphase == 7 or bphase == 10 or bphase == 11 or bphase == 12 or bphase == 13 or bphase == 20 or ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0
+uitop 0x3fd2e4 btl_order_b.bl 200 120 1 hide when bobj >= 0x14000000 and bphase < 3 or bobj >= 0x14000000 and bphase == 7 or bobj >= 0x14000000 and bphase == 10 or bobj >= 0x14000000 and bphase == 11 or bobj >= 0x14000000 and bphase == 12 or bobj >= 0x14000000 and bphase == 13 or bobj >= 0x14000000 and bphase == 20 or ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0 or bobj < 0x14000000 and amenu == 0 and smove == 0 and teamkey == 0
 # both teams' lists: out of sight below the screen, shown big at the sides (y 48-194, above the turn-order bar)
 # while the team key is held (C, or a gamepad's left shoulder: LB / L1; ZL on Nintendo pads)
 uinode btl_order_b.bl Null_status 0 600 0.85
 uinode btl_order_b.bl List_status_player01 -172 0
 uinode btl_order_b.bl List_status_enemy01 172 0
 uinode btl_order_b.bl Null_status 0 5 0.85 when teamkey == 1
+# (also kept out of sight every frame while the key is up: in some areas the game slides the lists in itself on the
+# enemies' turns, which would leave their numbers on screen)
+uinode btl_order_b.bl Null_status 0 600 0.85 when teamkey == 0
 # a versus header at the top, centred at x 252 (right of the command menu's corner, left of the radar): the
 # player's Ultra Gauge, the attack type icon, the enemies' Ultra Gauge (x 166-338, y 0-14). The gauges' "Ultra
 # Gauge" labels, too small to read at this size, are not drawn (the game would also leave them on screen during
@@ -194,6 +203,7 @@ uinode btl_order_b.bl Part_btl_order_gauge_maxfusion01_enemy01 105 -120
 uinode btl_order_b.bl Part_type_all01 52 -109 0.6
 uinode btl_order_b.bl HorizontalBar_btl_order_terms_back01 52 -600 0.5
 uinode btl_order_b.bl HorizontalBar_btl_order_terms_back01 52 -82 0.5 when teamkey == 1
+uinode btl_order_b.bl HorizontalBar_btl_order_terms_back01 52 -600 0.5 when teamkey == 0
 # under the radar, the team key's prompt (tools/make_prompts.py): the key, or the gamepad's team key as the pad in
 # use names it, while the battle HUD is drawn and the teams are not shown
 value bhud = runtime uitop1
@@ -210,6 +220,9 @@ uinode msg_button_select01_b.bl Part_window_dra01 2000 2000
 # the battle's attack menu (Melee / Ki Blasts / Special Move, top left on your turn), the special move list and the
 # fighter's name tag (with the big yellow backdrop behind the menu) stand aside while the team key is held, so they do
 # not cover your team's list
+# (a hidden layout's texts -- the attack menu's "Melee: 876", the team lists' numbers -- stay drawn unless taken out
+# of the game's draw list too: the text update function and the text vtable)
+uitext 0x5415d8 0x6df178
 uitop 0x3fd2e4 btl_order02_tb.bl keep hide when teamkey == 1 and bhud == 1
 uitop 0x3fd2e4 btl_order02_l2_tb.bl keep hide when teamkey == 1 and bhud == 1
 uitop 0x3fd2e4 btl_finsel_tb.bl keep hide when teamkey == 1 and bhud == 1
