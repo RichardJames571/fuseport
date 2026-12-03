@@ -220,9 +220,9 @@ uinode msg_button_select01_b.bl Part_window_dra01 2000 2000
 # the battle's attack menu (Melee / Ki Blasts / Special Move, top left on your turn), the special move list and the
 # fighter's name tag (with the big yellow backdrop behind the menu) stand aside while the team key is held, so they do
 # not cover your team's list
-# (a hidden layout's texts -- the attack menu's "Melee: 876", the team lists' numbers -- stay drawn unless taken out
-# of the game's draw list too: the text update function and the text vtable)
-uitext 0x5415d8 0x6df178
+# (a hidden layout's texts and pictures -- the attack menu's "Melee: 876", the team lists' numbers -- stay drawn unless taken out
+# of the game's draw list too: the text update function, the text and picture vtables)
+uitext 0x5415d8 0x6df178 0x6df4b4
 uitop 0x3fd2e4 btl_order02_tb.bl keep hide when teamkey == 1 and bhud == 1
 uitop 0x3fd2e4 btl_order02_l2_tb.bl keep hide when teamkey == 1 and bhud == 1
 uitop 0x3fd2e4 btl_finsel_tb.bl keep hide when teamkey == 1 and bhud == 1
