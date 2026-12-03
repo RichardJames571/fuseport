@@ -1,0 +1,113 @@
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -360,6 +360,68 @@
+ struct UiPatch { u32 fn, names, index; std::string object, file; u32 off, value; };
+ std::vector<UiPatch> ui_patches;  // (fixed once the profile is loaded)
+ struct UiTop { u32 fn; std::string file; bool place = false; float x = 0, y = 0, scale = 1; int hide = -1; bool keep = false; int only = -1; };
++// Text nodes of a hidden "uitop" layout (see ui_top_show): taken out of the game's draw list while hidden (texts_off),
++// put back once shown again (texts_on), on the game thread as it updates them (their update, virtual +0xc, 0x5415d8).
++// A text's drawable is at +0x1b0, its "in the draw list" flag +0x7b5 bit 0; the drawable's own virtuals +0xc / +0x10
++// take it out / put it in (as the text's own update does, 0x540e3c / 0x540e74).
++static std::mutex texts_m;
++static std::set<u32> texts_off, texts_on, texts_hid;
++static u32 text_fn, text_vt, pic_vt;  // "uitext <text update function> <text vtable> [<picture vtable>]"
++static bool texts_dirty;
++static u32 text_drawable_vt;
++// a layout node's drawable (+0x1b0 or +0x1f0) if it has one: an object whose class takes itself out of / puts itself in the draw
++// list with the same two functions as a text's drawable (virtuals +0xc, +0x10), 0 otherwise
++static u32 node_drawable(u32 node) {
++    const u32 tvt = text_drawable_vt;  // (the text drawable's class, read from the first text seen)
++    if (!text_vt || !tvt || !kernel::guest_readable(node, 0x1f4)) return 0;
++    for (const u32 at : {0x1b0u, 0x1f0u}) {  // (texts, pictures: +0x1b0; the bar and window kinds: +0x1f0)
++        const u32 d = r32(node + at);
++        if (!d || !kernel::guest_readable(d, 0x24)) continue;
++        const u32 vt = r32(d);
++        if (kernel::guest_readable(vt, 0x14) && r32(vt + 0xc) == r32(tvt + 0xc) && r32(vt + 0x10) == r32(tvt + 0x10)) return d;
++    }
++    return 0;
++}
++// (run on any text's update, which some text on screen gets every frame: the hidden layouts' own texts are not updated)
++static void text_hook(CPU *c) {
++    if (!text_drawable_vt && kernel::guest_readable(c->r[0], 0x1b4) && r32(c->r[0]) == text_vt)
++        if (const u32 d = r32(c->r[0] + 0x1b0); d && kernel::guest_readable(d, 4)) text_drawable_vt = r32(d);
++    std::lock_guard<std::mutex> lock(texts_m);
++    if (!texts_dirty) return;
++    texts_dirty = false;
++    // the node's drawable (+0x1b0), 0 if the node is gone; for texts and pictures, their "in the draw list" bit too,
++    // kept as the game keeps it: a text's +0x7b5 bit 0, a picture's +0x26c bit 2
++    u32 flag = 0;
++    u8 bit = 0;
++    auto drawable = [&](u32 node) -> u32 {
++        const u32 d = node_drawable(node), vt = d ? r32(node) : 0;
++        flag = 0, bit = 0;
++        if (vt == text_vt && kernel::guest_readable(node, 0x7b8)) flag = node + 0x7b5, bit = 1;
++        else if (vt && vt == pic_vt && kernel::guest_readable(node, 0x270)) flag = node + 0x26c, bit = 4;
++        return d;
++    };
++    // the drawable's own state at +0x1d: 1 = in the draw list, 2 = out (its +0xc / +0x10 calls check it themselves)
++    for (auto it = texts_off.begin(); it != texts_off.end();) {
++        const u32 node = *it, d = drawable(node);
++        if (!d) { texts_hid.erase(node), it = texts_off.erase(it); continue; }
++        if (g_mem[d + 0x1d] == 1) {
++            rt_guest_call(c, r32(r32(d) + 0xc), d);
++            if (flag) w8(flag, (u8)(g_mem[flag] & ~bit));
++            if (texts_hid.insert(node).second) LOG("[profile] uitext: %08x (%08x) hidden\n", node, r32(node));
++        }
++        ++it;
++    }
++    for (const u32 node : texts_on) {
++        const u32 d = drawable(node);
++        if (d && texts_hid.erase(node) && g_mem[d + 0x1d] == 2 && (g_mem[node + 0x1a4] & 1)) {
++            rt_guest_call(c, r32(r32(d) + 0x10), d);
++            if (flag) w8(flag, (u8)(g_mem[flag] | bit));
++            LOG("[profile] uitext: %08x shown\n", node);
++        }
++    }
++    texts_on.clear();
++}
++
+ struct UiTopRoot { u32 root, vt; size_t rule; bool hidden = false; bool own = true; };  // (own: a kept layout's own flag to give back)
+ struct UiNode { std::string file, node; float x, y, scale; bool hide = false; int cond = -1; float scale_y = 0; };  // (scale_y: 0 = scale)
+ // "uinode ... when <condition>": a node placed there while the condition holds, back where it was otherwise
+@@ -882,6 +944,16 @@
+         image_rules.push_back(im);
+         return true;
+     }
++    if (d == "uitext") {  // "uitext <text update function> <text vtable>": a hidden "uitop" layout's texts hidden too
++        if (t.size() != 3 && t.size() != 4) {
++            err = "expected 'uitext <text update function> <text vtable> [<picture vtable>]'";
++            return false;
++        }
++        text_fn = (u32)strtoul(t[1].c_str(), nullptr, 16) & ~1u;
++        text_vt = (u32)strtoul(t[2].c_str(), nullptr, 16);
++        if (t.size() == 4) pic_vt = (u32)strtoul(t[3].c_str(), nullptr, 16);
++        return true;
++    }
+     if (d == "uihide") {  // a node of a "uitop" layout that is never drawn (the rest of the layout is)
+         if (t.size() < 3) {
+             err = "expected 'uihide <layout file> <node>...'";
+@@ -1857,6 +1929,8 @@
+                 hooked.push_back(r.fn);
+                 rt_add_dispatch_hook(r.fn, ui_top_hook);
+             }
++        if (text_fn && std::find(hooked.begin(), hooked.end(), text_fn) == hooked.end())
++            rt_add_dispatch_hook(text_fn, text_hook), hooked.push_back(text_fn);
+         for (const UiPatch &r : ui_patches)
+             if (std::find(hooked.begin(), hooked.end(), r.fn) == hooked.end()) {
+                 hooked.push_back(r.fn);
+@@ -1889,6 +1963,14 @@
+             const bool want = show && root_own;
+             if ((own & 1) != (u8)want) w8(root + 0x170, (u8)((own & ~1) | (want ? 1 : 0)));
+         }
++        // Text nodes (vtable 0x6df178): their text stays in the game's draw list (put there or taken out only as some
++        // of their updates run, which the battle menus' labels and the team lists' numbers do not get), whatever
++        // +0x1a4 says: noted here, and taken out / put back by text_hook as the game next updates them.
++        if (it.node != root && node_drawable(it.node)) {
++            std::lock_guard<std::mutex> lock(texts_m);
++            if (!show) texts_dirty |= texts_off.insert(it.node).second, texts_on.erase(it.node);
++            else if (texts_off.erase(it.node)) texts_on.insert(it.node), texts_dirty = true;
++        }
+         const bool visible = show && it.parent_visible && (g_mem[it.node + 0x170] & 1);
+         const u8 f = g_mem[it.node + 0x1a4];
+         if ((f & 1) != (u8)visible) w8(it.node + 0x1a4, (u8)((f & ~1) | (visible ? 1 : 0)));
