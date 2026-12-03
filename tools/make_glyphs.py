@@ -35,7 +35,7 @@ ICONS = {
     "tex1_32x32_A9B92A7B0E111BD5_4": ("disc", (0, 0, 18, 17), "B"),    # 1
     "tex1_32x32_8AB238BE0E6C00A7_4": ("disc", (0, 0, 17, 17), "X"),    # 27
     "tex1_32x32_6027457D595FEB57_4": ("disc", (0, 0, 17, 17), "Y"),    # 28
-    "tex1_16x16_A8F6D53A8A26D3BE_4": ("disc", (0, 0, 11, 10), "A"),    # 29
+    # (29, tex1_16x16_A8F6D53A8A26D3BE_4, is not a button: the star beside a recruitable enemy's level)
     "tex1_32x32_7BBD90F56200A832_4": ("disc", (1, 1, 25, 25), "A"),    # 30
     "tex1_32x32_162A285E9F073951_4": ("dpad", (0, 0, 18, 17), "DPAD"),  # 13
     "tex1_16x32_A6B2C2AE0736F1FB_4": ("stick", (0, 0, 16, 17), "STICK"),  # 17: the Circle Pad
