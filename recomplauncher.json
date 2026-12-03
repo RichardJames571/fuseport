@@ -36,7 +36,7 @@
       "id": "main",
       "format": "ini",
       "file": [{ "path": "{install}/fuseport/save/00040000001aa900/settings.ini" }],
-      "new": { "fps60": "1", "outlines": "1" }
+      "new": { "fps60": "1", "outlines": "0" }
     }
   ],
   "settings": [
@@ -51,12 +51,12 @@
     },
     {
       "id": "outlines", "label": "Outlines",
-      "help": "The dark outlines around characters, as on the 3DS, with smooth edges.",
+      "help": "The dark outlines around characters, as on the 3DS.",
       "choices": [
         { "label": "Off", "set": { "outlines": "0" } },
         { "label": "On", "set": { "outlines": "1" } }
       ],
-      "defaults": { "outlines": "1" }
+      "defaults": { "outlines": "0" }
     }
   ],
   "folders": {
