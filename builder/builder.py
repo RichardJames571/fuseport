@@ -627,7 +627,7 @@ def assemble(out, game_dir):
     if not os.path.exists(settings):
         os.makedirs(os.path.dirname(settings), exist_ok=True)
         with open(settings, "w", encoding="utf-8") as f:
-            f.write("fps60=1\noutlines=0\n")
+            f.write("fps60=1\noutlines=1\n")
 
 
 # --- updates: the newest release on GitHub (its zip, checked against the SHA-256 GitHub gives for it) ---------------
