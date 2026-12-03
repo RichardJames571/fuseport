@@ -2,7 +2,15 @@
 
 Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
-## 0.2.0 (not released yet; includes the unreleased 0.1.3)
+## Unreleased
+
+- Battles in the Cell Games area (and any other area whose battles run without the usual battle object): the battle
+  HUD shows on your turn, LB / L1 opens the team view, and the attack menu keeps its backgrounds. Found by checking
+  the battle object itself, so every such area is covered, not a list of places.
+- One screen: a hidden battle panel's words, numbers and bars (the attack menu's labels, the team lists' numbers, the
+  battle goal's green bar) no longer stay on screen; they leave the game's own draw list while hidden.
+
+## 0.2.0 (released; includes the unreleased 0.1.3)
 
 - One screen: the Main Menu is drawn beside the logo; the Event List, Spec. Move List and Warp show their list and
   their details side by side on one screen; the Save menu's buttons and its question box ("Save current adventure
