@@ -210,12 +210,12 @@ uinode msg_button_select01_b.bl Part_window_dra01 2000 2000
 # the battle's attack menu (Melee / Ki Blasts / Special Move, top left on your turn), the special move list and the
 # fighter's name tag (with the big yellow backdrop behind the menu) stand aside while the team key is held, so they do
 # not cover your team's list
-uitop 0x3fd2e4 btl_order02_tb.bl keep hide when teamkey == 1
-uitop 0x3fd2e4 btl_order02_l2_tb.bl keep hide when teamkey == 1
-uitop 0x3fd2e4 btl_finsel_tb.bl keep hide when teamkey == 1
-uitop 0x3fd2e4 btl_finsel_l2_tb.bl keep hide when teamkey == 1
-uitop 0x3fd2e4 btl_finsel_l3_tb.bl keep hide when teamkey == 1
-uitop 0x3fd2e4 btl_order_st_name01_tb.bl keep hide when teamkey == 1
+uitop 0x3fd2e4 btl_order02_tb.bl keep hide when teamkey == 1 and bhud == 1
+uitop 0x3fd2e4 btl_order02_l2_tb.bl keep hide when teamkey == 1 and bhud == 1
+uitop 0x3fd2e4 btl_finsel_tb.bl keep hide when teamkey == 1 and bhud == 1
+uitop 0x3fd2e4 btl_finsel_l2_tb.bl keep hide when teamkey == 1 and bhud == 1
+uitop 0x3fd2e4 btl_finsel_l3_tb.bl keep hide when teamkey == 1 and bhud == 1
+uitop 0x3fd2e4 btl_order_st_name01_tb.bl keep hide when teamkey == 1 and bhud == 1
 #
 # Title Main Menu: drawn on the top screen, at the right of the logo, over the title's own sky. The game's layout is
 # 400x240 with its root at the centre; its four buttons (Adventure Mode, Multiplayer Mode, Photo Fusions,
