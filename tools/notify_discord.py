@@ -48,8 +48,8 @@ def collect():
     for c, parent in flatten(data.get("comments")):
         if c.get("removed"):
             continue
-        kind = "Reply" if parent else "Comment"
-        title = f"New RecompLauncher {kind.lower()} from {c.get('user') or 'anonymous'}"
+        kind = "reply" if parent else "comment"
+        title = f"New RecompLauncher {kind} from {c.get('user') or 'anonymous'} (Comments section)"
         desc = clip(c.get("body"))
         if parent:
             desc += f"\n\n> in reply to {parent.get('user') or 'anonymous'}: {clip(parent.get('body'), 150)}"
@@ -73,19 +73,22 @@ def collect():
         events.append({
             "key": f"r{r['id']}",
             "mine": False,
-            "embed": {"title": f"New player report: {verdict} (from {r.get('user') or 'anonymous'})",
+            "embed": {"title": f"New player report: {verdict} (from {r.get('user') or 'anonymous'}), see the Player reports tab",
                       "url": PAGE, "description": clip(r.get("note")) or "(no note)",
                       "fields": fields, "timestamp": r.get("when"),
                       "color": colors.get(verdict, 0x95A5A6)},
         })
         for rep in r.get("replies") or []:
             if isinstance(rep, dict) and rep.get("id") is not None:
+                who = rep.get("name") or rep.get("user") or "anonymous"
                 events.append({
                     "key": f"rr{rep['id']}",
-                    "mine": rep.get("user") == DEV_NAME,
-                    "embed": {"title": f"Reply on a player report from {rep.get('user') or 'anonymous'}",
-                              "url": PAGE, "description": clip(rep.get("body") or rep.get("note")),
-                              "color": 0x5865F2},
+                    "mine": bool(rep.get("dev")) or who == DEV_NAME,
+                    "embed": {"title": f"Reply from {who} on a player report (Player reports tab)",
+                              "url": PAGE,
+                              "description": clip(rep.get("text") or rep.get("body"))
+                              + f"\n\n> on {r.get('user') or 'an anonymous'} report: {clip(r.get('note'), 150)}",
+                              "timestamp": rep.get("when"), "color": 0x5865F2},
                 })
     return events
 
