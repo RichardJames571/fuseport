@@ -1,0 +1,47 @@
+name: RecompLauncher alerts
+
+# Posts new RecompLauncher comments and player reports to Discord.
+# Needs the repository secret DISCORD_WEBHOOK (a Discord channel webhook URL).
+# GitHub issues, comments and PRs go to Discord through a repository webhook
+# instead (Settings > Webhooks), so they aren't handled here.
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      test:
+        description: "Also post a test message"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: recomplauncher-alerts
+  cancel-in-progress: false
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/notify_discord.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: .notify-state
+          key: notify-state-${{ github.run_id }}
+          restore-keys: notify-state-
+      - run: python3 tools/notify_discord.py
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          NOTIFY_TEST: ${{ inputs.test }}
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: .notify-state
+          key: notify-state-${{ github.run_id }}

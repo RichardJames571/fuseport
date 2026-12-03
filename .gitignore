@@ -36,3 +36,4 @@ __pycache__/
 
 # local list of private words for tools/audit.py
 .audit-private
+.notify-state/
