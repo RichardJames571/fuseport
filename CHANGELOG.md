@@ -2,7 +2,7 @@
 
 Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
-## Unreleased
+## 0.2.1
 
 - Battles in the Cell Games area (and any other area whose battles run without the usual battle object): the battle
   HUD shows on your turn, LB / L1 opens the team view, and the attack menu keeps its backgrounds. Found by checking
