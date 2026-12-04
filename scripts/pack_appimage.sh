@@ -4,13 +4,15 @@
 #   scripts/pack_appimage.sh <AppDir> <out.AppImage>
 #
 # appimagetool is APPIMAGETOOL, else the one on the PATH, else downloaded once from its GitHub releases
-# (APPIMAGETOOL_URL, checked against APPIMAGETOOL_SHA256 when that is set) next to the AppDir. It is run with
-# APPIMAGE_EXTRACT_AND_RUN=1, so it needs no FUSE. RUNTIME_FILE: an AppImage runtime to use instead of the one it
-# downloads (type 2, static: AppImages that start without libfuse2, as on a Steam Deck).
+# (APPIMAGETOOL_URL, checked against APPIMAGETOOL_SHA256: 1.9.0's sum by default, empty to skip) next to the AppDir.
+# It is run with APPIMAGE_EXTRACT_AND_RUN=1, so it needs no FUSE. RUNTIME_FILE: an AppImage runtime to use instead
+# of the one it downloads (type 2, static: AppImages that start without libfuse2, as on a Steam Deck).
 # Exits with 3 when there is no appimagetool to be had (the AppDir and the .tar.gz are complete without it).
 set -eu
 DIR=$1; OUTFILE=$2
 APPIMAGETOOL_URL=${APPIMAGETOOL_URL:-https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage}
+# (the sum is written in groups, as tools/audit.py wants)
+APPIMAGETOOL_SHA256=$(printf '%s' "${APPIMAGETOOL_SHA256-46fdd785094c7f6e 545b61afcfb0f3d9 8d8eab243f644b4b 17698c01d06083d1}" | tr -d ' ')
 TOOL=${APPIMAGETOOL:-$(command -v appimagetool || true)}
 if [ -z "$TOOL" ]; then
   TOOL="$(dirname "$DIR")/appimagetool-x86_64.AppImage"

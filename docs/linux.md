@@ -52,13 +52,16 @@ folder together (profile, glyphs, text, HUD pictures, the app). The window's ste
   on the player's glibc, and nothing needs to be installed.
 - **Libraries.** `fuseport` and `FuseportBuilder` carry SDL3 (built from the same pinned commit as on Windows, with
   X11, Wayland, PipeWire, PulseAudio, ALSA, D-Bus for the file dialogs and udev for gamepads) and `fuseport` carries
-  shaderc, in `lib/` next to them (`$ORIGIN/lib` rpath, so nothing goes into `LD_LIBRARY_PATH` of the programs the
-  builder starts). They take from the system only what every desktop Linux and SteamOS has: glibc, libstdc++,
-  libvulkan (the GPU driver's), FreeType, HarfBuzz, Fontconfig and libcurl. FFmpeg is left out (as on Windows: only for
-  AAC music, which this game does not use). `scripts/build_release_linux.sh` checks this list.
-- **glibc.** The programs need the glibc they were built with, or a newer one. Release builds must therefore be made
-  on an old distribution (the script refuses anything newer than glibc 2.35, Ubuntu 22.04's, unless
-  `ALLOW_NEW_GLIBC=1`). The Steam Deck's SteamOS has a newer glibc than that.
+  shaderc (built from the Windows build's pinned sources), in `lib/` next to them (`$ORIGIN/lib` rpath, so nothing
+  goes into `LD_LIBRARY_PATH` of the programs the builder starts). They take from the system only what every desktop
+  Linux and SteamOS has: glibc, libstdc++, libvulkan (the GPU driver's), FreeType, HarfBuzz, Fontconfig and libcurl.
+  FFmpeg is left out (as on Windows: only for AAC music, which this game does not use). `scripts/build_release_linux.sh` checks this list.
+- **glibc.** The programs need the glibc (and libstdc++) they were built with, or a newer one. Release builds must
+  therefore be made on an old distribution (the script refuses anything that needs more than glibc 2.35 or
+  `GLIBCXX_3.4.30`, Ubuntu 22.04's, unless `ALLOW_NEW_GLIBC=1`). The Steam Deck's SteamOS has newer ones than that.
+  On a newer machine, `scripts/jammy_root.sh` builds in an Ubuntu 22.04 root made with debootstrap (rather than
+  cross-compiling with Zig against an old glibc: Zig's C++ is libc++, which would mix with the system's libstdc++ in
+  one process). Python is not affected: python-build-standalone runs on glibc 2.17 and newer.
 
 ## Steam Deck
 
@@ -72,19 +75,23 @@ answers, dropping files on the window works too.
     scripts/build_release_linux.sh [workdir]
 
 on the oldest distribution it should run on (Ubuntu 22.04 or the Steam Runtime 3 "sniper" SDK image), with the
-development packages listed at the top of the script. It shares the workdir with `scripts/build_windows.sh` and
-`scripts/build_release.sh` (the patched 3dsrecomp tree and its stamp, the SDL and RmlUi sources), builds SDL3, RmlUi
-and the app (`GAMES=dof`, no generated code), the builder, the AppDir, runs the release checks (no game data or
-generated code, `tools/audit.py`, the library list, the glibc version), then makes the `.tar.gz` and, with
+development packages listed at the top of the script; or, from any newer Linux machine or container (as root):
+
+    scripts/jammy_root.sh <rootdir> [workdir]
+
+which makes an Ubuntu 22.04 root in `<rootdir>` once (debootstrap and those packages) and runs the script in it.
+The script shares the workdir with `scripts/build_windows.sh` and `scripts/build_release.sh` (the patched 3dsrecomp
+tree and its stamp, the SDL, Vulkan-Headers, shaderc and RmlUi sources), builds SDL3, shaderc, RmlUi and the app
+(`GAMES=dof`, no generated code), the builder, the AppDir, runs the release checks (no game data or generated code,
+`tools/audit.py`, the library list, the glibc and libstdc++ versions), then makes the `.tar.gz` and, with
 appimagetool (`scripts/pack_appimage.sh`), the AppImage. Upload both to the same GitHub release as the Windows zip:
 the builders' updaters pick their own file by name.
 
-Before the first release:
-
-- pin `PY_SHA256` in the script (the python-build-standalone tarball's sum from its release's `SHA256SUMS`), or make
-  the release with `BUNDLE_PYTHON=0` (players then need `python3` 3.9+; most desktops and SteamOS have it);
-- pin appimagetool (`APPIMAGETOOL_SHA256`) and preferably a static type-2 runtime (`RUNTIME_FILE`), so the AppImage
-  starts without libfuse2.
+The downloads are pinned: the bundled Python (python-build-standalone 20241206, CPython 3.12.8, `PY_SHA256` as in
+its release's `SHA256SUMS`; `BUNDLE_PYTHON=0` leaves it out, players then need `python3` 3.9+) and appimagetool 1.9.0
+(`APPIMAGETOOL_SHA256`). appimagetool puts in the static type-2 runtime, so the AppImage starts without libfuse2; it
+downloads that runtime from its moving `continuous` release when it packs, so `RUNTIME_FILE=<file>` is the way to pack
+with a runtime of your own choosing.
 
 ## Testing still needed
 

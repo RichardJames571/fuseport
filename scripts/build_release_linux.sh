@@ -12,15 +12,19 @@
 #
 # Uses the same workdir as scripts/build_windows.sh and scripts/build_release.sh (default ../fuseport-local): the
 # patched 3dsrecomp tree ($W/3dsrecomp, made here too if it is not there yet, with the same pinned commit and the same
-# stamp of the patches) and the sources in $W/win-src (SDL and RmlUi, fetched here at the same pinned commits if they
-# are not there). Its own builds go in $W/linux-*. The pins are read from scripts/build_windows.sh (one place for them).
+# stamp of the patches) and the sources in $W/win-src (SDL, Vulkan-Headers, shaderc and RmlUi, fetched here at the same
+# pinned commits if they are not there). Its own builds go in $W/linux-*. The pins are read from scripts/build_windows.sh
+# (one place for them).
 #
-# Needs: git, python3, clang/clang++, lld or ld, cmake, ninja, pkg-config, and the development files of FreeType,
-# HarfBuzz, Fontconfig, libcurl, Vulkan, shaderc (libshaderc-dev) and, for SDL3's backends, X11 (Xext, Xcursor, Xi,
-# Xrandr, Xss, Xfixes, Xtst), Wayland (wayland-protocols, libxkbcommon, libdecor), PulseAudio, PipeWire, ALSA, D-Bus
-# (the file dialogs) and udev (gamepads). Build on the OLDEST distribution the release should run on: the programs
-# need the glibc they were built with or a newer one (GLIBC_MAX below, Ubuntu 22.04's by default; the Steam Deck's is
-# newer). The game's own code needs no glibc: it is built on the player's PC as a shared object without one.
+# Needs: git, python3 (with Pillow), clang/clang++, lld or ld, cmake, ninja, pkg-config, desktop-file-validate
+# (appimagetool runs it), and the development files of FreeType, HarfBuzz, Fontconfig, libcurl, Vulkan and, for SDL3's
+# backends, X11 (Xext, Xcursor, Xi, Xrandr, Xss, Xfixes, Xtst), Wayland (wayland-protocols, libxkbcommon, libdecor),
+# PulseAudio, PipeWire, ALSA, D-Bus (the file dialogs) and udev (gamepads); the Vulkan headers and shaderc are built
+# here from the Windows build's pinned sources (Ubuntu 22.04's are too old, and it has no libshaderc-dev). Build on the
+# OLDEST distribution the release should run on: the programs need the glibc they were built with or a newer one
+# (GLIBC_MAX below, Ubuntu 22.04's by default; the Steam Deck's is newer). scripts/jammy_root.sh makes an Ubuntu 22.04
+# root with all of this and runs this script in it. The game's own code needs no glibc: it is built on the player's PC
+# as a shared object without one.
 #
 # Settings (environment):
 #   VERSION=x.y.z         instead of the VERSION file
@@ -30,7 +34,8 @@
 #                         player's python3 (3.9 or newer)
 #   APPIMAGETOOL=<file>   appimagetool (else found on the PATH, else scripts/pack_appimage.sh fetches it); without one
 #                         the AppDir and the .tar.gz are made, and scripts/pack_appimage.sh packs the AppDir later
-#   ALLOW_NEW_GLIBC=1     package even if a program needs a glibc newer than GLIBC_MAX (test builds)
+#   ALLOW_NEW_GLIBC=1     package even if a program needs a glibc newer than GLIBC_MAX, or a libstdc++ newer than
+#                         GLIBCXX_MAX (test builds)
 #   ALLOW_PARTIAL_SDL=1   package even if SDL3 was built without one of its Linux backends (test builds)
 set -eu
 HERE=$(cd "$(dirname "$0")/.." && pwd)
@@ -40,14 +45,21 @@ pin() { sed -n "s/^$1=\([0-9a-f]*\).*/\1/p" "$HERE/scripts/build_windows.sh"; }
 RECOMP_COMMIT=$(pin RECOMP_COMMIT)
 SDL_COMMIT=$(pin SDL_COMMIT)
 RMLUI_COMMIT=$(pin RMLUI_COMMIT)
+VULKAN_HEADERS_COMMIT=$(pin VULKAN_HEADERS_COMMIT)
+SHADERC_COMMIT=$(pin SHADERC_COMMIT)
+GLSLANG_COMMIT=$(pin GLSLANG_COMMIT)
+SPIRV_TOOLS_COMMIT=$(pin SPIRV_TOOLS_COMMIT)
+SPIRV_HEADERS_COMMIT=$(pin SPIRV_HEADERS_COMMIT)
 RECOMP_REPO=${RECOMP_REPO:-https://github.com/nathsou/3dsrecomp}
 GLIBC_MAX=${GLIBC_MAX:-2.35}
-# the Python in the AppImage: python-build-standalone (relocatable, any glibc >= 2.17). Pin PY_SHA256 to the sum in
-# that release's SHA256SUMS before the first release with it (a download is refused while it is empty).
+GLIBCXX_MAX=${GLIBCXX_MAX:-3.4.30}
+# the Python in the AppImage: python-build-standalone (relocatable, any glibc >= 2.17), pinned to the sum in that
+# release's SHA256SUMS (a PY_URL of your own needs its PY_SHA256 too; written in groups, as tools/audit.py wants)
 PY_URL=${PY_URL:-https://github.com/astral-sh/python-build-standalone/releases/download/20241206/cpython-3.12.8+20241206-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz}
-PY_SHA256=${PY_SHA256:-}
+PY_SHA256=$(printf '%s' "${PY_SHA256:-a19f6765df233ec3 943c5e975c104a2f fd60ba1258cb038d 7d6b8208308921c0}" | tr -d ' ')
 BUNDLE_PYTHON=${BUNDLE_PYTHON:-1}
-for v in RECOMP_COMMIT SDL_COMMIT RMLUI_COMMIT; do
+for v in RECOMP_COMMIT SDL_COMMIT RMLUI_COMMIT VULKAN_HEADERS_COMMIT SHADERC_COMMIT GLSLANG_COMMIT SPIRV_TOOLS_COMMIT \
+         SPIRV_HEADERS_COMMIT; do
   eval "[ -n \"\$$v\" ]" || { echo "could not read $v from scripts/build_windows.sh" >&2; exit 1; }
 done
 VERSION=${VERSION:-$(tr -d '[:space:]' < "$HERE/VERSION")}
@@ -57,7 +69,7 @@ case "$VERSION" in
 esac
 SRC="$W/win-src"
 R="$W/3dsrecomp"
-PREFIX="$W/linux-prefix"      # SDL3 (shared: the app and the builder use the one copy, bundled with each)
+PREFIX="$W/linux-prefix"      # SDL3 (shared: the app and the builder use the one copy, bundled with each), shaderc
 RMLUI_PREFIX="$W/linux-rmlui" # RmlUi (static, in FuseportBuilder)
 B="$W/linux-release"
 OUT="$B/fuseport-$VERSION-linux"   # the AppDir: the AppImage's files, and the .tar.gz's
@@ -70,7 +82,13 @@ fetch() {  # fetch <dir> <repo> <commit> (as in scripts/build_windows.sh)
 }
 fetch SDL libsdl-org/SDL "$SDL_COMMIT"
 fetch RmlUi mikke89/RmlUi "$RMLUI_COMMIT"
-for d in SDL:$SDL_COMMIT RmlUi:$RMLUI_COMMIT; do
+fetch Vulkan-Headers KhronosGroup/Vulkan-Headers "$VULKAN_HEADERS_COMMIT"
+fetch shaderc google/shaderc "$SHADERC_COMMIT"
+fetch shaderc/third_party/glslang KhronosGroup/glslang "$GLSLANG_COMMIT"
+fetch shaderc/third_party/spirv-tools KhronosGroup/SPIRV-Tools "$SPIRV_TOOLS_COMMIT"
+fetch shaderc/third_party/spirv-headers KhronosGroup/SPIRV-Headers "$SPIRV_HEADERS_COMMIT"
+for d in SDL:$SDL_COMMIT RmlUi:$RMLUI_COMMIT Vulkan-Headers:$VULKAN_HEADERS_COMMIT shaderc:$SHADERC_COMMIT \
+         shaderc/third_party/glslang:$GLSLANG_COMMIT shaderc/third_party/spirv-tools:$SPIRV_TOOLS_COMMIT shaderc/third_party/spirv-headers:$SPIRV_HEADERS_COMMIT; do
   [ "$(git -C "$SRC/${d%%:*}" rev-parse HEAD)" = "${d#*:}" ] || { echo "$SRC/${d%%:*} is not at ${d#*:}" >&2; exit 1; }
 done
 
@@ -90,6 +108,23 @@ done
 if [ -n "$MISSING" ]; then
   echo "SDL3 was built without:$MISSING (install their development files, delete $PREFIX and $W/linux-sdl-build)" >&2
   [ "${ALLOW_PARTIAL_SDL:-0}" = 1 ] || exit 1
+fi
+
+# --- the Vulkan headers (the runtime uses newer extensions than an old distribution's headers have; the library is
+# still the system's libvulkan, the loader, which finds the GPU driver's) ---------------------------------------------
+if [ ! -f "$PREFIX/include/vulkan/vulkan_core.h" ]; then
+  cmake -S "$SRC/Vulkan-Headers" -B "$W/linux-vulkan-headers-build" -G Ninja -DCMAKE_INSTALL_PREFIX="$PREFIX"
+  cmake --install "$W/linux-vulkan-headers-build"
+fi
+
+# --- shaderc, shared (the app compiles its Vulkan shaders with it; glslang and SPIRV-Tools are built into it) ----------
+if [ ! -f "$PREFIX/lib/libshaderc_shared.so.1" ]; then
+  cmake -S "$SRC/shaderc" -B "$W/linux-shaderc-build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+    -DSHADERC_SKIP_TESTS=ON -DSHADERC_SKIP_EXAMPLES=ON -DSHADERC_SKIP_COPYRIGHT_CHECK=ON -DSPIRV_SKIP_EXECUTABLES=ON \
+    -DSPIRV_SKIP_TESTS=ON -DENABLE_GLSLANG_BINARIES=OFF -DBUILD_SHARED_LIBS=OFF
+  cmake --build "$W/linux-shaderc-build" && cmake --install "$W/linux-shaderc-build"
 fi
 
 # --- RmlUi, static (FuseportBuilder's window), with the system's FreeType -------------------------------------------
@@ -124,8 +159,8 @@ fi
 # --- the app: the runtime only, which loads the game's code from dof.so (built on the player's PC) ------------------
 # GAMES=dof builds the multi-game executable (it exports its symbols for the module, -rdynamic); only that target is
 # built, so no generated code is compiled even if $R/generated/dof has some. Its libraries are found next to it
-# ($ORIGIN/lib: SDL3 and shaderc, bundled) or on the system (glibc, libstdc++, Vulkan, FreeType, HarfBuzz, Fontconfig,
-# libcurl). FFmpeg is kept out (only for AAC music, which this game does not use; as on Windows).
+# ($ORIGIN/lib: SDL3 and shaderc, bundled, from $PREFIX) or on the system (glibc, libstdc++, Vulkan, FreeType,
+# HarfBuzz, Fontconfig, libcurl). FFmpeg is kept out (only for AAC music, which this game does not use; as on Windows).
 NOFF="$B/pkg-config-no-ffmpeg"
 cat > "$NOFF" <<'EOF'
 #!/bin/sh
@@ -146,9 +181,7 @@ ninja -C "$B/app-build" ${JOBS:+-j "$JOBS"} recomp
 rm -rf "$OUT" && mkdir -p "$OUT/lib" "$OUT/builder/app/lib" "$OUT/builder/include" "$OUT/builder/recomp/tools/recomp" \
   "$OUT/builder/ui" "$OUT/licenses"
 cp "$B/app-build/recomp" "$OUT/builder/app/fuseport"
-SHADERC=$(ldd "$OUT/builder/app/fuseport" | sed -n 's/^\s*libshaderc[^ ]* => \([^ ]*\) .*/\1/p')
-cp -L "$PREFIX/lib/libSDL3.so.0" "$OUT/builder/app/lib/"
-[ -n "$SHADERC" ] && cp -L "$SHADERC" "$OUT/builder/app/lib/"
+cp -L "$PREFIX/lib/libSDL3.so.0" "$PREFIX/lib/libshaderc_shared.so.1" "$OUT/builder/app/lib/"
 cp "$HERE/builder/linux/fuseport.sh" "$OUT/builder/app/fuseport.sh"
 chmod 755 "$OUT/builder/app/fuseport.sh"
 cp "$HERE/builder/gui/icon.png" "$OUT/builder/app/fuseport.png"
@@ -202,7 +235,9 @@ if [ "$BUNDLE_PYTHON" = 1 ]; then
   fi
   tar -xzf "$PYT" -C "$OUT"   # (its top folder is python/)
   rm -rf "$OUT/python/include" "$OUT/python/share" "$OUT/python/lib/python3"*/test "$OUT/python/lib/python3"*/idlelib \
-    "$OUT/python/lib/python3"*/tkinter "$OUT/python/lib/python3"*/ensurepip "$OUT/python/lib/python3"*/lib2to3
+    "$OUT/python/lib/python3"*/tkinter "$OUT/python/lib/python3"*/ensurepip "$OUT/python/lib/python3"*/lib2to3 \
+    "$OUT/python/lib/python3"*/lib-dynload/_tkinter* "$OUT/python/lib/tcl"* "$OUT/python/lib/tk"* \
+    "$OUT/python/lib/Tix"* "$OUT/python/lib/itcl"* "$OUT/python/lib/thread"*   # (Tcl/Tk: only for tkinter)
   [ -x "$OUT/python/bin/python3" ] || { echo "$PYT has no python/bin/python3" >&2; exit 1; }
   cp "$OUT/python/LICENSE"* "$OUT/licenses/Python-PSF.txt" 2>/dev/null || true
 else
@@ -216,9 +251,7 @@ cp "$R/LICENSE"* "$OUT/licenses/3dsrecomp-EUPL-1.2.txt" 2>/dev/null || true
 cp "$SRC/SDL/LICENSE.txt" "$OUT/licenses/SDL3-zlib.txt"
 cp "$SRC/RmlUi/LICENSE.txt" "$OUT/licenses/RmlUi-MIT.txt"
 cp "$HERE/tools/fonts/Inter-OFL.txt" "$OUT/licenses/Inter-OFL-1.1.txt"
-for d in /usr/share/doc/libshaderc1 /usr/share/doc/libshaderc-dev; do
-  [ -f "$d/copyright" ] && { cp "$d/copyright" "$OUT/licenses/shaderc-Apache-2.0.txt"; break; }
-done
+cp "$SRC/shaderc/LICENSE" "$OUT/licenses/shaderc-Apache-2.0.txt"
 {
   echo "Third-party code built into fuseport (and stb_image into FuseportBuilder)"; echo
   echo "== CityHash (third_party/cityhash)"; sed -n '1,20p' "$R/third_party/cityhash/cityhash.h" | sed 's#^// \{0,1\}##'; echo
@@ -229,7 +262,8 @@ done
 # --- checks: nothing from the game, no generated code, no personal data; what the programs need from the system ------
 for f in AppRun FuseportBuilder lib/libSDL3.so.0 fuseport-builder.desktop fuseport-builder.png version.txt README.txt \
          builder/builder.py builder/launcher_setup.sh builder/app/fuseport builder/app/fuseport.sh \
-         builder/app/lib/libSDL3.so.0 builder/include/cpu.h builder/recomp/tools/extract.py \
+         builder/app/lib/libSDL3.so.0 builder/app/lib/libshaderc_shared.so.1 builder/include/cpu.h \
+         builder/recomp/tools/extract.py \
          builder/recomp/tools/ctrcrypto.py builder/recomp/tools/__init__.py builder/recomp/tools/recomp/gen.py \
          builder/ui/builder.rml builder/ui/builder.rcss builder/ui/fonts/Inter-Regular.otf builder/profile.txt \
          builder/dispatched.txt; do
@@ -268,10 +302,20 @@ if [ "$(printf '%s\n%s\n' "$NEED" "$GLIBC_MAX" | sort -V | tail -1)" != "$GLIBC_
   echo "release check failed: glibc $NEED is newer than $GLIBC_MAX (build on an older distribution)" >&2
   [ "${ALLOW_NEW_GLIBC:-0}" = 1 ] || exit 1
 fi
+# (and the libstdc++ they were built with: GLIBCXX_MAX, Ubuntu 22.04's GCC 12)
+NEEDXX=$( (for bin in $BINS; do objdump -T "$OUT/$bin"; done) | grep -o 'GLIBCXX_[0-9.]*' | sed 's/GLIBCXX_//' | sort -uV | tail -1)
+echo "the programs need libstdc++ GLIBCXX_${NEEDXX:-none} or newer"
+if [ -n "$NEEDXX" ] && [ "$(printf '%s\n%s\n' "$NEEDXX" "$GLIBCXX_MAX" | sort -V | tail -1)" != "$GLIBCXX_MAX" ]; then
+  echo "release check failed: libstdc++ GLIBCXX_$NEEDXX is newer than $GLIBCXX_MAX (build on an older distribution)" >&2
+  [ "${ALLOW_NEW_GLIBC:-0}" = 1 ] || exit 1
+fi
 # (tools/audit.py lets a release's .exe and .dll be over its size limit; the Linux programs and libraries have no such
-# names: a size complaint about an ELF file is let through, anything else stops the release)
+# names: a size complaint about an ELF file is let through, anything else stops the release. In python/, the pinned
+# python-build-standalone archive checked by its SHA-256 above, the standard library's text matches the personal-data
+# patterns (its authors' e-mail addresses, hex constants, example paths): only game files and 3DS data stop it there)
 AUDIT=$(python3 "$HERE/tools/audit.py" --dir "$OUT" || true)
 BAD=$(printf '%s\n' "$AUDIT" | sed -n 's/^BLOCKED \(.*\): \(.*\)$/\1\t\2/p' | while IFS="$(printf '\t')" read -r f why; do
+  case "$f" in python/*) case "$why" in *"game file type"*|*"contains 3DS"*) ;; *) continue ;; esac ;; esac
   case "$why" in "file is "*" KB (over "*) [ "$(head -c 4 "$OUT/$f" | od -An -c | tr -d ' ')" = 177ELF ] && continue ;; esac
   echo "$f: $why"
 done)
