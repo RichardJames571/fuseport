@@ -14,6 +14,11 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 - Battles: the team view (LB / L1) and the radar could stay empty in a battle that came soon after another one. The
   previous battle's hidden panels were still remembered after that battle ended, and once their memory was reused
   the game's other pictures were taken off screen in their place; panels from a finished battle are now forgotten.
+- One screen: the Quiz (genre list on the right of the plaza, the "Anime Part 1" / "All done!" banners across the top,
+  the questions and answers) and new-game character creation (race, gender, parts, outfits and colours beside the
+  character, as in the Changing Room) are drawn on one screen.
+- One screen: the Special Move learning screen after a battle is laid out like the Spec. Move List (it was cut into
+  strips by the results screen's rules). Not yet seen in play.
 
 ## 0.2.1
 

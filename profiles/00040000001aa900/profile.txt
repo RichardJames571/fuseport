@@ -100,6 +100,16 @@ value bback1 = runtime bottom_px_8_216
 value bback2 = runtime bottom_px_24_232
 value bback3 = runtime bottom_px_16_220
 image ui/back_label.png at 35 217.5 27.6 bottom when bback1 >= 0xb00000 and bback1 < 0xe81010 and bback2 >= 0xb00000 and bback2 < 0xe81010 and bback3 < 0x101010 or bback1 >= 0xc01818 and bback1 < 0xe03838 and bback3 >= 0xc01818 and bback3 < 0xe03838 and bback2 >= 0x901818 and bback2 < 0xb03030
+# New-game Character Creation: one screen, as the Changing Room (its rules at the end of the file, after the last
+# uitop rules). 1 while each page's list is up on the top screen: the races (charamake_b), the genders (charamake02_b), the
+# parts (charamake03_b), the outfits (charamake04_b), the colours (charamake05_b). The name entry after them (the host
+# keyboard over the game's dimmed top screen, the bottom screen black) is the top screen alone already ("bblack").
+value ngrace = runtime uitop67
+value ngsex = runtime uitop69
+value ngpart = runtime uitop71
+value ngcos = runtime uitop73
+value ngcol = runtime uitop75
+focus top when mode == 1 and world != 9 and ngrace == 1 or mode == 1 and world != 9 and ngsex == 1 or mode == 1 and world != 9 and ngpart == 1 or mode == 1 and world != 9 and ngcos == 1 or mode == 1 and world != 9 and ngcol == 1
 # front end (menus, character creation): both screens side by side, so the character being made stays in view
 pip 50 side when mode == 1 and world != 9
 focus both when mode == 1 and world != 9
@@ -781,6 +791,65 @@ uinode learn_b.bl List_0 103 -20 0.75
 image ui/back_label.png at 35 217.5 27.6 when learnb == 1 and smsg == 0
 # before the results rules below (first focus rule wins): the top screen alone
 focus top when world == 9 and learnb == 1
+# Dragon Quiz (Giru, by the statue in the plaza): one screen. The genre list (quiz_l2_b + quiz_b, bottom) on the top
+# screen, laid out as the Event List: its title ("Choose quiz genre!", the red star corner) top left where the bottom
+# screen has it, the list on the right, the high score line under the list, Back bottom right (the dialogue box,
+# "What quiz genre you take?", is along the bottom from x 0 to 315, y 173-240; the player stands at x 190-210, y
+# 111-167). Then the genre's banner ("Anime Part 1", at the end "All done!": midasi02_tb loaded for the bottom
+# screen) across the top of the top screen, and the quiz itself on the top screen alone (its answers are the Save
+# menu's msg_button_select02_b, already moved: "smenu"). "quizl" / "quizb": 1 while the genre list's layouts are up,
+# "quizban" the banner, "quizm" the quiz's right / wrong marks (quiz02_b, loaded with the questions' page).
+value quizl = runtime uitop62
+value quizb = runtime uitop63
+value quizban = runtime uitop64
+value quizm = runtime uitop65
+uitop 0x3fd2e4 quiz_l2_b.bl 200 120 1 only when world == 9
+uitop 0x3fd2e4 quiz_b.bl 200 120 1 only when world == 9
+# its dragon window (3D models: the big yellow disc) and the title's two big stars not drawn (as the Event List's);
+# the red corner and the title's letters stay top left (x ~16-190, y ~10-28)
+uihide quiz_l2_b.bl Part_window_dra01 Picture_midasi_back02 Picture_midasi_back03
+# The list (List_0 at -14,-7: rows 220x30 at y -52, -20, 12, 44 of it, four in view, text at -11; cursor frame
+# 252x60; scroll bar at 123.5, its backing 14x120) at 0.64 (the Event List's size), at 113,-28 (screen 313,92): rows
+# x 242.6-383.4 (frames from 232.4), scroll bar x 387.5-396.5; rows y 49-130 (the first 49-68, its frame from 39.5),
+# under the title's band (y 0-35), right of the statue and the player. Row text at 0.64.
+uinode quiz_b.bl List_0 113 -28 0.64
+# The high score line ("High Score: 10/10 Questions Correct", Part_help01 at 0,0: a 560x48 white strip at 0,80 of it,
+# the "?" icon at -162 and the text box, 337 wide, left aligned, at 18.5,-2 of the strip; at full size icon and text
+# take x -170..84 of the strip, 254) under the list, at 0.64: the part at 115.5,-25.2 (strip centre 315.5,146, y
+# ~140-152). The strip is halved in length (0.5 x 560 x 0.64 = 179: x 226-405, from the list's frames to past the
+# edge, so it never reaches the statue and the player), and the icon and the text inside it doubled in width back
+# to 0.64 and placed again in the halved strip: icon centre x 315.5 + 0.32 x -242 = 238, text from 315.5 + 0.32 x 126
+# - 0.64 x 168.5 = 248 to ~396.
+uinode quiz_l2_b.bl Part_help01 115.5 -25.2 0.64
+uinode quiz_l2_b.bl HorizontalBar_help01_back01 0 80 0.5 1
+uinode quiz_l2_b.bl Picture_mokuteki01_icon02 -242 0 2 1
+uinode quiz_l2_b.bl Text_help01_body 126 -2 2 1
+# Back (Button_0 at -185.5,103 inside Part_button_back01: x 0-29, y 206-240, under the dialogue box's speaker disc)
+# full size in the bottom right corner, right of the dialogue box: the part moved by 325.5 (button x 326-355, centre
+# 340,223); "Back" beside it (20.5 right of the centre, 5.5 above it, as in the Event List: x 360.5-388)
+uinode quiz_b.bl Part_button_back01 325.5 0
+image ui/back_label.png at 360.5 217.5 27.6 when quizb == 1 and smsg == 0
+# The banner (midasi02_tb: a 67-high band across the whole width, the genre's name on a red bar, two Dragon Balls the
+# game flies in), at full size centred at 200,48 (band y 15-81): over the statue, above the player (from y 111),
+# rather than across the middle as on the bottom screen. Only in the game world (the title's and other pages' copies
+# are left alone).
+# (the banner is shared with the loading screen, the Colosseum's tournament and battle intros: moved only for the Quiz,
+# while its field service runs: the field's service flags at +0x109c, the Quiz's is +5, and the service state at
+# +0x10b4, 0x64 and up while a service runs)
+value qsvc = u8 0x6fced8 > 0x10a1
+value fsvc = u32 0x6fced8 > 0x10b4
+uitop 0x3fd2e4 midasi02_tb.bl 200 48 1 only when world == 9 and qsvc == 1 and fsvc >= 0x64
+# The right / wrong marks (quiz02_b: two pictures the game sizes and shows after an answer, centred on the bottom
+# screen; NOT SEEN) over the answers (msg_button_select02_b at 260,119 at 0.62: its list centred near 330,97), at 0.62.
+uitop 0x3fd2e4 quiz02_b.bl 330 97 0.62 only when world == 9
+# the top screen alone while the genre list is up, while the banner is, and through the questions (the questions'
+# page loads quiz02_b with the answers; "Question Number 1!" comes before the answers' first "smenu"); quiz02_b not
+# once the player has control again, so a layout left "shown" can never hold the field (the banner is shown while the
+# player still has control, and goes with the quiz)
+focus top when world == 9 and quizl == 1 or world == 9 and quizb == 1
+focus top when world == 9 and quizban == 1 or world == 9 and quizm == 1 and fctl != 1
+# and the whole Quiz service: between the banner and the first answers the bottom screen is only the Quiz's backdrop
+focus top when world == 9 and qsvc == 1 and fsvc >= 0x64
 value rcorner = runtime bottom_px_10_10
 value tcorner = runtime top_px_10_10
 value ccard = runtime bottom_px_30_100
@@ -893,3 +962,54 @@ value swords = runtime swords
 value enus = u8 0x56ae10
 set enus = 0x78 when swords == 1 and enus == 0x65
 set enus = 0x65 when swords == 0 and enus == 0x78
+
+# New-game Character Creation (mode 1, before the game world is loaded; the Changing Room's rules above are for
+# world 9 only, so these take the same layouts' loads there): one screen, laid out as the Changing Room. The top
+# screen (charamake_t, kept) keeps "Character Creation" top left and "Rotate Chara." top right; each page's list goes
+# in the right half under its heading line, at the Changing Room's root 320,88 at 0.6 (the Changing Room's uinode /
+# uihide rules for charamake03/04/05_b and _l2_b act on these loads too: heading line at x 270, y 28, Back bottom
+# left at 16,222, MENU / OK bottom right at 354.5,224, the dragon windows not drawn); the character moves into the
+# left half and the race's name bar and description (bottom left on the 3DS, under where the character now stands)
+# go to the right half under the list (y 153-201), on every page. Values (ngrace ...) in the front-end block.
+# 66: the top screen's layout, kept (for its uinode rules); 67/68 races, 69/70 genders, 71/72 parts, 73/74 outfits,
+# 75/76 colours
+uitop 0x3fd2e4 charamake_t.bl keep only when mode == 1 and world != 9
+uitop 0x3fd2e4 charamake_b.bl 320 88 0.6 only when mode == 1 and world != 9
+uitop 0x3fd2e4 charamake_l2_b.bl 320 88 0.6 only when mode == 1 and world != 9
+uitop 0x3fd2e4 charamake02_b.bl 326.4 109 0.8 only when mode == 1 and world != 9
+uitop 0x3fd2e4 charamake02_l2_b.bl 320 88 0.6 only when mode == 1 and world != 9
+uitop 0x3fd2e4 charamake03_b.bl 320 88 0.6 only when mode == 1 and world != 9
+uitop 0x3fd2e4 charamake03_l2_b.bl 320 88 0.6 only when mode == 1 and world != 9
+uitop 0x3fd2e4 charamake04_b.bl 320 88 0.6 only when mode == 1 and world != 9
+uitop 0x3fd2e4 charamake04_l2_b.bl 320 88 0.6 only when mode == 1 and world != 9
+uitop 0x3fd2e4 charamake05_b.bl 320 88 0.6 only when mode == 1 and world != 9
+uitop 0x3fd2e4 charamake05_l2_b.bl 320 88 0.6 only when mode == 1 and world != 9
+# the races' and genders' headings ("Choose your race." / "Pick your gender!") where the parts' is, their dragon
+# windows and star bursts not drawn
+uihide charamake_l2_b.bl Part_window_dra01 Null_midasi_back
+uihide charamake02_l2_b.bl Part_window_dra01 Null_midasi_back
+uinode charamake_l2_b.bl Null_0 -83 -100
+uinode charamake02_l2_b.bl Null_0 -83 -100
+# The races (List_0 at 5,-5: five cards 50x72 at x -106..106 of it, staggered y 0 / 10, names above or below, cursor
+# frames 82x102; the whole x -147..147, y -51..61) at 0.6, List_0 moved to -6.7,10: centred at 316,97, cards x
+# 237-395 (frames 228-404, the last one's clipped as the Changing Room's), y 63-131 with their names
+uinode charamake_b.bl List_0 -6.7 10
+# The genders (List_0 at -13,-15: two cards at x -37 / 37, the whole x -78..78, y -51..51): larger, at 0.8, root at
+# 326.4,109 so the pair is centred at 316,97 as the races (cards x 274-358, frames 254-378, y 56-138)
+# Back for both where the parts' is (button centre 16,222, at 0.6 overall: the genders' part at 0.75 of their 0.8)
+uinode charamake_b.bl Part_button_back01 -321.2 120.3
+uinode charamake02_b.bl Part_button_back01 -248.9 64 0.75
+image ui/back_label.png at 35 217.5 27.6 when ngrace == 1 and smsg == 0 or ngsex == 1 and smsg == 0 or ngpart == 1 and smsg == 0 or ngcos == 1 and smsg == 0 or ngcol == 1 and smsg == 0
+# The parts' (and the outfits') shortcut button ("Y Auto Set", Part_button_shortcut_x01 at 156,-111, 88x38: off the
+# right edge at this root) in the bottom row between Back and MENU / OK: centre 270,224 (x 244-297, y 212-236). Each
+# frame while the page is up (the game may place it for the 320 wide screen itself); the Changing Room's left alone.
+uinode charamake03_b.bl Part_button_shortcut_x01 -83.3 226.7 when ngpart == 1
+uinode charamake04_b.bl Part_button_shortcut_x01 -83.3 226.7 when ngcos == 1
+# The character (seen centred at about 277,131 on the 3DS's top screen: the game seems to put Null_model_char near
+# 77,11, as in the Changing Room the model is centred on that node) to 120,131 in the left half (arms x ~75-165, clear
+# of the cards' frames from 228; feet ~215). The race's name bar (HorizontalBar_obi01: 145x20 at -122.5,57, its
+# description, two lines 215 wide, left aligned from 62.5 left of the bar's centre, lines 20-57 under it) at 0.72,
+# its centre at 285,160: bar x 233-337, y 153-167; text x 240-395, y 174-201 (under the lists, which end at y 145,
+# above the bottom row from 212).
+uinode charamake_t.bl Null_model_char -80 11 when ngrace == 1 or ngsex == 1 or ngpart == 1 or ngcos == 1 or ngcol == 1
+uinode charamake_t.bl HorizontalBar_obi01 85 40 0.72 when ngrace == 1 or ngsex == 1 or ngpart == 1 or ngcos == 1 or ngcol == 1
