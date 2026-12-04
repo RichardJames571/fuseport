@@ -757,6 +757,30 @@ uinode loading_tipslist_l2_b.bl Text_help_0 116.9 0 0.85
 uitop 0x3fd2e4 loading_t.bl keep
 uinode loading_t.bl Part_window_obi01 0 -52 0.7 when tips == 1
 uinode loading_t.bl Null_window 0 -52 0.7 when tips == 1
+# Special Move learning (after a battle, page afb7f36d: learn03_t top, learn_l2_b + learn_b bottom): one screen, laid
+# out as the Spec. Move List. The top screen's Teachable Characters panel is already the left panel (learn03_t rules
+# there); the bottom screen's title ("Choose a Special Move to learn", x ~59-309, y ~10-24), description bar
+# ("Power: ...", y ~190-210), stat bar and Back at their own places (root 200,120 at 1), and the move list on the
+# right. Without these the results screen's tells (red star corner bottom left, blue top corner, bphase still 20)
+# matched and its "piece" rules cut this screen into strips. "learnl" / "learnb": 1 while each is up.
+# learn_l2_b is also loaded by the move-replace pages (learn02_b, zukan_t top; not one-screen yet): there it is not
+# drawn ("hide when learnb == 0") rather than lying over the character's card.
+value learnl = runtime uitop60
+value learnb = runtime uitop61
+uitop 0x3fd2e4 learn_l2_b.bl 200 120 1 hide when learnb == 0 only when world == 9
+uitop 0x3fd2e4 learn_b.bl 200 120 1 only when world == 9
+# its dragon window (3D models) and the title's two big stars (would lie over the characters' panel) not drawn
+uihide learn_l2_b.bl Part_window_dra01 Picture_midasi_back02 Picture_midasi_back03
+# the stat bar 30 to the right, so "Back" fits beside the button (as the Spec. Move List)
+uinode learn_l2_b.bl HorizontalBar_mokuteki01_back01 60 105
+# The list (List_0 at -20,-5: rows 202x38 at y -39, 1, 41 (Cancel the last shown), cursor frame 234x68, scroll bar
+# at 117, the "Learnable Special Move" heading above the rows) at 0.75, centre 303,100 (as the Spec. Move List's,
+# 6 higher for the heading): frames x 215-396, rows x 227-379; heading y ~41-52 (level with the Teachable
+# Characters band, y 39-53), rows y ~56-131, the third row's frame to ~156; above the description bar.
+uinode learn_b.bl List_0 103 -20 0.75
+image ui/back_label.png at 35 217.5 27.6 when learnb == 1 and smsg == 0
+# before the results rules below (first focus rule wins): the top screen alone
+focus top when world == 9 and learnb == 1
 value rcorner = runtime bottom_px_10_10
 value tcorner = runtime top_px_10_10
 value ccard = runtime bottom_px_30_100
