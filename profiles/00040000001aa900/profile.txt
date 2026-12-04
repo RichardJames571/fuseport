@@ -206,7 +206,9 @@ piece 18 189 302 20 at 216 154 184 when world == 9 and ptitle >= 0xc00000 and pt
 # are moved so they frame the fight: the gauges and the banner small along the top, the radar in the
 # top right corner, your team in the bottom left corner and the other team in the bottom right, nothing in the middle.
 # They stand aside before the fight starts (phases 0-2), for special moves (7) and fusions (10-13), the results (20)
-# and the pause menu (which keeps its card, so the battle's own screen is not "focus top" then).
+# and the pause menu (which keeps its card, so the battle's own screen is not "focus top" then). The radar (and the
+# team key's prompt under it) also stands aside during an attack's own scenes (14-15: the dash and the hit ring, 18: the
+# close-up, where the game puts the target's health bar in the top right corner).
 focus both when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0
 # Options (pause menu): drawn by the game on the top screen, over the pause panel: the top screen alone
 focus top when world == 9 and opt == 1 and fctl == 1 and pa in 0xf0a000..0xffff60 and ps in 0xf0a000..0xffff60
@@ -216,7 +218,7 @@ focus top when world == 9 and bptr != 0 and bphase != 20
 uipatch 0x3fa738 0x430 0x10 Picture_map_back01@btl_map_icon 0x78 0xb0000000
 uinode btl_map_b.bl Picture_map_back01 0 2000 0.01
 uinode btl_map_b.bl Picture_map_back01 -409.5 252 2.4 2.45 when teamkey == 1
-uitop 0x3fd2e4 btl_map_b.bl 372 14 0.42 hide when bobj >= 0x14000000 and bphase < 3 or bobj >= 0x14000000 and bphase == 7 or bobj >= 0x14000000 and bphase == 10 or bobj >= 0x14000000 and bphase == 11 or bobj >= 0x14000000 and bphase == 12 or bobj >= 0x14000000 and bphase == 13 or bobj >= 0x14000000 and bphase == 20 or ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0 or bobj < 0x14000000 and amenu == 0 and smove == 0 and teamkey == 0
+uitop 0x3fd2e4 btl_map_b.bl 372 14 0.42 hide when bobj >= 0x14000000 and bphase < 3 or bobj >= 0x14000000 and bphase == 14 or bobj >= 0x14000000 and bphase == 15 or bobj >= 0x14000000 and bphase == 18 or bobj >= 0x14000000 and bphase == 7 or bobj >= 0x14000000 and bphase == 10 or bobj >= 0x14000000 and bphase == 11 or bobj >= 0x14000000 and bphase == 12 or bobj >= 0x14000000 and bphase == 13 or bobj >= 0x14000000 and bphase == 20 or ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0 or bobj < 0x14000000 and amenu == 0 and smove == 0 and teamkey == 0
 uihide btl_map_b.bl Null_map_shadow   # the radar's corner shading: square, so it showed as a dark box beside the round radar
 uitop 0x3fd2e4 btl_order_b.bl 200 120 1 hide when bobj >= 0x14000000 and bphase < 3 or bobj >= 0x14000000 and bphase == 7 or bobj >= 0x14000000 and bphase == 10 or bobj >= 0x14000000 and bphase == 11 or bobj >= 0x14000000 and bphase == 12 or bobj >= 0x14000000 and bphase == 13 or bobj >= 0x14000000 and bphase == 20 or ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0 or bobj < 0x14000000 and amenu == 0 and smove == 0 and teamkey == 0
 # both teams' lists: out of sight below the screen, shown big at the sides (y 48-194, above the turn-order bar)
@@ -246,10 +248,10 @@ uinode btl_order_b.bl HorizontalBar_btl_order_terms_back01 52 -600 0.5 when team
 # under the radar, the team key's prompt (tools/make_prompts.py): the key, or the gamepad's team key as the pad in
 # use names it, while the battle HUD is drawn and the teams are not shown
 value bhud = runtime uitop1
-image ui/teams_key.png at 346 57 52 when bhud == 1 and gamepad == 0 and teamkey == 0 or bhud == 1 and padkind == 0 and teamkey == 0
-image ui/teams_xbox.png at 345 57 55 when bhud == 1 and gamepad == 1 and padkind == 1 and teamkey == 0
-image ui/teams_playstation.png at 344 57 56 when bhud == 1 and gamepad == 1 and padkind == 2 and teamkey == 0
-image ui/teams_nintendo.png at 344 57 56 when bhud == 1 and gamepad == 1 and padkind == 3 and teamkey == 0
+image ui/teams_key.png at 346 57 52 when bhud == 1 and gamepad == 0 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18 or bhud == 1 and padkind == 0 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18
+image ui/teams_xbox.png at 345 57 55 when bhud == 1 and gamepad == 1 and padkind == 1 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18
+image ui/teams_playstation.png at 344 57 56 when bhud == 1 and gamepad == 1 and padkind == 2 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18
+image ui/teams_nintendo.png at 344 57 56 when bhud == 1 and gamepad == 1 and padkind == 3 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18
 # dialogue choices ("Go outside?" Yes / No, "It's on!" / "Another time."): the game's own list of choices, drawn by
 # the game on the top screen (its layout is loaded for the top screen), top right, without its black backdrop and the
 # sun behind it; it still takes the D-pad and A as on the bottom screen. "choice" (at the top) is 1 while it is shown.
