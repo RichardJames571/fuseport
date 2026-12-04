@@ -285,7 +285,7 @@ def extract(base, update, game_dir, work):
     stamp = os.path.join(work, "extract.json")
     if extracted(game_dir):
         if not (base or update):
-            say("  already extracted (delete fuseport\\games\\dof to extract again)")
+            say(f"  already extracted (delete {os.path.join('fuseport', 'games', GAME)} to extract again)")
             return
         try:
             with open(stamp) as f:
