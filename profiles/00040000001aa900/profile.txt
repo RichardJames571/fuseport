@@ -1013,3 +1013,25 @@ uinode charamake04_b.bl Part_button_shortcut_x01 -83.3 226.7 when ngcos == 1
 # above the bottom row from 212).
 uinode charamake_t.bl Null_model_char -80 11 when ngrace == 1 or ngsex == 1 or ngpart == 1 or ngcos == 1 or ngcol == 1
 uinode charamake_t.bl HorizontalBar_obi01 85 40 0.72 when ngrace == 1 or ngsex == 1 or ngpart == 1 or ngcos == 1 or ngcol == 1
+
+# Quick saves (F5 saves, F6 picks the slot, F9 loads it; runtime/quicksave.cpp). F5 makes the game's own autosave
+# request, 0x46c3ec(adv) (adv = [0x6fcdf4]): it marks a save as wanted (adv+0xd31c) and the game makes it itself
+# (0x46caa0, run by the Camp and Adventure scenes' updates) once no battle, menu, talk or event is going on: the same
+# save as its autosave, "Saving..." box and all. Asked on the field's update (0x45e788, a virtual called every field
+# frame), and only while the player has control in the field.
+value qsadv = u32 0x6fcdf4
+# the field (0 until it is up; "world" stays 0 after a Continue that starts outside)
+value qsfield = u32 0x6fced8
+value qsparty = u32 0x6fcea0
+# 0x100 indoors (a building, the Time Rift), 0 outside
+value qsindoor = u32 0x6fcb74
+quicksave request 0x46c3ec qsadv on 0x45e788
+quicksave when qsfield != 0 and bptr == 0 and fctl == 1
+# The player: 0x41a3c0(party, -1), the leader the camera follows; position (x y z) at +0x28, facing (radians) at
+# +0x38. The game's own save keeps only the place outside it last stood on (indoors: the room's entrance), so the
+# spot is kept with the slot and put back after a quick load, outside only (the outside is one map; indoors the
+# game's own entrance stands, the rooms being small).
+quicksave player 0x41a3c0 qsparty 0xffffffff pos 0x28 angle 0x38
+quicksave spot place qsindoor when qsindoor == 0
+# after a quick load: Start and A in turn through the title to Continue, until the field is up
+quicksave continue START,A every 45 until qsfield != 0

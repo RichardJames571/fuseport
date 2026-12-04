@@ -1,0 +1,1001 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -33,6 +33,7 @@
+ #include "services/services.h"
+ #include "settings.h"
+ #include "gpu/texpack.h"
++#include "quicksave.h"
+ #include "stacks.h"
+ #include "touch.h"
+ #include "uiview.h"
+@@ -389,6 +390,7 @@
+         frontend_set_layout(1);
+     }
+     stacks::init();
++    quicksave::init();
+ }
+ 
+ // ---- what the in-game menu changes (runtime/menu.mm)
+@@ -2098,6 +2100,11 @@
+                 texpack::set_enabled(g_settings.texture_pack);
+                 settings_save();
+             }
++            if (ev.type == SDL_EVENT_KEY_DOWN && !ev.key.repeat && quicksave::configured()) {  // quick saves
++                if (ev.key.scancode == SDL_SCANCODE_F5) quicksave::save();
++                if (ev.key.scancode == SDL_SCANCODE_F6) quicksave::next_slot();
++                if (ev.key.scancode == SDL_SCANCODE_F9) quicksave::load_key();
++            }
+             if (ev.type == SDL_EVENT_KEY_DOWN && ev.key.scancode == SDL_SCANCODE_F3) {
+                 cycle_scale();
+                 g_settings.scale = scale_mode > 0 ? scale_mode : 0;
+@@ -2155,6 +2162,7 @@
+             }
+             if (!paused) kernel::gsp_vblank();  // the game waits for VBlank, so it stops while the menu is open
+             profile::update();
++            quicksave::update(!paused);
+             uiview::keep_filling(renderer);
+             update_touch_layout();
+             // (on iOS only with a hardware keyboard: the game's own keyboard is tapped on the touch screen, and the
+diff --git a/runtime/menu.cpp b/runtime/menu.cpp
+--- a/runtime/menu.cpp
++++ b/runtime/menu.cpp
+@@ -9,6 +9,7 @@
+ #include <ctime>
+ #include <functional>
+ #include <map>
++#include <mutex>
+ #include <string>
+ #include <vector>
+ 
+@@ -19,6 +20,7 @@
+ #include "loader.h"
+ #include "platform.h"
+ #include "profile.h"
++#include "quicksave.h"
+ #include "settings.h"
+ #include "gpu/texpack.h"
+ #include "swkbd.h"
+@@ -228,6 +230,18 @@
+         r.push_back({"Back up now", "", "", nullptr, [] { say(save_backup_now() ? "Backed up" : "Nothing to back up"); }});
+         r.push_back({"Back up at each launch", onoff(s.auto_backup), "Keeps the last 5 automatic copies.",
+                      [&s](int) { s.auto_backup = !s.auto_backup; }});
++        if (quicksave::configured()) {
++            const int n = quicksave::slot();
++            r.push_back({"Quick save slot", std::to_string(n) + " (" + quicksave::slot_summary(n) + ")",
++                         "F5 saves to it where the game could save by itself, F6 picks the next slot, F9 loads it.",
++                         [](int) { quicksave::next_slot(); }});
++            if (quicksave::slot_used(n))
++                r.push_back({"Load quick save " + std::to_string(n) + "…", "", "", nullptr, [n] {
++                                 confirm("Load quick save " + std::to_string(n) + " and restart the game? The current "
++                                         "save is backed up first.",
++                                         [n] { quicksave::load(n); });
++                             }});
++        }
+         if (!profile::unsaved_marks().empty())
+             r.push_back({"Forgive unsaved quits", onoff(s.forgive_unsaved),
+                          "After a crash or closing without saving, the game goes on from what it last wrote without "
+@@ -849,6 +863,17 @@
+ 
+ void set_fps(float f) { fps = f; }
+ 
++namespace {
++std::mutex notice_m;
++std::string notice_text;
++Uint64 notice_until;
++}  // namespace
++void notice(const std::string &s, int ms) {
++    std::lock_guard<std::mutex> g(notice_m);
++    notice_text = s;
++    notice_until = ms > 0 ? SDL_GetTicks() + ms : 0;
++}
++
+ bool keyboard_open() { return kb_open; }
+ 
+ bool handle_event(const SDL_Event &ev) {
+@@ -982,6 +1007,16 @@
+         fill((ow - t.w) / 2 - 14 * l.k, 12 * l.k, t.w + 28 * l.k, t.h + 12 * l.k, {20, 22, 30, 215});
+         put(t, (ow - t.w) / 2, 18 * l.k);
+     }
++    {  // a short notice (quick saves), along the top
++        std::lock_guard<std::mutex> g(notice_m);
++        if (!notice_text.empty() && SDL_GetTicks() < notice_until && !open_) {
++            const Text &t = text(notice_text, 15 * l.k, white, true);
++            int ow, oh;
++            SDL_GetCurrentRenderOutputSize(ren, &ow, &oh);
++            fill((ow - t.w) / 2 - 14 * l.k, 12 * l.k, t.w + 28 * l.k, t.h + 12 * l.k, {20, 22, 30, 215});
++            put(t, (ow - t.w) / 2, 18 * l.k);
++        }
++    }
+     if (open_) {
+         int ow, oh;
+         SDL_GetCurrentRenderOutputSize(ren, &ow, &oh);
+diff --git a/runtime/menu.h b/runtime/menu.h
+--- a/runtime/menu.h
++++ b/runtime/menu.h
+@@ -4,6 +4,8 @@
+ #pragma once
+ #include <SDL3/SDL.h>
+ 
++#include <string>
++
+ namespace menu {
+ void init(SDL_Window *window, SDL_Renderer *renderer);
+ bool is_open();
+@@ -13,6 +15,7 @@
+ void update();                           // once per host frame: gamepad stick navigation
+ void draw();                             // after the game screens, before SDL_RenderPresent
+ void set_fps(float fps);                 // the game's frame rate, for the counter
++void notice(const std::string &s, int ms = 2500);  // a short line along the top of the window (any thread)
+ }  // namespace menu
+ 
+ // frontend.cpp: what the menu changes
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -137,6 +137,20 @@
+ //       condition holds: the game's camera update (update), called through the dispatcher (the game's
+ //       dispatched.txt lists it), runs as usual, then the right stick turns the camera around Link from where it
+ //       left it. "collide": the camera's collision check; "save": the save context.
++//   quicksave request <function> <value> on <address>
++//   quicksave when <condition>
++//   quicksave player <function> <value> <number> pos <offset> angle <offset>
++//   quicksave spot [place <value>...] [when <condition>]
++//   quicksave continue <buttons>[,<buttons>...] every <frames> until <condition>
++//       Quick saves (runtime/quicksave.cpp; F5 saves to the current slot, F6 picks the next slot, F9 loads it):
++//       while the "when" condition holds, F5 calls the game's own "save soon" request, <function>(<value>), on the
++//       game's thread as it dispatches to <address> (an indirect call it makes every frame in the field); the game
++//       saves as it would by itself, once it judges it safe, and the save folder is then copied to the slot.
++//       "player": the player object, <function>(<value>, <number>), whose position (3 floats at "pos") and facing
++//       (a float at "angle") are kept with the slot, while the "spot" condition holds, and put back once the game is
++//       up again after a quick load, if the "place" values are what they were (else the game's own spot stands).
++//       "continue": after a quick load restarts the game, those presses in turn (held 4 frames) every so many frames
++//       until the condition holds (the title screen and its Continue gone through for the player; 2 minutes at most).
+ //   clearbottom
+ //       Render targets are cleared to transparent after each display transfer (before they are drawn into again):
+ //       for games whose bottom screen's pass reuses the top screen's target under a background, which "set" hides.
+@@ -481,6 +495,9 @@
+ Stacks stack_cfg;
+ Aim aim_cfg;
+ Camera camera_cfg;
++QuickSave quick_cfg;
++bool quick_presses, quick_presses_done;  // ("quicksave continue": on for a run a quick load started)
++u32 quick_now;  // its press this frame (dropped as it is used if the condition holds by then)
+ std::map<std::string, s64> runtime_flags;
+ bool one_screen;
+ Focus cur_focus = FOCUS_NONE;
+@@ -1378,6 +1395,57 @@
+         err = "unknown camera directive " + t[1];
+         return false;
+     }
++    if (d == "quicksave" && t.size() >= 2) {
++        QuickSave &q = quick_cfg;
++        s64 a = 0, b = 0, n = 0, p = 0;
++        if (t[1] == "request") {
++            if (t.size() != 6 || !num(t[2], a) || (q.arg = value_index(t[3])) < 0 || t[4] != "on" || !num(t[5], b)) {
++                err = "expected 'quicksave request <function> <value> on <address>'";
++                return false;
++            }
++            q.request = (u32)a & ~1u, q.on = (u32)b & ~1u;
++            return true;
++        }
++        if (t[1] == "when") return (q.cond = parse_cond(t, 2, err)) != -2;
++        if (t[1] == "player") {
++            if (t.size() != 9 || !num(t[2], a) || (q.player_arg = value_index(t[3])) < 0 || !num(t[4], n) ||
++                t[5] != "pos" || !num(t[6], p) || t[7] != "angle" || !num(t[8], b)) {
++                err = "expected 'quicksave player <function> <value> <number> pos <offset> angle <offset>'";
++                return false;
++            }
++            q.player = (u32)a & ~1u, q.player_arg2 = (u32)n, q.pos = (u32)p, q.angle = (u32)b;
++            return true;
++        }
++        if (t[1] == "spot") {
++            size_t i = 2;
++            if (i < t.size() && t[i] == "place")
++                for (i++; i < t.size() && t[i] != "when"; i++) {
++                    const int v = value_index(t[i]);
++                    if (v < 0) {
++                        err = "unknown value " + t[i];
++                        return false;
++                    }
++                    q.place.push_back(v);
++                }
++            return (q.spot_cond = when(t, i, err)) != -2;
++        }
++        if (t[1] == "continue") {
++            q.cont.clear();
++            if (t.size() >= 6 && t[3] == "every" && t[5] == "until") {
++                std::istringstream ss(t[2]);
++                for (std::string s; std::getline(ss, s, ',');)
++                    if (const u32 m = button_mask(s); m && !(m >> 28)) q.cont.push_back(m);
++                q.cont_every = atoi(t[4].c_str());
++            }
++            if (q.cont.empty() || q.cont_every < 8) {
++                err = "expected 'quicksave continue <buttons>[,<buttons>...] every <frames (8 or more)> until <condition>'";
++                return false;
++            }
++            return (q.cont_until = parse_cond(t, 6, err)) != -2;
++        }
++        err = "unknown quicksave directive " + t[1];
++        return false;
++    }
+     if (d == "stack" && t.size() >= 2) {
+         Stacks &c = stack_cfg;
+         if (t[1] == "owner") {
+@@ -2183,6 +2251,17 @@
+         }
+         if (frames % (u32)r.every < 4) autopress_now |= r.buttons;
+     }
++    if (quick_presses && !quick_presses_done && !quick_cfg.cont.empty() && frames >= 30) {  // ("quicksave continue")
++        const QuickSave &q = quick_cfg;
++        if (cond(q.cont_until) || frames >= 7200) {
++            quick_presses_done = true;
++            LOG("[quicksave] continue presses end at frame %llu\n", (unsigned long long)frames);
++        }
++    }
++    quick_now = 0;
++    if (quick_presses && !quick_presses_done && !quick_cfg.cont.empty() && frames >= 30 &&
++        frames % (u32)quick_cfg.cont_every < 4)
++        quick_now = quick_cfg.cont[(frames / (u32)quick_cfg.cont_every) % quick_cfg.cont.size()];
+     rstick_l = rstick_r = 0;
+     for (auto &r : rstick_rules)
+         if (r.cond < 0 || conds[r.cond].state) {
+@@ -2285,12 +2364,18 @@
+ bool pieces_on() { return piece_any; }
+ // (until the layout follows, at most a few seconds: a screen fading out can take longer than the layout's hold)
+ bool pieces_recent() { return !piece_any && (piece_since <= layout_hold + 2 || (piece_wait && piece_since < 120)); }
+-u32 autopress_buttons() { return autopress_now; }
++u32 autopress_buttons() {
++    // ("quicksave continue": checked again as the press is used, so that no Start reaches the field the frame it is up)
++    const u32 quick = quick_now && !cond_now(quick_cfg.cont_until) ? quick_now : 0;
++    return autopress_now | quick;
++}
+ u32 rstick_buttons(float x) { return x < -0.45f ? rstick_l : x > 0.45f ? rstick_r : 0; }
+ const Tools &tools() { return tool_cfg; }
+ const Stacks &stacks() { return stack_cfg; }
+ const Aim &aim() { return aim_cfg; }
+ const Camera &camera() { return camera_cfg; }
++const QuickSave &quicksave() { return quick_cfg; }
++void set_quickload_presses(bool on) { quick_presses = on; }
+ 
+ bool value_now(int i, s64 &out, u32 *at) {
+     if (i < 0 || i >= (int)values.size()) return false;
+diff --git a/runtime/profile.h b/runtime/profile.h
+--- a/runtime/profile.h
++++ b/runtime/profile.h
+@@ -127,6 +127,23 @@
+     int cond = -2;    // when it applies (-2: never)
+ };
+ 
++// quick saves through the game's own save (runtime/quicksave.cpp)
++struct QuickSave {
++    u32 request = 0;           // the game's "save soon": request(<arg>), on the game's thread...
++    int arg = -1;              // (a value)
++    u32 on = 0;                // ...as it dispatches here
++    int cond = -2;             // when a quick save may be asked for (-2: never)
++    u32 player = 0;            // the player: player(<player_arg>, player_arg2), on the game's thread (0: none)
++    int player_arg = -1;
++    u32 player_arg2 = 0;
++    u32 pos = 0, angle = 0;    // its position (3 floats) and facing (a float) at these offsets
++    int spot_cond = -1;        // the spot is kept and put back only while this holds
++    std::vector<int> place;    // values that must be the same at both ends for the spot to be put back
++    std::vector<u32> cont;     // after a quick load, these presses in turn...
++    int cont_every = 0;        // ...every so many frames...
++    int cont_until = -1;       // ...until this holds (the game is back: Continue chosen for the player)
++};
++
+ bool load();              // games/<title id>/profile.txt (or RECOMP_PROFILE); false if the game has none
+ bool loaded();
+ bool has_focus_rules();
+@@ -172,6 +189,8 @@
+ const Stacks &stacks();
+ const Aim &aim();
+ const Camera &camera();
++const QuickSave &quicksave();
++void set_quickload_presses(bool on);  // "quicksave continue" presses for this run (a quick load restarted the game)
+ // read from guest memory now, from any thread (runtime flags: as of the last update)
+ bool value_now(int i, s64 &v, u32 *at = nullptr);
+ bool cond_now(int i);
+diff --git a/runtime/quicksave.cpp b/runtime/quicksave.cpp
+new file mode 100644
+--- /dev/null
++++ b/runtime/quicksave.cpp
+@@ -0,0 +1,477 @@
++// Quick saves (quicksave.h). F5 sets a request that the game's thread makes as it next dispatches to the profile's
++// address (in the field): the game's own "save soon", the one its autosave uses, so the game itself waits until
++// saving is safe (no battle, menu, conversation or cutscene) and saves as usual. Once its writes have stopped for
++// half a second of game time the save folder is copied to the slot (<save root>/quicksave/<n>/savedata), with the
++// player's spot (spot.txt) where the profile describes it. F9 (pressed twice) copies the slot back (the current save
++// backed up first, as a restore from the menu does) and restarts the game, which presses through the title to
++// Continue ("quicksave continue") and, once the player has control again, is put back on the spot if the place is
++// the same.
++//
++// Folders are never changed in place: a copy is made into "<folder>.tmp" beside it, checked file by file, and only
++// then swapped in by renaming (the old one to "<folder>.old", removed afterwards). A slot is whole once its
++// "complete" file, written last, is there; one without it counts as empty.
++#include "quicksave.h"
++
++#include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <ctime>
++#include <filesystem>
++#include <fstream>
++#include <mutex>
++#include <sstream>
++#include <vector>
++
++#include <SDL3/SDL.h>
++
++#include "cloud.h"
++#include "menu.h"
++#include "profile.h"
++#include "rt.h"
++#include "settings.h"
++
++namespace kernel {
++std::string save_root();  // (kernel.h clashes with MacTypes.h)
++bool guest_readable(u32 addr, u32 size);
++size_t live_resume_line();  // (runtime/services/hid.cpp)
++}  // namespace kernel
++
++namespace fs = std::filesystem;
++
++namespace quicksave {
++namespace {
++
++constexpr u64 kQuiet = 30;             // game frames without a write before the save counts as done
++constexpr u64 kGiveUp = 60 * 30;       // the game never saved: stop waiting
++constexpr u64 kMaxSaving = 60 * 120;   // the game kept writing this long: stop waiting (the slot is left as it was)
++constexpr u64 kSettle = 60;            // game frames the player has had control before the spot is put back
++constexpr u64 kRestoreFor = 60 * 180;  // ...looked for this long after a quick load at most
++constexpr Uint64 kConfirmMs = 3000;    // F9 again within this long loads
++constexpr int kKeepBackups = 3;        // " before quick load" backups kept
++constexpr const char *kComplete = "complete";
++
++struct Spot {
++    bool ok = false;
++    u32 pos[3] = {}, angle = 0;  // (float bits)
++    std::vector<s64> place;
++};
++
++std::mutex m;
++int cur_slot = 1;
++int save_slot = 1;                // the slot the pending save goes to (cur_slot when F5 was pressed)
++std::atomic<bool> want_save, hooked;
++std::atomic<int> want_load;       // the slot to load (0: none)
++std::atomic<bool> ask;            // the request, for the game's thread
++enum { IDLE, ASKED };
++std::atomic<int> state{IDLE};      // (set by the UI thread)
++std::atomic<u64> game_frames;     // frames the game ran (not while it is paused)
++u64 asked_at;
++std::atomic<bool> wrote;
++std::atomic<u64> last_write;
++Spot spot;                        // (m) the player's spot as the game saved
++Spot restore;                     // (m) after a quick load: where to put the player back
++bool restoring;                   // (m)
++std::atomic<bool> restore_now;
++u64 control_since;
++int loaded_slot;                  // the slot this run was quick-loaded from (0: none)
++Uint64 f9_at;                     // the last F9 that asked for a second one (0: none)
++
++// paths are UTF-8 strings in the runtime (as Windows' narrow paths are not)
++fs::path upath(const std::string &s) { return fs::path(std::u8string(s.begin(), s.end())); }
++std::string ustr(const fs::path &p) {
++    const std::u8string u = p.u8string();
++    return std::string(u.begin(), u.end());
++}
++
++fs::path root() { return upath(kernel::save_root()) / "quicksave"; }
++fs::path slot_dir(int n) { return root() / std::to_string(n); }
++fs::path beside(const fs::path &p, const char *suffix) { return p.parent_path() / (p.filename().u8string() + std::u8string(suffix, suffix + strlen(suffix))); }
++
++float as_float(u32 b) {
++    float f;
++    memcpy(&f, &b, 4);
++    return f;
++}
++
++// the player's spot now (on the game's thread)
++Spot read_spot(CPU *c) {
++    const profile::QuickSave &q = profile::quicksave();
++    Spot s;
++    s64 arg;
++    if (!q.player || !profile::cond_now(q.spot_cond) || !profile::value_now(q.player_arg, arg)) return s;
++    const u32 p = rt_guest_call(c, q.player, (u32)arg, q.player_arg2);
++    if (!p || !kernel::guest_readable(p + q.pos, 12) || !kernel::guest_readable(p + q.angle, 4)) return s;
++    for (int i = 0; i < 3; i++) s.pos[i] = r32(p + q.pos + 4 * i);
++    s.angle = r32(p + q.angle);
++    for (int v : q.place) {
++        s64 x = 0;
++        if (!profile::value_now(v, x)) return s;
++        s.place.push_back(x);
++    }
++    s.ok = true;
++    return s;
++}
++
++void hook(CPU *c) {
++    const profile::QuickSave &q = profile::quicksave();
++    if (ask.exchange(false)) {
++        s64 arg;
++        if (profile::value_now(q.arg, arg)) {
++            rt_guest_call(c, q.request, (u32)arg);
++            LOG("[quicksave] asked the game to save (%08x(%08x))\n", q.request, (u32)arg);
++        }
++    }
++    if (state == ASKED && !wrote) {  // (the spot as it is up to the save)
++        Spot s = read_spot(c);
++        std::lock_guard<std::mutex> g(m);
++        spot = s;
++    }
++    if (restore_now.exchange(false)) {
++        Spot to;
++        {
++            std::lock_guard<std::mutex> g(m);
++            to = restore;
++        }
++        // (the game's code is called without m held: the UI thread takes m every frame)
++        const Spot now = read_spot(c);
++        s64 arg = 0;
++        const u32 p = now.ok && to.ok && now.place == to.place && profile::value_now(q.player_arg, arg)
++                          ? rt_guest_call(c, q.player, (u32)arg, q.player_arg2)
++                          : 0;
++        if (p && kernel::guest_readable(p + q.pos, 12) && kernel::guest_readable(p + q.angle, 4)) {
++            for (int i = 0; i < 3; i++) w32(p + q.pos + 4 * i, to.pos[i]);
++            w32(p + q.angle, to.angle);
++            LOG("[quicksave] player put back at %.3f %.3f %.3f (facing %.3f)\n", as_float(to.pos[0]),
++                as_float(to.pos[1]), as_float(to.pos[2]), as_float(to.angle));
++        } else {
++            LOG("[quicksave] the spot is not put back (%s)\n", !now.ok ? "no player here" : "another place");
++        }
++        std::lock_guard<std::mutex> g(m);
++        restoring = false;
++    }
++}
++
++bool write_spot(const fs::path &path, const Spot &s) {
++    std::ofstream f(path);
++    f << "# quick save spot: position x y z, facing (float bits), then the profile's place values\n";
++    char b[64];
++    snprintf(b, sizeof b, "spot %08x %08x %08x %08x\n", s.pos[0], s.pos[1], s.pos[2], s.angle);
++    f << b << "place";
++    for (s64 v : s.place) f << " " << v;
++    f << "\n";
++    f.close();
++    return !f.fail();
++}
++
++Spot read_spot_file(const fs::path &path) {
++    Spot s;
++    std::ifstream f(path);
++    for (std::string line; std::getline(f, line);) {
++        std::istringstream in(line);
++        std::string k;
++        in >> k;
++        if (k == "spot") s.ok = bool(in >> std::hex >> s.pos[0] >> s.pos[1] >> s.pos[2] >> s.angle);
++        else if (k == "place")
++            for (s64 v; in >> v;) s.place.push_back(v);
++    }
++    return s;
++}
++
++// a copy of the folder from (which must hold files) at to (which must not exist yet), every file checked for its
++// size; false (why says why) on any error
++bool copy_checked(const fs::path &from, const fs::path &to, std::string &why) {
++    std::error_code ec;
++    if (fs::exists(to, ec)) {
++        why = "the temporary folder " + ustr(to) + " is in the way";
++        return false;
++    }
++    std::vector<std::pair<fs::path, uintmax_t>> files;
++    for (auto it = fs::recursive_directory_iterator(from, ec); !ec && it != fs::recursive_directory_iterator();
++         it.increment(ec))
++    {
++        std::error_code fe;
++        if (!it->is_regular_file(fe) || fe) continue;
++        const uintmax_t size = it->file_size(fe);
++        if (fe) {
++            ec = fe;
++            break;
++        }
++        files.push_back({fs::relative(it->path(), from, fe), size});
++        if (fe) {
++            ec = fe;
++            break;
++        }
++    }
++    if (ec || files.empty()) {
++        why = ec ? "cannot read " + ustr(from) + ": " + ec.message() : ustr(from) + " holds no files";
++        return false;
++    }
++    fs::create_directories(to.parent_path(), ec);
++    if (!ec) fs::copy(from, to, fs::copy_options::recursive, ec);
++    if (ec) {
++        why = "cannot copy " + ustr(from) + " to " + ustr(to) + ": " + ec.message();
++        return false;
++    }
++    for (auto &[rel, size] : files) {
++        const uintmax_t n = fs::file_size(to / rel, ec);
++        if (ec || n != size) {
++            why = "the copy of " + ustr(rel) + " is not whole";
++            return false;
++        }
++    }
++    return true;
++}
++
++// tmp takes dest's place: dest -> dest.old, tmp -> dest, dest.old removed; dest stays as it was if a rename fails
++bool swap_in(const fs::path &tmp, const fs::path &dest, std::string &why) {
++    std::error_code ec;
++    const fs::path old = beside(dest, ".old");
++    fs::remove_all(old, ec);
++    if (ec) {
++        why = "cannot clear " + ustr(old) + ": " + ec.message();
++        return false;
++    }
++    const bool had = fs::exists(dest, ec);
++    if (had) fs::rename(dest, old, ec);
++    if (ec) {
++        why = "cannot move " + ustr(dest) + " aside: " + ec.message();
++        return false;
++    }
++    fs::rename(tmp, dest, ec);
++    if (ec) {
++        why = "cannot move " + ustr(tmp) + " into place: " + ec.message();
++        std::error_code back;
++        if (had) fs::rename(old, dest, back);
++        return false;
++    }
++    fs::remove_all(old, ec);  // (a leftover is cleared the next time)
++    return true;
++}
++
++void store_slot() {
++    std::error_code ec;
++    fs::create_directories(root(), ec);
++    std::ofstream(root() / "slot.txt") << cur_slot << "\n";
++}
++
++// the slot written once the game's save is done: built in <slot>.tmp, "complete" last, then swapped in
++void finish_save() {
++    const int n = save_slot;
++    const fs::path dir = slot_dir(n), tmp = beside(dir, ".tmp");
++    Spot s;
++    {
++        std::lock_guard<std::mutex> g(m);
++        s = spot;
++    }
++    std::string why;
++    std::error_code ec;
++    fs::remove_all(tmp, ec);
++    save_lock();  // (not while the game writes)
++    bool ok = copy_checked(upath(kernel::save_root()) / "savedata", tmp / "savedata", why);
++    save_unlock();
++    if (ok && s.ok && !write_spot(tmp / "spot.txt", s)) ok = false, why = "cannot write spot.txt";
++    if (ok) {
++        std::ofstream f(tmp / kComplete);
++        f << "1\n";
++        f.close();
++        if (f.fail()) ok = false, why = "cannot write the slot's marker";
++    }
++    if (ok) ok = swap_in(tmp, dir, why);
++    if (!ok) {
++        fs::remove_all(tmp, ec);
++        LOG("[quicksave] slot %d not saved: %s\n", n, why.c_str());
++        menu::notice("Quick save failed", 4000);
++        return;
++    }
++    LOG("[quicksave] slot %d saved%s\n", n, s.ok ? " (with the player's spot)" : "");
++    menu::notice("Quick save " + std::to_string(n) + " saved");
++}
++
++void prune_backups() {
++    int kept = 0;
++    for (auto &b : save_backups())  // (newest first)
++        if (b.name.size() > 18 && b.name.compare(b.name.size() - 18, 18, " before quick load") == 0 &&
++            ++kept > kKeepBackups)
++            save_delete_backup(b);
++}
++
++void do_load(int n) {
++    if (state == ASKED) {
++        menu::notice("A quick save is being made: try again in a moment", 3000);
++        LOG("[quicksave] load refused: a save is pending\n");
++        return;
++    }
++    if (!slot_used(n)) {
++        menu::notice("Quick save " + std::to_string(n) + " is empty");
++        LOG("[quicksave] slot %d is empty\n", n);
++        return;
++    }
++    const fs::path dir = slot_dir(n), dest = upath(kernel::save_root()) / "savedata", tmp = beside(dest, ".tmp");
++    std::string why;
++    std::error_code ec;
++    fs::remove_all(tmp, ec);
++    save_lock();  // (the game does not write meanwhile)
++    bool ok = copy_checked(dir / "savedata", tmp, why);  // (the slot checked before anything else is done)
++    if (ok && save_exists() && !save_backup_now(" before quick load")) ok = false, why = "the current save could not be backed up";
++    if (ok) ok = swap_in(tmp, dest, why);
++    if (!ok) {
++        save_unlock();
++        fs::remove_all(tmp, ec);
++        LOG("[quicksave] slot %d not loaded: %s\n", n, why.c_str());
++        menu::notice("Quick load failed: " + why, 5000);
++        return;
++    }
++    prune_backups();
++    fs::remove(root() / "restore.txt", ec);
++    if (fs::exists(dir / "spot.txt", ec)) fs::copy_file(dir / "spot.txt", root() / "restore.txt", ec);
++    cloud_restored();  // (the save lock is recursive: still held, so the game writes nothing more into the save just
++                       // put back; it is let go only by the restart)
++    LOG("[quicksave] slot %d put back: restarting\n", n);
++    setenv("RECOMP_QUICKLOAD", std::to_string(n).c_str(), 1);
++    // a test script's lines through the command that loaded are not played again (runtime/services/hid.cpp)
++    if (const size_t line = kernel::live_resume_line()) setenv("RECOMP_LIVE_SKIP", std::to_string(line).c_str(), 1);
++    frontend_restart();
++}
++
++}  // namespace
++
++bool configured() {
++    const profile::QuickSave &q = profile::quicksave();
++    return q.request && q.on && q.cond != -2;
++}
++
++void init() {
++    if (!configured()) return;
++    {
++        std::ifstream f(root() / "slot.txt");
++        int n = 0;
++        if (f >> n && n >= 1 && n <= kSlots) cur_slot = n;
++    }
++    if (const char *e = getenv("RECOMP_QUICKLOAD")) {  // (this run is a quick load's restart)
++        loaded_slot = atoi(e);
++        unsetenv("RECOMP_QUICKLOAD");
++        profile::set_quickload_presses(true);
++        std::lock_guard<std::mutex> g(m);
++        restore = read_spot_file(root() / "restore.txt");
++        restoring = true;
++    }
++    std::error_code ec;
++    fs::remove(root() / "restore.txt", ec);  // (used once)
++}
++
++void save() { want_save = true; }
++void load(int n) { want_load = n >= 1 && n <= kSlots ? n : cur_slot; }
++int slot() { return cur_slot; }
++
++void load_key() {
++    const Uint64 now = SDL_GetTicks();
++    if (f9_at && now - f9_at < kConfirmMs) {
++        f9_at = 0;
++        load(cur_slot);
++        return;
++    }
++    if (!slot_used(cur_slot)) {
++        menu::notice("Quick save " + std::to_string(cur_slot) + " is empty");
++        return;
++    }
++    f9_at = now;
++    menu::notice("Press F9 again to load quick save " + std::to_string(cur_slot), (int)kConfirmMs);
++}
++
++void next_slot() {
++    if (!configured()) return;
++    cur_slot = cur_slot % kSlots + 1;
++    f9_at = 0;
++    store_slot();
++    menu::notice("Quick save slot " + std::to_string(cur_slot) + ": " + slot_summary(cur_slot));
++}
++
++bool slot_used(int n) {
++    std::error_code ec;
++    return fs::exists(slot_dir(n) / kComplete, ec) && fs::exists(slot_dir(n) / "savedata", ec);
++}
++
++std::string slot_summary(int n) {
++    if (!slot_used(n)) return "empty";
++    std::error_code ec;
++    const auto t = fs::last_write_time(slot_dir(n) / kComplete, ec);
++    if (ec) return "saved";
++    const time_t when = std::chrono::system_clock::to_time_t(std::chrono::file_clock::to_sys(t));
++    char b[64];
++    strftime(b, sizeof b, "saved %d %b %H:%M", localtime(&when));
++    return b;
++}
++
++void save_written(const std::string &path) {
++    if (path.find("/savedata/") == std::string::npos) return;
++    last_write = game_frames.load();
++    wrote = true;
++}
++
++void update(bool game_ran) {
++    if (!configured()) {
++        want_save = false;
++        want_load = 0;
++        return;
++    }
++    const profile::QuickSave &q = profile::quicksave();
++    if (!hooked.exchange(true)) rt_add_dispatch_hook(q.on, hook);
++    if (game_ran) game_frames++;
++    const u64 now = game_frames;
++    if (const int n = want_load.exchange(0)) do_load(n);
++    if (want_save.exchange(false)) {
++        if (state == ASKED) {
++            menu::notice("Saving…");
++        } else if (!profile::cond(q.cond)) {
++            menu::notice("Can't save here");
++            LOG("[quicksave] refused: not in the field with control\n");
++        } else {
++            state = ASKED;
++            save_slot = cur_slot;
++            asked_at = now;
++            wrote = false;
++            {
++                std::lock_guard<std::mutex> g(m);
++                spot = {};
++            }
++            ask = true;
++            menu::notice("Saving…", 60000);
++        }
++    }
++    if (state == ASKED) {
++        if (wrote && now - last_write >= kQuiet) {
++            finish_save();
++            state = IDLE;
++        } else if (wrote && now - asked_at >= kMaxSaving) {
++            state = IDLE;
++            ask = false;
++            menu::notice("Quick save failed: the game kept saving (try again where it is calm)", 4000);
++            LOG("[quicksave] the game kept writing its save: the slot is left as it was\n");
++        } else if (!wrote && now - asked_at >= kGiveUp) {
++            state = IDLE;
++            ask = false;
++            menu::notice("The game did not save (try again where it is calm)", 4000);
++            LOG("[quicksave] the game did not save\n");
++        }
++    }
++    // after a quick load: the spot put back once the player has had control a moment
++    std::lock_guard<std::mutex> g(m);
++    if (!restoring) return;
++    if (now >= kRestoreFor) {
++        restoring = false;
++        LOG("[quicksave] the game never got back to the field: the spot is dropped\n");
++        return;
++    }
++    if (!game_ran) return;
++    control_since = profile::cond(q.cond) ? control_since + 1 : 0;
++    if (control_since == kSettle) {
++        menu::notice("Quick save " + std::to_string(loaded_slot) + " loaded");
++        if (restore.ok) restore_now = true;
++        else restoring = false;
++    }
++}
++
++}  // namespace quicksave
+diff --git a/runtime/quicksave.h b/runtime/quicksave.h
+new file mode 100644
+--- /dev/null
++++ b/runtime/quicksave.h
+@@ -0,0 +1,23 @@
++// Quick saves for games whose profile describes them ("quicksave" in runtime/profile.cpp): F5 asks the game for its
++// own save, which it makes once it judges it safe, and the save folder is then copied to a slot (with the player's
++// spot, where the profile says how to find it); F9 (twice) puts a slot back and restarts the game into it.
++#pragma once
++#include <string>
++
++namespace quicksave {
++
++constexpr int kSlots = 3;
++
++bool configured();
++void init();                                // after the profile is loaded (a quick load's restart: its spot)
++void save();                                // F5, a live script's QUICKSAVE (any thread)
++void load(int n);                           // QUICKLOAD, the menu: puts slot n back and restarts the game
++void load_key();                            // F9: the current slot, once pressed twice
++void next_slot();                           // F6
++int slot();                                 // 1..kSlots
++bool slot_used(int n);
++std::string slot_summary(int n);            // "saved 4 Dec 19:04" or "empty"
++void update(bool game_ran);                 // once per frame (UI thread), after profile::update(); game_ran: not paused
++void save_written(const std::string &path);  // the game wrote this file of its save (any thread)
++
++}  // namespace quicksave
+diff --git a/runtime/services/fs.cpp b/runtime/services/fs.cpp
+--- a/runtime/services/fs.cpp
++++ b/runtime/services/fs.cpp
+@@ -18,6 +18,9 @@
+ namespace stacks {
+ void save_written(const std::string &path);  // (runtime/stacks.h)
+ }
++namespace quicksave {
++void save_written(const std::string &path);  // (runtime/quicksave.h)
++}
+ 
+ namespace fsys = std::filesystem;
+ 
+@@ -47,7 +50,7 @@
+ 
+ }  // namespace kernel
+ // Held while the game writes its save, and while cloud saves read it (runtime/cloud.cpp): never half a write
+-static std::mutex g_save_mx;
++static std::recursive_mutex g_save_mx;  // (recursive: a quick load holds it through cloud saves' read and the restart)
+ void save_lock() { g_save_mx.lock(); }
+ void save_unlock() { g_save_mx.unlock(); }
+ namespace kernel {
+@@ -56,6 +59,7 @@
+     static const std::string root = save_root() + "/";
+     if (path.compare(0, root.size(), root)) return;
+     stacks::save_written(path);  // (before the cloud copy is made: the stacks file goes with the save)
++    quicksave::save_written(path);
+     cloud_save_written();
+ }
+ 
+@@ -743,7 +747,10 @@
+             Archive *a = arch(ipc[2], ipc[3]);
+             if (!a) { ipc.result(ERR_ARCHIVE); break; }
+             std::string path = a->host + sanitize(read_path(ipc[4], ipc[5], ipc[7]).str());
+-            ipc.result(fsys::remove(path) ? 0 : ERR_FILE_NOT_FOUND);
++            save_lock();
++            const bool removed = fsys::remove(path);
++            save_unlock();
++            ipc.result(removed ? 0 : ERR_FILE_NOT_FOUND);
+             save_changed(path);
+             break;
+         }
+@@ -754,7 +761,9 @@
+             std::string s = a->host + sanitize(read_path(ipc[4], ipc[5], ipc[11]).str());
+             std::string d = b->host + sanitize(read_path(ipc[8], ipc[9], ipc[13]).str());
+             std::error_code ec;
++            save_lock();
+             fsys::rename(s, d, ec);
++            save_unlock();
+             ipc.result(ec ? ERR_FILE_NOT_FOUND : 0);
+             save_changed(d);
+             break;
+@@ -765,8 +774,10 @@
+             if (!a) { ipc.result(ERR_ARCHIVE); break; }
+             std::string path = a->host + sanitize(read_path(ipc[4], ipc[5], ipc[7]).str());
+             std::error_code ec;
++            save_lock();
+             if (ipc.cmd() == 0x0807) fsys::remove_all(path, ec);
+             else fsys::remove(path, ec);
++            save_unlock();
+             ipc.result(ec ? ERR_PATH_NOT_FOUND : 0);
+             save_changed(path);
+             break;
+@@ -778,12 +789,14 @@
+             u64 size = (u64)ipc[7] | ((u64)ipc[8] << 32);
+             if (fsys::exists(path)) { ipc.result(ERR_FILE_EXISTS); break; }
+             if (!fsys::exists(fsys::path(path).parent_path())) { ipc.result(ERR_PATH_NOT_FOUND); break; }
++            save_lock();
+             int fd = open(path.c_str(), O_CREAT | O_RDWR, 0644);
+             if (fd >= 0) {
+                 if (ftruncate(fd, (off_t)size)) {
+                 }
+                 close(fd);
+             }
++            save_unlock();
+             VLOG("[fs] CreateFile %s size %llx\n", path.c_str(), (unsigned long long)size);
+             save_changed(path);
+             ipc.result(fd >= 0 ? 0 : ERR_PATH_NOT_FOUND);
+@@ -795,7 +808,9 @@
+             std::string path = a->host + sanitize(read_path(ipc[4], ipc[5], ipc[8]).str());
+             if (fsys::exists(path)) { ipc.result(ERR_DIR_EXISTS); break; }
+             std::error_code ec;
++            save_lock();
+             fsys::create_directory(path, ec);
++            save_unlock();
+             ipc.result(ec ? ERR_PATH_NOT_FOUND : 0);
+             save_changed(path);
+             break;
+@@ -807,7 +822,9 @@
+             std::string s = a->host + sanitize(read_path(ipc[4], ipc[5], ipc[11]).str());
+             std::string d = b->host + sanitize(read_path(ipc[8], ipc[9], ipc[13]).str());
+             std::error_code ec;
++            save_lock();
+             fsys::rename(s, d, ec);
++            save_unlock();
+             ipc.result(ec ? ERR_PATH_NOT_FOUND : 0);
+             save_changed(d);
+             break;
+diff --git a/runtime/services/hid.cpp b/runtime/services/hid.cpp
+--- a/runtime/services/hid.cpp
++++ b/runtime/services/hid.cpp
+@@ -3,6 +3,7 @@
+ #include <atomic>
+ #include <mutex>
+ #include <vector>
++#include "../quicksave.h"
+ #include "../service.h"
+ #include "services.h"
+ 
+@@ -52,7 +53,8 @@
+ // the captured mouse (aiming), "MEMDUMPNOW <tag>" and "WINSHOTNOW" snapshot memory or the window at once (while a
+ // queued command holds its input),
+ // "DRAG <x>/<y> <x1>/<y1> <frames>" touches and moves (bottom-screen pixels), "PAD <host inputs> <frames>" plays host inputs by position (one-screen play: "PAD zl 6", "PAD rs-up 30"),
+-// "KEY <SDL key name>" presses a host key, "TEXT <text>" types on the game's own keyboard (the profile's keys), "WINSHOT" writes the whole window at the next frame (window_<frame>.ppm, as RECOMP_WINSHOT).
++// "QUICKSAVE" / "QUICKLOAD" are F5 / F9 (runtime/quicksave.h; QUICKLOAD loads the current slot at once, without F9's
++// second press, and once it restarts the game the script goes on after that line), "KEY <SDL key name>" presses a host key, "TEXT <text>" types on the game's own keyboard (the profile's keys), "WINSHOT" writes the whole window at the next frame (window_<frame>.ppm, as RECOMP_WINSHOT).
+ // "CALL <function> [<r0> [<r1> [<r2> [<r3> [<stack words>...]]]]] [@<hook>]" (when reached; "CALLNOW ...": at once)
+ // runs a guest function on the game's own thread the next time the game dispatches to <hook> (a function it calls
+ // indirectly every frame, such as a virtual update: the call runs between two of the game's own; RECOMP_CALL_AT=<hook>
+@@ -174,7 +176,10 @@
+     int x1 = -1, y1 = -1;  // "DRAG <x>/<y> <x1>/<y1> <frames> [<move>]": a touch moving from (tx, ty) to here
+     int move = 0;          // (in that many frames, then held there; 0: over the whole command)
+     u64 start = 0;
++    size_t line = 0;  // its line in the file (from 1)
+ };
++size_t live_lines;      // lines read from the file so far
++size_t live_load_line;  // the last QUICKLOAD or F9 command started
+ struct Live {
+     FILE *f = nullptr;
+     std::string partial;
+@@ -222,6 +227,11 @@
+         c.frames = 1;
+         return c;
+     }
++    if (line == "QUICKSAVE" || line == "QUICKLOAD") {  // F5 / F9 (runtime/quicksave.h)
++        c.memdump = "@" + line;
++        c.frames = 1;
++        return c;
++    }
+     if (line == "WINSHOT") {  // the whole window at the next frame (window_<frame>.ppm)
+         c.memdump = "@window";
+         c.frames = 1;
+@@ -260,6 +270,10 @@
+     return c;
+ }
+ 
++}  // namespace
++// (runtime/quicksave.cpp) the lines a quick load's restart skips: through the command that asked for it
++size_t live_resume_line() { return live_load_line; }
++namespace {
+ void live_input(u32 &buttons, s16 &cx, s16 &cy, bool &touch, u16 &tx, u16 &ty) {
+     static const char *path = getenv("RECOMP_LIVE");
+     if (!path) return;
+@@ -273,6 +287,9 @@
+         std::string line = live.partial.substr(0, live.partial.size() - 1);
+         if (!line.empty() && line.back() == '\r') line.pop_back();  // (a line written by a Windows batch file)
+         live.partial.clear();
++        // a quick load restarted the game: the lines up to the command that loaded are not played again
++        static const size_t skip = getenv("RECOMP_LIVE_SKIP") ? strtoul(getenv("RECOMP_LIVE_SKIP"), nullptr, 10) : 0;
++        if (++live_lines <= skip) continue;
+         if (line == "DUMP") dump_threads();  // right away: the state of every thread in the log
+         else if (line == "GPUDUMP") gsp_request_dump();  // the next frame's GPU work (dump_<frame>, for gpu_replay)
+         else if (line.rfind("MEMDUMPNOW ", 0) == 0) dump_memory(("mem_" + line.substr(11)).c_str());  // right away
+@@ -304,7 +321,10 @@
+             char a[64] = {}, v[64] = {};
+             if (sscanf(line.c_str() + 6, "%63s %63s", a, v) == 2) w8(live_value(a), (u8)live_value(v));
+         }
+-        else if (!line.empty()) live.queue.push_back(parse_live(line));
++        else if (!line.empty()) {
++            live.queue.push_back(parse_live(line));
++            live.queue.back().line = live_lines;
++        }
+     }
+     if (g_frame >= live.until) {
+         if (live.active) {
+@@ -314,12 +334,17 @@
+         }
+         if (live.next >= live.queue.size()) return;
+         live.cur = live.queue[live.next++];
++        if (live.cur.memdump == "@QUICKLOAD" || live.cur.memdump == "@key:F9") live_load_line = live.cur.line;
+         live.until = g_frame + live.cur.frames;
+         live.cur.start = g_frame;
+         live.active = true;
+         LOG("[live] command %zu starts (%d frames)\n", live.next, live.cur.frames);
+         if (live.cur.memdump == "@quit") {
+             frontend_live_key("@quit");
++        } else if (live.cur.memdump == "@QUICKSAVE") {
++            quicksave::save();
++        } else if (live.cur.memdump == "@QUICKLOAD") {
++            quicksave::load(quicksave::slot());
+         } else if (live.cur.memdump == "@window") {
+             g_winshot_request = 1;
+         } else if (live.cur.memdump.rfind("@key:", 0) == 0) {
