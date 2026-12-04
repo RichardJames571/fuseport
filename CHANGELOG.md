@@ -25,7 +25,8 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
   the questions and answers) and new-game character creation (race, gender, parts, outfits and colours beside the
   character, as in the Changing Room) are drawn on one screen.
 - One screen: the Special Move learning screen after a battle is laid out like the Spec. Move List (it was cut into
-  strips by the results screen's rules). Not yet seen in play.
+  strips by the results screen's rules). Trunks' first-time explanation on that screen is shown on the top screen
+  too (it was out of sight).
 - One screen: the Profile (card, Change Title, Players Met), the Colosseum (Today's Tournament, Ranking Outlook,
   100 Man Fight) and Fusion pages (EX Fusion partner pick, Reverse EX Fusion, Freeform Fusion) are drawn on one
   screen. Pages that only show with more of the game played (filled title and player lists, a registered Freeform

@@ -794,7 +794,7 @@ uinode learn_l2_b.bl HorizontalBar_mokuteki01_back01 60 105
 # 6 higher for the heading): frames x 215-396, rows x 227-379; heading y ~41-52 (level with the Teachable
 # Characters band, y 39-53), rows y ~56-131, the third row's frame to ~156; above the description bar.
 uinode learn_b.bl List_0 103 -20 0.75
-image ui/back_label.png at 35 217.5 27.6 when learnb == 1 and smsg == 0
+# ("Back" beside the button: with the move-learning talk box, after the last uitop rule)
 # before the results rules below (first focus rule wins): the top screen alone
 focus top when world == 9 and learnb == 1
 # Dragon Quiz (Giru, by the statue in the plaza): one screen. The genre list (quiz_l2_b + quiz_b, bottom) on the top
@@ -1193,6 +1193,15 @@ uinode btl_result_l2_b.bl HorizontalBar_obi02 0 2000 0.75 when zres == 1
 uinode btl_result02_b.bl List_char01 0 2000 0.7 when zres == 1
 uinode btl_result02_b.bl Null_exp_member01 0 2000 0.75 when zres == 1
 uinode btl_result02_b.bl Part_button_shortcut_a01 50 24 0.75 when zres == 1
+# Special Move learning (rules with uitop60/61): the first time, Trunks explains the screen ("Whoa! Looks like you
+# gained a new Special Move!", four lines) in a box with its speaker on the right, msg_com02_right01_tb, loaded for
+# the bottom screen; with the top screen alone that talk was out of sight and A had to be pressed blind. Brought to
+# the top screen as rule 13's left-hand box, mirrored: its bar (HorizontalBar_0, 338x98, at 51,83 of the root) at
+# 0.85, x 57-344, y 155-238, over the description and stat bars while it is up. Only on this screen ("learnb").
+uitop 0x3fd2e4 msg_com02_right01_tb.bl 157 126 0.85 only when world == 9 and learnb == 1
+# "Back" beside the screen's Back button, unless one of the two talk boxes is up (it would lie on the box's left end)
+value learnm = runtime uitop99
+image ui/back_label.png at 35 217.5 27.6 when learnb == 1 and smsg == 0 and learnm == 0
 
 # Quick saves (F5 saves, F6 picks the slot, F9 loads it; runtime/quicksave.cpp). F5 makes the game's own autosave
 # request, 0x46c3ec(adv) (adv = [0x6fcdf4]): it marks a save as wanted (adv+0xd31c) and the game makes it itself
