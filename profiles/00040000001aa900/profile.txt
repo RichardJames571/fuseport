@@ -1443,6 +1443,14 @@ uinode net_top_b.bl List_0 115 4 0.64
 # (two lines ~123 x 31: x ~255-378, y ~170-202), the star at its bottom right (x ~381-397, y ~190-204)
 uinode msg_com01_tb.bl Button_0 195 116.67 1.25 when mproom == 1 or mplocal == 1
 uinode msg_com01_tb.bl Part_cursor02 96 14.7 when mproom == 1 or mplocal == 1
+# A Main or Sub event's "<event> successfully cleared!" notice in the field, over the event's card (the card on the left
+# half of the top screen, x 0-220, y 63-187; the player in the middle from x ~178): in the free space right of the
+# player, over the ground below the buildings, as in the Multiplayer Room: the text at 0.75 centred at 317,186, the
+# star at its bottom right. "evmain" / "evsub": 1 while the card (uitop14 / uitop15) is up.
+value evmain = runtime uitop14
+value evsub = runtime uitop15
+uinode msg_com01_tb.bl Button_0 195 116.67 1.25 when evmain == 1 and ngpart == 0 or evsub == 1 and ngpart == 0
+uinode msg_com01_tb.bl Part_cursor02 96 14.7 when evmain == 1 and ngpart == 0 or evsub == 1 and ngpart == 0
 image ui/back_label.png at 35 217.5 27.6 when mproom == 1 and smsg == 0 or mplocal == 1 and smsg == 0 or mptitle == 1 and smsg == 0 or mpmet == 1 and smsg == 0
 
 # Quick saves (F5 saves, F6 picks the slot, F9 loads it; runtime/quicksave.cpp). F5 makes the game's own autosave
