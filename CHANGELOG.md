@@ -6,6 +6,11 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
 - Battle team list: the star beside a recruitable enemy's level is the game's star again (it was shown as a gamepad's
   A button).
+- Texture packs: the open sea is blue again with the 4K pack (it was black). Some pack images lost the colour under
+  their transparent parts, and the game draws the sea from that colour; it is now filled back in from the game's own
+  texture when a pack image has lost it.
+- Shift+F12 also saves the next frame's drawing work (a `dump_<frame>` folder next to the game, about 140 MB) for
+  replaying a drawing bug; F12 alone is unchanged.
 
 ## 0.2.1
 

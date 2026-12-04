@@ -1,0 +1,159 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -2112,6 +2112,8 @@
+                 LOG("[diag] F12: capture %s\n", name.c_str());
+                 kernel::dump_memory(name.c_str());
+                 g_screens_shot = name;
++                // Shift+F12: also the next frame's GPU work (dump_<frame>, about 140 MB) to replay a drawing bug
++                if (ev.key.mod & SDL_KMOD_SHIFT) kernel::gsp_request_dump();
+             }
+         }
+         if (touch::take_menu()) menu::toggle();
+diff --git a/runtime/gpu/texpack.cpp b/runtime/gpu/texpack.cpp
+--- a/runtime/gpu/texpack.cpp
++++ b/runtime/gpu/texpack.cpp
+@@ -229,6 +229,37 @@
+     }
+ }
+ 
++// Some packs were saved by tools that drop the colour of fully transparent texels (black under alpha 0). Most
++// textures only show colour where alpha shows it, but some draws take the colour on its own and the alpha for
++// something else (the open sea: an even blue, with sparkles in the alpha), which then turns black. When the pack's
++// image is black where the game's own texture is transparent but coloured, that colour is put back from the game's
++// texture (enlarged) into its (nearly) transparent texels.
++void restore_hidden_colour(Image &img, const std::vector<u32> &game, u32 w, u32 h, const std::string &path) {
++    if (game.size() != (size_t)w * h || img.px.empty()) return;
++    auto lum = [](u32 c) { return (c & 0xff) + (c >> 8 & 0xff) + (c >> 16 & 0xff); };
++    u64 gn = 0, gsum = 0, pn = 0, psum = 0;
++    for (u32 c : game)
++        if ((c >> 24) < 16) gn++, gsum += lum(c);
++    for (u32 c : img.px)
++        if ((c >> 24) < 16) pn++, psum += lum(c);
++    if (gn * 10 < game.size() || !pn) return;  // (mostly opaque: nothing hidden that matters)
++    const double gmean = (double)gsum / gn, pmean = (double)psum / pn;
++    if (gmean < 48 || pmean * 4 > gmean) return;  // the game's hidden colour is dark too, or the pack kept it
++    std::vector<u32> big;
++    resize(game, w, h, big, img.w, img.h);
++    for (size_t i = 0; i < img.px.size(); i++) {
++        const u32 p = img.px[i], g = big[i], a = p >> 24;
++        u32 out = p & 0xff000000u;
++        for (int sh = 0; sh < 24; sh += 8) {
++            const u32 pc = p >> sh & 0xff, gc = g >> sh & 0xff;
++            out |= ((gc * (255 - a) + pc * a + 127) / 255) << sh;
++        }
++        img.px[i] = out;
++    }
++    LOG("texpack: %s: colour under its transparent texels put back from the game's texture\n",
++        fs::path(path).filename().string().c_str());
++}
++
+ void load(Work &wk) {
+     int iw = 0, ih = 0, comp = 0;
+     std::vector<u32> px;
+@@ -284,6 +315,9 @@
+         if (cw == img->w && ch == img->h) img->px = std::move(px);
+         else resize(px, cw, ch, img->px, img->w, img->h);
+     }
++    if (!wk.path.empty() && !wk.px.empty()) {
++        restore_hidden_colour(*img, wk.px, wk.w, wk.h, wk.path);
++    }
+     if (!wk.patches.empty()) apply_patches(wk, *img);
+     wk.job->img = img;
+     wk.job->state = 1;
+@@ -675,6 +709,7 @@
+     wk.w = w;
+     wk.h = h;
+     wk.flip = flip_png;
++    wk.px.assign(decoded, decoded + (size_t)w * h);  // (for restore_hidden_colour)
+     post(std::move(wk));
+     return j;
+ }
+diff --git a/runtime/services/gsp.cpp b/runtime/services/gsp.cpp
+--- a/runtime/services/gsp.cpp
++++ b/runtime/services/gsp.cpp
+@@ -1,6 +1,7 @@
+ // gsp::Gpu: GPU access rights, the interrupt relay queue, GX commands and framebuffer swaps.
+ // GX commands run asynchronously on the GPU (host main) thread, which signals their interrupts.
+ #include "gpu/texpack.h"
++#include <atomic>
+ #include <condition_variable>
+ #include <deque>
+ #include <sys/stat.h>
+@@ -119,6 +120,9 @@
+ static int dump_state, dump_frames_left;  // 0 idle, 1 armed (waiting for first op), 2 recording
+ static FILE *dump_ops;
+ static std::string dump_dir;
++static std::atomic<bool> dump_requested;  // gsp_request_dump: the next frame, while running (Shift+F12, RECOMP_LIVE's GPUDUMP)
++
++void gsp_request_dump() { dump_requested = true; }
+ 
+ static void dump_write(const std::string &path, u32 va, u32 size) {
+     FILE *f = fopen(path.c_str(), "wb");
+@@ -156,6 +160,7 @@
+         LOG("[gsp] dump done\n");
+     }
+     if (cur_frame == dump_frame) dump_state = 1;
++    if (dump_requested.exchange(false) && dump_state == 0) dump_state = 1;
+ }
+ 
+ // (GPU thread) executes queued GX commands
+diff --git a/runtime/services/hid.cpp b/runtime/services/hid.cpp
+--- a/runtime/services/hid.cpp
++++ b/runtime/services/hid.cpp
+@@ -268,6 +268,7 @@
+         std::string line = live.partial.substr(0, live.partial.size() - 1);
+         live.partial.clear();
+         if (line == "DUMP") dump_threads();  // right away: the state of every thread in the log
++        else if (line == "GPUDUMP") gsp_request_dump();  // the next frame's GPU work (dump_<frame>, for gpu_replay)
+         else if (line.rfind("MEMDUMPNOW ", 0) == 0) dump_memory(("mem_" + line.substr(11)).c_str());  // right away
+         else if (line == "WINSHOTNOW") g_winshot_request = 1;  // right away: the window at the next frame
+         else if (line.rfind("MOUSEREL ", 0) == 0) {  // right away: mouse motion while aiming (window points)
+diff --git a/runtime/services/services.h b/runtime/services/services.h
+--- a/runtime/services/services.h
++++ b/runtime/services/services.h
+@@ -35,6 +35,7 @@
+     bool valid;
+ };
+ FramebufferInfo gsp_framebuffer(int screen);  // what the LCD shows (any thread)
++void gsp_request_dump();  // the GPU work of the next frame into dump_<frame>/ (for gpu_replay; any thread)
+ void gsp_vblank();                             // (host thread, lock not held) VBlank interrupts
+ void gsp_process_gx();                         // (GPU/host thread) run queued GX commands
+ bool gsp_gx_pending();
+diff --git a/tools/gpu_test/replay.cpp b/tools/gpu_test/replay.cpp
+index a257213..d5bcb39 100644
+--- a/tools/gpu_test/replay.cpp
++++ b/tools/gpu_test/replay.cpp
+@@ -17,6 +17,7 @@
+ 
+ #include "gpu/gpu.h"
+ #include "gpu/pica.h"
++#include "gpu/texpack.h"
+ #include "png.h"
+ #include "rt.h"
+ 
+@@ -112,6 +113,7 @@ int main(int argc, char **argv) {
+         return 1;
+     }
+     gpu::init();
++    if (getenv("RECOMP_TEXDUMP") || getenv("RECOMP_TEXTURES")) texpack::init();  // (the textures the frame uses, named as a pack names them)
+     // optional saved GPU register/shader state taken together with the memory snapshot
+     if (gpu::load_state((dir + "/gpustate.bin").c_str())) fprintf(stderr, "loaded gpustate.bin\n");
+     // optional register presets: "reg <id> <value>" (hex), executed as a command list
+diff --git a/tools/gpu_test/stub.cpp b/tools/gpu_test/stub.cpp
+index e9c3fd4..7b99297 100644
+--- a/tools/gpu_test/stub.cpp
++++ b/tools/gpu_test/stub.cpp
+@@ -52,3 +52,12 @@ u32 vaddr_to_paddr(u32 va) {
+     return 0;
+ }
+ }  // namespace mem
++// what the texture pack needs from the runtime (gpu_replay runs without one)
++#include <string>
++namespace kernel { std::string save_root() { return "."; } }
++namespace platform {
++std::string app_data_dir() { return "."; }
++std::string exe_path() { return "./gpu_replay"; }
++void set_thread_name(const char *) {}
++}
++#include "../../third_party/cityhash/cityhash.cpp"
