@@ -4,7 +4,21 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
 ## Unreleased
 
-- **Linux (x86-64) and Steam Deck: a native release, LESS TESTED than the Windows one.** An AppImage of the builder
+- **Fix: the game could freeze right after a battle** (most often after the fights near Fortuneteller Baba's). The
+  one-screen code kept adjusting the battle's display after the game had freed it; once that memory was reused, the
+  game's memory bookkeeping got damaged and the game looped forever. Freed screens are now dropped the moment the game
+  frees them.
+- **Cheats** in the in-game menu (Esc): Fill all Energy (up to what your team can carry), Play Coins to 300, and Skip
+  ahead one day (for the once-a-day Quiz and Adventure Bonus; save, then restart and Continue for it to count). Cheats
+  change your save once the game saves.
+- **Button prompts** setting (in-game menu, Graphics): Auto (follows your controller), Xbox, PlayStation, Nintendo or
+  Keyboard, for pads that are detected wrongly (e.g. custom or remapped controllers).
+- One screen: replacing a Special Move when a character's list is full (the list of current moves now shows beside the
+  card), the "has become your ally!", "You can now buy new clothing!" and Time Rift story notices, the barrier unlock
+  orb, the Multiplayer Room (with Change Title and Players Met), the "Use this character?" step of character creation,
+  Training Information, Freeform Fusion's "Choose a Fusion Partner" and Shenron's "Choose your wish!".
+- **Linux (x86-64) and Steam Deck: a native release. It is VERY BUGGY and barely tested** (far less than Windows):
+  expect problems, keep backups of your saves, and please report every issue on GitHub. An AppImage of the builder
   (`fuseport-v<version>-x64-linux.AppImage`, and the same files as a `.tar.gz`) does what the Windows builder does:
   pick your game and update (encrypted dumps with your own boot9.bin), a texture pack, a save from Azahar / Citra
   (Flatpak installs too), then Build. It downloads its compiler once (Zig, about 85 MB, pinned) and builds the game

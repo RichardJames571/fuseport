@@ -1,0 +1,392 @@
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -288,6 +288,7 @@
+ #include "gpu/texpack.h"
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <cctype>
+ #include <cmath>
+ #include <fstream>
+@@ -417,12 +418,25 @@
+ // each noted node's own vtable and drawable as they were when noted: a layout freed since (a battle that ended) leaves
+ // its node addresses behind, and the memory is soon another object's; such a node is dropped, never acted on (calling
+ // "its" drawable's virtuals there took other layouts' pictures out of the draw list: a later battle lost its HUD)
+-struct TextId { u32 vt, drawable, root; };
++struct TextId { u32 vt, drawable, root; bool heap; };  // (heap: the root's heap block was checked as it was noted)
+ static std::map<u32, TextId> text_ids;
+ // nodes dropped so, by their layout's root: not noted again while that root is followed (its tree is no longer what
+ // was noted: walking it would note the new object in the node's place)
+ static std::map<u32, u32> texts_dead;
+ 
++// The game's heap (allocation 0x157214, free 0x1570d0): each block starts with a 0x20-byte header (+0 0x4444 while
++// allocated, 0x5555 once freed, 0x3333 at the heap's end; +8 its size) and the object's word -8 points to it. A freed
++// layout keeps its vtable, names and links until the memory is used again, so "its vtable is still there" does not
++// tell a live layout from a freed one, and the frontend went on writing into the memory (visibility bits at +0x170 /
++// +0x1a4, "uinode" positions at +0x68..+0x7c) once other objects and block headers were there: a header's size
++// overwritten with 0.0 left the game's next free walking that block for ever (the hang after a battle, 0x157160).
++// A root seen in such a block when it was first followed (see UiTopRoot::heap) is followed only while it is.
++static bool heap_live(u32 p) {
++    if (p < 0x28 || (p & 3) || !kernel::guest_readable(p - 8, 8)) return false;
++    const u32 h = r32(p - 8);
++    return h <= p - 0x20 && p - h <= 0x20 + 0x1000 && kernel::guest_readable(h, 0x20) && r16(h) == 0x4444;
++}
++
+ static u32 text_fn, text_vt, pic_vt;  // "uitext <text update function> <text vtable> [<picture vtable>]"
+ static bool texts_dirty;
+ static u32 text_drawable_vt;
+@@ -443,54 +457,79 @@
+ static void text_hook(CPU *c) {
+     if (!text_drawable_vt && kernel::guest_readable(c->r[0], 0x1b4) && r32(c->r[0]) == text_vt)
+         if (const u32 d = r32(c->r[0] + 0x1b0); d && kernel::guest_readable(d, 4)) text_drawable_vt = r32(d);
+-    std::lock_guard<std::mutex> lock(texts_m);
+-    if (!texts_dirty) return;
+-    texts_dirty = false;
++    // (the guest calls are made with texts_m released: guest code may free a layout, whose hook takes ui_top_roots_m
++    // then texts_m, or wait for a VBlank while the frontend's update waits for texts_m; each call's node is checked
++    // again, under the lock, just before it)
++    struct Call { u32 node, d, slot, flag, vt, root; u8 bit; bool off, heap; };
++    std::vector<Call> calls;
+     // the node's drawable (+0x1b0), 0 if the node is gone; for texts and pictures, their "in the draw list" bit too,
+     // kept as the game keeps it: a text's +0x7b5 bit 0, a picture's +0x26c bit 2
+     u32 flag = 0;
+     u8 bit = 0;
+-    auto drawable = [&](u32 node) -> u32 {
++    auto drawable = [&](u32 node) -> u32 {  // (texts_m held)
+         const auto id = text_ids.find(node);
+         u32 d = node_drawable(node);
+-        if (id == text_ids.end() || !d || r32(node) != id->second.vt || d != id->second.drawable) d = 0;  // (gone or reused)
++        if (id == text_ids.end() || !d || r32(node) != id->second.vt || d != id->second.drawable ||
++            (id->second.heap && !heap_live(id->second.root)))
++            d = 0;  // (gone or reused)
+         const u32 vt = d ? r32(node) : 0;
+         flag = 0, bit = 0;
+         if (vt == text_vt && kernel::guest_readable(node, 0x7b8)) flag = node + 0x7b5, bit = 1;
+         else if (vt && vt == pic_vt && kernel::guest_readable(node, 0x270)) flag = node + 0x26c, bit = 4;
+         return d;
+     };
+-    // the drawable's own state at +0x1d: 1 = in the draw list, 2 = out (its +0xc / +0x10 calls check it themselves)
+-    for (auto it = texts_off.begin(); it != texts_off.end();) {
+-        const u32 node = *it, d = drawable(node);
+-        if (!d) {
+-            if (const auto id = text_ids.find(node); id != text_ids.end()) {
+-                LOG("[profile] uitext: %08x dropped (its layout is gone)\n", node);
+-                texts_dead[node] = id->second.root;
++    {
++        std::lock_guard<std::mutex> lock(texts_m);
++        if (!texts_dirty) return;
++        texts_dirty = false;
++        // the drawable's own state at +0x1d: 1 = in the draw list, 2 = out (its +0xc / +0x10 calls check it themselves)
++        for (auto it = texts_off.begin(); it != texts_off.end();) {
++            const u32 node = *it, d = drawable(node);
++            if (!d) {
++                if (const auto id = text_ids.find(node); id != text_ids.end()) {
++                    LOG("[profile] uitext: %08x dropped (its layout is gone)\n", node);
++                    texts_dead[node] = id->second.root;
++                }
++                texts_hid.erase(node), text_ids.erase(node), it = texts_off.erase(it);
++                continue;
+             }
+-            texts_hid.erase(node), text_ids.erase(node), it = texts_off.erase(it);
+-            continue;
++            if (g_mem[d + 0x1d] == 1) {
++                const TextId &id = text_ids.at(node);
++                calls.push_back({node, d, 0xc, flag, id.vt, id.root, bit, true, id.heap});
++            }
++            ++it;
+         }
+-        if (g_mem[d + 0x1d] == 1) {
+-            rt_guest_call(c, r32(r32(d) + 0xc), d);
+-            if (flag) w8(flag, (u8)(g_mem[flag] & ~bit));
+-            if (texts_hid.insert(node).second) LOG("[profile] uitext: %08x (%08x) hidden\n", node, r32(node));
++        for (const u32 node : texts_on) {
++            const u32 d = drawable(node);
++            if (d && texts_hid.erase(node) && g_mem[d + 0x1d] == 2 && (g_mem[node + 0x1a4] & 1)) {
++                const TextId &id = text_ids.at(node);
++                calls.push_back({node, d, 0x10, flag, id.vt, id.root, bit, false, id.heap});
++            }
++            if (!texts_off.count(node)) text_ids.erase(node);
+         }
+-        ++it;
++        texts_on.clear();
+     }
+-    for (const u32 node : texts_on) {
+-        const u32 d = drawable(node);
+-        if (d && texts_hid.erase(node) && g_mem[d + 0x1d] == 2 && (g_mem[node + 0x1a4] & 1)) {
+-            rt_guest_call(c, r32(r32(d) + 0x10), d);
+-            if (flag) w8(flag, (u8)(g_mem[flag] | bit));
+-            LOG("[profile] uitext: %08x shown\n", node);
++    for (const Call &k : calls) {
++        {
++            std::lock_guard<std::mutex> lock(texts_m);
++            // (still wanted, and still what it was: a layout freed meanwhile was forgotten, its nodes with it)
++            if (k.off ? !texts_off.count(k.node) || !text_ids.count(k.node) : texts_off.count(k.node) > 0) continue;
++            if (r32(k.node) != k.vt || node_drawable(k.node) != k.d || (k.heap && !heap_live(k.root)) ||
++                g_mem[k.d + 0x1d] != (k.off ? 1 : 2))
++                continue;
++        }
++        rt_guest_call(c, r32(r32(k.d) + k.slot), k.d);
++        if (k.flag) w8(k.flag, (u8)(k.off ? g_mem[k.flag] & ~k.bit : g_mem[k.flag] | k.bit));
++        if (k.off) {
++            std::lock_guard<std::mutex> lock(texts_m);
++            if (texts_hid.insert(k.node).second) LOG("[profile] uitext: %08x (%08x) hidden\n", k.node, r32(k.node));
++        } else {
++            LOG("[profile] uitext: %08x shown\n", k.node);
+         }
+-        if (!texts_off.count(node)) text_ids.erase(node);
+     }
+-    texts_on.clear();
+ }
+ 
+-struct UiTopRoot { u32 root, vt; size_t rule; bool hidden = false; bool own = true; };  // (own: a kept layout's own flag to give back)
++struct UiTopRoot { u32 root, vt; size_t rule; bool hidden = false; bool own = true; bool heap = false; };  // (own: a kept layout's own flag to give back; heap: see heap_live)
+ // the noted nodes of layouts no longer followed (gone, or a new layout loaded where they were) forgotten, untouched
+ // (called with ui_top_roots_m held: that lock, then texts_m, as ui_top_show takes them)
+ static void forget_texts(const std::vector<UiTopRoot> &live) {
+@@ -509,7 +548,7 @@
+ }
+ struct UiNode { std::string file, node; float x, y, scale; bool hide = false; int cond = -1; float scale_y = 0; };  // (scale_y: 0 = scale)
+ // "uinode ... when <condition>": a node placed there while the condition holds, back where it was otherwise
+-struct UiLive { u32 root, vt, at; float x, y, sx, sy; const UiNode *rule; bool keep = false; };  // (keep: a "uitop ... keep" layout)
++struct UiLive { u32 root, vt, at; float x, y, sx, sy; const UiNode *rule; bool keep = false; bool heap = false, at_heap = false; };  // (keep: a "uitop ... keep" layout; heap, at_heap: the root's, the node's block checked, see heap_live)
+ std::vector<UiLive> ui_live;  // (game thread adds, the frontend's update moves; under ui_top_roots_m)
+ std::vector<Image> image_rules;
+ std::string profile_dir;  // (the loaded profile.txt's folder, for "image")
+@@ -517,6 +556,71 @@
+ std::vector<UiTopRoot> ui_top_roots;  // placed roots (game thread adds, the frontend's update reads)
+ std::mutex ui_top_roots_m;
+ std::vector<UiTop> ui_tops;  // (fixed once the profile is loaded)
++// A followed layout freed by the game: its root's class's deleting destructor (virtual +4, called through the vtable,
++// so dispatched) is hooked, and the layout stops being followed as the game starts freeing it, on the game thread,
++// under ui_top_roots_m, which the frontend's update holds from its checks to its writes (heap_live is the second
++// guard, for a layout freed another way). Every pane of that class goes through the hook: the followed roots are also
++// kept in a small lock-free list (a sequence lock: written under ui_top_roots_m, read by the hook), so that the
++// others go on without the lock.
++constexpr int kFollowedMax = 64;
++static std::atomic<u32> followed[kFollowedMax];
++static std::atomic<int> followed_n;     // (-1: more than fit, every pane takes the lock)
++static std::atomic<u32> followed_seq;   // (odd while being written)
++static std::vector<u32> root_dtors;  // (hooked; under ui_top_roots_m)
++static void roots_changed() {  // (ui_top_roots_m held) the list made again: ui_top_roots' and ui_live's roots
++    followed_seq.fetch_add(1, std::memory_order_acq_rel);
++    int n = 0;
++    bool over = false;
++    auto add = [&](u32 r) {
++        for (int i = 0; i < n; i++)
++            if (followed[i].load(std::memory_order_relaxed) == r) return;
++        if (n == kFollowedMax) over = true;
++        else followed[n++].store(r, std::memory_order_relaxed);
++    };
++    for (const UiTopRoot &u : ui_top_roots) add(u.root);
++    for (const UiLive &l : ui_live) add(l.root);
++    followed_n.store(over ? -1 : n, std::memory_order_relaxed);
++    followed_seq.fetch_add(1, std::memory_order_acq_rel);
++}
++static bool maybe_followed(u32 p) {
++    for (;;) {
++        const u32 seq = followed_seq.load(std::memory_order_acquire);
++        if (seq & 1) continue;
++        const int n = followed_n.load(std::memory_order_relaxed);
++        bool hit = n < 0;
++        for (int i = 0; i < n && !hit; i++) hit = followed[i].load(std::memory_order_relaxed) == p;
++        std::atomic_thread_fence(std::memory_order_acquire);
++        if (followed_seq.load(std::memory_order_relaxed) == seq) return hit;
++    }
++}
++static void root_free_hook(CPU *c) {
++    const u32 p = c->r[0];
++    if (!maybe_followed(p)) return;
++    std::lock_guard<std::mutex> lock(ui_top_roots_m);
++    std::erase_if(ui_top_roots, [&](const UiTopRoot &u) {
++        if (u.root != p) return false;
++        LOG("[profile] uitop: %s at %08x freed by the game, no longer followed\n", ui_tops[u.rule].file.c_str(), p);
++        return true;
++    });
++    // (its "uinode ... when" entries and noted texts too, whether or not the root itself was still followed)
++    std::erase_if(ui_live, [&](const UiLive &l) { return l.root == p; });
++    forget_texts(ui_top_roots);
++    roots_changed();
++}
++// (lock held) the root's class's deleting destructor hooked, once per class
++static void hook_root_dtor(u32 root) {
++    const u32 vt = r32(root);
++    if (!kernel::guest_readable(vt + 4, 4)) return;
++    const u32 dtor = r32(vt + 4) & ~1u;
++    if (!dtor || std::find(root_dtors.begin(), root_dtors.end(), dtor) != root_dtors.end()) return;
++    if (root_dtors.size() >= 2 || !rt_try_add_dispatch_hook(dtor, root_free_hook)) {
++        LOG("[profile] uitop: no hook left for %08x (layout roots of vtable %08x followed by their heap block alone)\n", dtor, vt);
++        root_dtors.push_back(dtor);  // (not tried again)
++        return;
++    }
++    root_dtors.push_back(dtor);
++    LOG("[profile] uitop: layout roots' destructor %08x hooked (vtable %08x)\n", dtor, vt);
++}
+ std::vector<ScaleRule> scale_rules;  // (fixed once the profile is loaded: the game's threads read them)
+ std::vector<Bind> bind_list;
+ std::vector<HubEntry> hub_list;
+@@ -1884,6 +1988,10 @@
+             std::erase_if(ui_live, [&](const UiLive &l) { return l.root == root; });
+             forget_texts(ui_top_roots);  // (before the new one is followed: nothing noted under this root is its)
+             ui_top_roots.push_back({root, r32(root), (size_t)(&r - ui_tops.data())});
++            ui_top_roots.back().heap = heap_live(root);
++            if (!ui_top_roots.back().heap) LOG("[profile] uitop: %s at %08x is not in a heap block (followed by its vtable alone)\n", r.file.c_str(), root);
++            hook_root_dtor(root);
++            roots_changed();
+         }
+         for (const UiNode *n : nodes) {
+             if (n->cond >= 0) continue;  // (below, once the others are placed)
+@@ -1917,10 +2025,12 @@
+                 continue;
+             }
+             UiLive l{root, r32(root), at, 0, 0, 0, 0, n, r.keep};
++            l.heap = heap_live(root), l.at_heap = heap_live(at);
+             memcpy(&l.x, g_mem + at + 0x68, 4), memcpy(&l.y, g_mem + at + 0x6c, 4);
+             memcpy(&l.sx, g_mem + at + 0x78, 4), memcpy(&l.sy, g_mem + at + 0x7c, 4);
+             std::lock_guard<std::mutex> lock(ui_top_roots_m);
+             ui_live.push_back(l);
++            roots_changed();
+             LOG("[profile] uinode: %s at %g,%g when its condition holds\n", n->node.c_str(), n->x, n->y);
+         }
+         c->r[0] = result;
+@@ -1939,6 +2049,7 @@
+             std::erase_if(ui_top_roots, [&](const UiTopRoot &u) { return u.root == root; });
+             std::erase_if(ui_live, [&](const UiLive &l) { return l.root == root; });
+             forget_texts(ui_top_roots);
++            roots_changed();
+         }
+         c->r[0] = result;
+         c->pc = c->r[14];
+@@ -2163,6 +2274,7 @@
+ // (+4 the parent's link, +8 the first child's, +0xc the next sibling's; a link points 4 into the node)
+ void ui_top_show(u32 root, bool show, bool root_own = true) {
+     struct Item { u32 node; bool parent_visible; };
++    const bool root_heap = heap_live(root);
+     std::vector<Item> todo{{root, true}};
+     for (int count = 0; !todo.empty() && count < 4096; count++) {
+         const Item it = todo.back();
+@@ -2184,7 +2296,7 @@
+                 texts_dirty |= texts_off.insert(it.node).second, texts_on.erase(it.node);
+                 // (what it is when first noted, live in the tree; not noted again while it stays hidden, so memory
+                 // reused under a layout freed but still followed is told apart, not taken for the node)
+-                text_ids.emplace(it.node, TextId{r32(it.node), node_drawable(it.node), root});
++                text_ids.emplace(it.node, TextId{r32(it.node), node_drawable(it.node), root, root_heap});
+             } else if (texts_off.erase(it.node)) {
+                 texts_on.insert(it.node), texts_dirty = true;
+             }
+@@ -2239,7 +2351,9 @@
+         {
+             std::lock_guard<std::mutex> lock(ui_top_roots_m);
+             for (const UiTopRoot &u : ui_top_roots)
+-                if (kernel::guest_readable(u.root, 0x1a8) && r32(u.root) == u.vt && (g_mem[u.root + 0x1a4] & 1)) shown[u.rule] = 1;
++                if (kernel::guest_readable(u.root, 0x1a8) && r32(u.root) == u.vt && (!u.heap || heap_live(u.root)) &&
++                    (g_mem[u.root + 0x1a4] & 1))
++                    shown[u.rule] = 1;
+         }
+         for (size_t i = 0; i < ui_tops.size(); i++) {
+             s64 &v = runtime_flags["uitop" + std::to_string(i)];
+@@ -2255,9 +2369,10 @@
+         std::lock_guard<std::mutex> lock(ui_top_roots_m);
+         for (size_t i = 0; i < ui_top_roots.size();) {
+             UiTopRoot &u = ui_top_roots[i];
+-            if (!kernel::guest_readable(u.root, 0x1a8) || r32(u.root) != u.vt) {  // (gone with its layout)
++            if (!kernel::guest_readable(u.root, 0x1a8) || r32(u.root) != u.vt || (u.heap && !heap_live(u.root))) {  // (gone with its layout)
+                 ui_top_roots.erase(ui_top_roots.begin() + i);
+                 forget_texts(ui_top_roots);
++                roots_changed();
+                 continue;
+             }
+             if (ui_tops[u.rule].hide < 0) {
+@@ -2289,7 +2404,8 @@
+             const UiLive &l = ui_live[i];
+             // (every layout has the same vtable, so a freed layout's memory can hold another one: the node must
+             // still carry its name too, or nothing is written there)
+-            if (!kernel::guest_readable(l.root, 0x1a8) || r32(l.root) != l.vt || !kernel::guest_readable(l.at, 0x1a8) ||
++            if (!kernel::guest_readable(l.root, 0x1a8) || r32(l.root) != l.vt || (l.heap && !heap_live(l.root)) || (l.at_heap && !heap_live(l.at)) ||
++                !kernel::guest_readable(l.at, 0x1a8) ||
+                 strncmp((const char *)(g_mem + l.at + 0x18), l.rule->node.c_str(), l.rule->node.size() + 1)) {
+                 ui_live.erase(ui_live.begin() + i);  // (gone with its layout)
+                 continue;
+diff --git a/runtime/kernel.cpp b/runtime/kernel.cpp
+--- a/runtime/kernel.cpp
++++ b/runtime/kernel.cpp
+@@ -1198,14 +1198,17 @@
+ void dump_threads() {
+     Lock lk(kmutex);
+     static const char *st[] = {"ready", "running", "wait-sync", "sleep", "wait-arb", "dormant", "dead"};
++    int dead = 0;
+     for (auto &t : threads) {
++        if (t->status == TStatus::Dead) { dead++; continue; }  // (every finished worker stays listed: counted instead)
+         std::string w;
+         for (auto &o : t->wait_objs) w += " " + (o->name.empty() ? std::string("?") : o->name);
+-        if (t->status != TStatus::Dead && t->status != TStatus::Dormant) w += guest_backtrace(t.get());
+-        LOG("[thread %u] prio %d %s pc=%08x lr=%08x sp=%08x arb=%08x%s\n", t->id, t->priority, st[(int)t->status],
+-            t->cpu.pc, t->cpu.r[14], t->cpu.r[13], t->arb_addr, w.c_str());
++        if (t->status != TStatus::Dormant) w += guest_backtrace(t.get());
++        LOG("[thread %u] prio %d %s pc=%08x lr=%08x sp=%08x arb=%08x r0-r3 %08x %08x %08x %08x%s\n", t->id, t->priority,
++            st[(int)t->status], t->cpu.pc, t->cpu.r[14], t->cpu.r[13], t->arb_addr, t->cpu.r[0], t->cpu.r[1], t->cpu.r[2],
++            t->cpu.r[3], w.c_str());
+     }
+-    LOG("[threads] running %d, %zu deferred\n", running ? (int)running->id : -1, deferred_work.size());
++    LOG("[threads] running %d, %zu deferred, %d finished\n", running ? (int)running->id : -1, deferred_work.size(), dead);
+ }
+ 
+ // ---------------------------------------------------------------- boot
+diff --git a/runtime/core.cpp b/runtime/core.cpp
+--- a/runtime/core.cpp
++++ b/runtime/core.cpp
+@@ -293,13 +293,26 @@
+     return false;
+ }
+ 
+-void rt_add_dispatch_hook(u32 addr, void (*hook)(CPU *c)) {
++static std::mutex hooks_m;  // (adds from several threads: the profile, live CALLs, quick saves would take the same entry)
++
++static bool add_hook(u32 addr, void (*hook)(CPU *c)) {  // (hooks_m held)
+     const int n = hook_count;
+-    if (n == kHooks) FATAL("more than %d dispatch hooks\n", kHooks);
++    if (n == kHooks) return false;
+     hooks[n] = {addr, hook};
+     hook_count = n + 1;  // (published once the entry is in)
+     dcache_slot(addr) = nullptr;  // dispatches to it take the slow path from now on
+     rt_dispatch_gen++;            // and so do the indirect calls and jumps that kept it in their caches
++    return true;
++}
++
++void rt_add_dispatch_hook(u32 addr, void (*hook)(CPU *c)) {
++    std::lock_guard<std::mutex> lock(hooks_m);
++    if (!add_hook(addr, hook)) FATAL("more than %d dispatch hooks\n", kHooks);
++}
++
++bool rt_try_add_dispatch_hook(u32 addr, void (*hook)(CPU *c)) {
++    std::lock_guard<std::mutex> lock(hooks_m);
++    return add_hook(addr, hook);
+ }
+ 
+ u32 rt_guest_call(CPU *c, u32 fn, u32 a0, u32 a1, u32 a2, u32 a3) {
+diff --git a/runtime/rt.h b/runtime/rt.h
+--- a/runtime/rt.h
++++ b/runtime/rt.h
+@@ -81,4 +81,5 @@
+ // hooks (several may share an address). Direct calls are not dispatched, except calls to the functions a game's
+ // games/<title id>/dispatched.txt lists (tools/recomp/gen.py --dispatched).
+ void rt_add_dispatch_hook(u32 addr, void (*hook)(CPU *c));
++bool rt_try_add_dispatch_hook(u32 addr, void (*hook)(CPU *c));  // false (and nothing added) once all are taken
+ u32 rt_guest_call(CPU *c, u32 fn, u32 a0 = 0, u32 a1 = 0, u32 a2 = 0, u32 a3 = 0);  // fn's r0
+diff --git a/runtime/services/hid.cpp b/runtime/services/hid.cpp
+--- a/runtime/services/hid.cpp
++++ b/runtime/services/hid.cpp
+@@ -141,12 +141,11 @@
+     }
+     std::lock_guard<std::mutex> lock(live_call_m);
+     if (std::find(live_call_hooks.begin(), live_call_hooks.end(), k.hook) == live_call_hooks.end()) {
+-        if (live_call_hooks.size() >= 2) {  // (the runtime has 8 dispatch hooks in all, the profile's first)
++        if (!rt_try_add_dispatch_hook(k.hook, live_call_hook)) {  // (the runtime's dispatch hooks are shared, the profile's first)
+             LOG("[live] CALL: no more hooks (%08x)\n", k.hook);
+             return;
+         }
+         live_call_hooks.push_back(k.hook);
+-        rt_add_dispatch_hook(k.hook, live_call_hook);
+     }
+     live_calls.push_back(k);
+     LOG("[live] CALL %08x queued for the next call to %08x\n", k.fn, k.hook);
