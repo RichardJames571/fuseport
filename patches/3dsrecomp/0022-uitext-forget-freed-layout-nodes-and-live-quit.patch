@@ -1,0 +1,141 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -1918,6 +1918,7 @@
+             if (!live_text.empty()) type_text(live_text);  // (RECOMP_LIVE's TEXT: the game's own keyboard)
+             live_text.clear();
+             for (auto &n : live_keys) {
++                if (n == "@quit") { max_frames = frame_count ? frame_count : 1; continue; }  // (RECOMP_LIVE's QUIT: as RECOMP_FRAMES ends)
+                 SDL_Event ke{};
+                 ke.type = SDL_EVENT_KEY_DOWN;
+                 ke.key.scancode = SDL_GetScancodeFromName(n.c_str());
+diff --git a/runtime/services/hid.cpp b/runtime/services/hid.cpp
+--- a/runtime/services/hid.cpp
++++ b/runtime/services/hid.cpp
+@@ -269,6 +269,7 @@
+         live.partial.clear();
+         if (line == "DUMP") dump_threads();  // right away: the state of every thread in the log
+         else if (line == "GPUDUMP") gsp_request_dump();  // the next frame's GPU work (dump_<frame>, for gpu_replay)
++        else if (line == "QUIT") frontend_live_key("@quit");  // right away: the run ends at the next frame (as RECOMP_FRAMES)
+         else if (line.rfind("MEMDUMPNOW ", 0) == 0) dump_memory(("mem_" + line.substr(11)).c_str());  // right away
+         else if (line == "WINSHOTNOW") g_winshot_request = 1;  // right away: the window at the next frame
+         else if (line.rfind("MOUSEREL ", 0) == 0) {  // right away: mouse motion while aiming (window points)
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -366,6 +366,15 @@
+ // take it out / put it in (as the text's own update does, 0x540e3c / 0x540e74).
+ static std::mutex texts_m;
+ static std::set<u32> texts_off, texts_on, texts_hid;
++// each noted node's own vtable and drawable as they were when noted: a layout freed since (a battle that ended) leaves
++// its node addresses behind, and the memory is soon another object's; such a node is dropped, never acted on (calling
++// "its" drawable's virtuals there took other layouts' pictures out of the draw list: a later battle lost its HUD)
++struct TextId { u32 vt, drawable, root; };
++static std::map<u32, TextId> text_ids;
++// nodes dropped so, by their layout's root: not noted again while that root is followed (its tree is no longer what
++// was noted: walking it would note the new object in the node's place)
++static std::map<u32, u32> texts_dead;
++
+ static u32 text_fn, text_vt, pic_vt;  // "uitext <text update function> <text vtable> [<picture vtable>]"
+ static bool texts_dirty;
+ static u32 text_drawable_vt;
+@@ -394,7 +403,10 @@
+     u32 flag = 0;
+     u8 bit = 0;
+     auto drawable = [&](u32 node) -> u32 {
+-        const u32 d = node_drawable(node), vt = d ? r32(node) : 0;
++        const auto id = text_ids.find(node);
++        u32 d = node_drawable(node);
++        if (id == text_ids.end() || !d || r32(node) != id->second.vt || d != id->second.drawable) d = 0;  // (gone or reused)
++        const u32 vt = d ? r32(node) : 0;
+         flag = 0, bit = 0;
+         if (vt == text_vt && kernel::guest_readable(node, 0x7b8)) flag = node + 0x7b5, bit = 1;
+         else if (vt && vt == pic_vt && kernel::guest_readable(node, 0x270)) flag = node + 0x26c, bit = 4;
+@@ -403,7 +415,14 @@
+     // the drawable's own state at +0x1d: 1 = in the draw list, 2 = out (its +0xc / +0x10 calls check it themselves)
+     for (auto it = texts_off.begin(); it != texts_off.end();) {
+         const u32 node = *it, d = drawable(node);
+-        if (!d) { texts_hid.erase(node), it = texts_off.erase(it); continue; }
++        if (!d) {
++            if (const auto id = text_ids.find(node); id != text_ids.end()) {
++                LOG("[profile] uitext: %08x dropped (its layout is gone)\n", node);
++                texts_dead[node] = id->second.root;
++            }
++            texts_hid.erase(node), text_ids.erase(node), it = texts_off.erase(it);
++            continue;
++        }
+         if (g_mem[d + 0x1d] == 1) {
+             rt_guest_call(c, r32(r32(d) + 0xc), d);
+             if (flag) w8(flag, (u8)(g_mem[flag] & ~bit));
+@@ -418,11 +437,28 @@
+             if (flag) w8(flag, (u8)(g_mem[flag] | bit));
+             LOG("[profile] uitext: %08x shown\n", node);
+         }
++        if (!texts_off.count(node)) text_ids.erase(node);
+     }
+     texts_on.clear();
+ }
+ 
+ struct UiTopRoot { u32 root, vt; size_t rule; bool hidden = false; bool own = true; };  // (own: a kept layout's own flag to give back)
++// the noted nodes of layouts no longer followed (gone, or a new layout loaded where they were) forgotten, untouched
++// (called with ui_top_roots_m held: that lock, then texts_m, as ui_top_show takes them)
++static void forget_texts(const std::vector<UiTopRoot> &live) {
++    std::lock_guard<std::mutex> lock(texts_m);
++    std::map<u32, int> gone;  // (per root, for the log)
++    for (auto it = text_ids.begin(); it != text_ids.end();) {
++        const u32 root = it->second.root;
++        if (std::any_of(live.begin(), live.end(), [&](const UiTopRoot &u) { return u.root == root; })) { ++it; continue; }
++        texts_off.erase(it->first), texts_on.erase(it->first), texts_hid.erase(it->first);
++        it = text_ids.erase(it), gone[root]++;
++    }
++    std::erase_if(texts_dead, [&](const auto &e) {
++        return std::none_of(live.begin(), live.end(), [&](const UiTopRoot &u) { return u.root == e.second; });
++    });
++    for (auto &[root, n] : gone) LOG("[profile] uitext: %d noted pieces of layout %08x forgotten (it is gone)\n", n, root);
++}
+ struct UiNode { std::string file, node; float x, y, scale; bool hide = false; int cond = -1; float scale_y = 0; };  // (scale_y: 0 = scale)
+ // "uinode ... when <condition>": a node placed there while the condition holds, back where it was otherwise
+ struct UiLive { u32 root, vt, at; float x, y, sx, sy; const UiNode *rule; bool keep = false; };  // (keep: a "uitop ... keep" layout)
+@@ -1690,6 +1726,7 @@
+             // (a new layout where an old one was: the old one's entries go, so none of them acts on the new one)
+             std::erase_if(ui_top_roots, [&](const UiTopRoot &u) { return u.root == root; });
+             std::erase_if(ui_live, [&](const UiLive &l) { return l.root == root; });
++            forget_texts(ui_top_roots);  // (before the new one is followed: nothing noted under this root is its)
+             ui_top_roots.push_back({root, r32(root), (size_t)(&r - ui_tops.data())});
+         }
+         for (const UiNode *n : nodes) {
+@@ -1745,6 +1782,7 @@
+             std::lock_guard<std::mutex> lock(ui_top_roots_m);
+             std::erase_if(ui_top_roots, [&](const UiTopRoot &u) { return u.root == root; });
+             std::erase_if(ui_live, [&](const UiLive &l) { return l.root == root; });
++            forget_texts(ui_top_roots);
+         }
+         c->r[0] = result;
+         c->pc = c->r[14];
+@@ -1968,8 +2006,16 @@
+         // +0x1a4 says: noted here, and taken out / put back by text_hook as the game next updates them.
+         if (it.node != root && node_drawable(it.node)) {
+             std::lock_guard<std::mutex> lock(texts_m);
+-            if (!show) texts_dirty |= texts_off.insert(it.node).second, texts_on.erase(it.node);
+-            else if (texts_off.erase(it.node)) texts_on.insert(it.node), texts_dirty = true;
++            if (texts_dead.count(it.node)) {
++                // (dropped: left alone)
++            } else if (!show) {
++                texts_dirty |= texts_off.insert(it.node).second, texts_on.erase(it.node);
++                // (what it is when first noted, live in the tree; not noted again while it stays hidden, so memory
++                // reused under a layout freed but still followed is told apart, not taken for the node)
++                text_ids.emplace(it.node, TextId{r32(it.node), node_drawable(it.node), root});
++            } else if (texts_off.erase(it.node)) {
++                texts_on.insert(it.node), texts_dirty = true;
++            }
+         }
+         const bool visible = show && it.parent_visible && (g_mem[it.node + 0x170] & 1);
+         const u8 f = g_mem[it.node + 0x1a4];
+@@ -2045,6 +2091,7 @@
+             UiTopRoot &u = ui_top_roots[i];
+             if (!kernel::guest_readable(u.root, 0x1a8) || r32(u.root) != u.vt) {  // (gone with its layout)
+                 ui_top_roots.erase(ui_top_roots.begin() + i);
++                forget_texts(ui_top_roots);
+                 continue;
+             }
+             if (ui_tops[u.rule].hide < 0) {

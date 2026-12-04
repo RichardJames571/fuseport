@@ -11,6 +11,9 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
   texture when a pack image has lost it.
 - Shift+F12 also saves the next frame's drawing work (a `dump_<frame>` folder next to the game, about 140 MB) for
   replaying a drawing bug; F12 alone is unchanged.
+- Battles: the team view (LB / L1) and the radar could stay empty in a battle that came soon after another one. The
+  previous battle's hidden panels were still remembered after that battle ended, and once their memory was reused
+  the game's other pictures were taken off screen in their place; panels from a finished battle are now forgotten.
 
 ## 0.2.1
 
