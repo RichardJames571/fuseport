@@ -122,6 +122,46 @@ The 60 fps, texture pack, flight speed, skip intro and restore swords
 switches are also in the settings menu.
 
 
+Linux and Steam Deck
+--------------------
+
+  *************************************************************************
+  *  The Linux release is newer and LESS TESTED than the Windows one.     *
+  *  If something goes wrong, please report it on the project's GitHub    *
+  *  page (github.com/RichardJames571/fuseport/issues) with your          *
+  *  distribution (or "Steam Deck") and builder.log, without game files.  *
+  *************************************************************************
+
+The Linux release is the same builder as an AppImage
+(fuseport-v<version>-x64-linux.AppImage), and the same files as a .tar.gz.
+It needs Linux on x86-64 with a Vulkan driver; no Proton or Wine.
+
+  1. Put the AppImage in a folder of its own (for example ~/Games/fuseport),
+     make it executable (its file properties, or chmod +x) and run it.
+     Without AppImage support, unpack the .tar.gz and run ./FuseportBuilder.
+  2. The same four steps. The first build downloads the compiler once
+     (Zig, about 85 MB, from PyPI's file host, checked against a pinned
+     SHA-256) instead of llvm-mingw.
+  3. The game is built into the fuseport folder next to the AppImage:
+     start fuseport/fuseport.sh (or press Play). Saves are in
+     fuseport/save. builder.log and the downloaded tools are next to the
+     AppImage too.
+
+Steam Deck: build in Desktop Mode. Then, still in Desktop Mode, add
+fuseport/fuseport.sh to Steam (Steam, Games, "Add a Non-Steam Game to My
+Library", Browse) and play it from Game Mode; the controller works as an
+Xbox pad. The fuseport.desktop file in the fuseport folder shows the game
+with its icon in a file manager.
+
+Texture packs in .rar or .7z need 7-Zip (the 7zip or p7zip package) or
+bsdtar; a .zip or an unpacked folder always works. Saves are also found in
+the Flatpak versions of Azahar, Lime3DS and Citra.
+
+The AppImage updates itself like the Windows builder: the new AppImage
+replaces the old file, and the tools, the game and the saves next to it
+stay.
+
+
 Updating
 --------
 

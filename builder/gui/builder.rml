@@ -43,8 +43,10 @@
 				additions, 60 fps and texture packs.</p>
 				<div class="warn">
 					<div class="wicon">!</div>
-					<div class="grow"><b>Extremely experimental.</b> Everything in it is temporary: expect bugs,
+					<div class="grow" data-if="!linux"><b>Extremely experimental.</b> Everything in it is temporary: expect bugs,
 					crashes and changes, and keep backups of your saves.</div>
+					<div class="grow" data-if="linux"><b>Extremely experimental, and less tested on Linux.</b> Expect
+					bugs and crashes, keep backups of your saves, and please report problems on GitHub.</div>
 				</div>
 			</div>
 			<div class="card main">
@@ -141,7 +143,7 @@
 				<h1>Bring your save from Azahar or Citra</h1>
 				<p>Already playing on an emulator? Carry your progress over. A save that is already in fuseport is
 				backed up first, so nothing is lost.</p>
-				<p class="small">fuseport keeps its saves in fuseport\save, next to the game.</p>
+				<p class="small">fuseport keeps its saves in {{ save_dir }}, next to the game.</p>
 			</div>
 			<div class="card main">
 				<div class="ctitle">Your emulator save</div>
@@ -181,7 +183,7 @@
 				<h1>Ready to build</h1>
 				<p>The game is built here, on this PC: your dump is read, its code is translated to C and compiled.
 				The first build takes a while, many minutes on a slower PC; later builds only redo what changed.</p>
-				<p class="small" data-if="need_cc">The compiler it uses (llvm-mingw, about 170 MB) is downloaded first, once.</p>
+				<p class="small" data-if="need_cc">The compiler it uses ({{ cc_about }}) is downloaded first, once.</p>
 			</div>
 			<div class="card main">
 				<div class="ctitle">Your choices</div>
@@ -230,8 +232,10 @@
 				additions, 60 fps and texture packs.</p>
 				<div class="warn">
 					<div class="wicon">!</div>
-					<div class="grow"><b>Extremely experimental.</b> Everything in it is temporary: expect bugs,
+					<div class="grow" data-if="!linux"><b>Extremely experimental.</b> Everything in it is temporary: expect bugs,
 					crashes and changes, and keep backups of your saves.</div>
+					<div class="grow" data-if="linux"><b>Extremely experimental, and less tested on Linux.</b> Expect
+					bugs and crashes, keep backups of your saves, and please report problems on GitHub.</div>
 				</div>
 			</div>
 			<div class="card main">
@@ -249,7 +253,7 @@
 				<div class="sum">
 					<div class="sk">Save</div>
 					<div class="sv grow" data-if="save_done">{{ save_from }}</div>
-					<div class="sv grow dim" data-if="!save_done">Kept in fuseport\save</div>
+					<div class="sv grow dim" data-if="!save_done">Kept in {{ save_dir }}</div>
 					<button class="link small" data-class-off="busy" data-event-click="open_saves_page">Bring one over</button>
 				</div>
 				<div class="grow"/>
@@ -312,7 +316,7 @@
 		<div id="errlog" class="log" data-rml="log_rml"/>
 		<div class="row actions">
 			<button class="link" data-event-click="copy_log">{{ copied ? 'Copied' : 'Copy the details' }}</button>
-			<div class="hint grow">Also in builder.log, next to FuseportBuilder.exe.</div>
+			<div class="hint grow">Also in builder.log, {{ log_where }}.</div>
 			<button class="ghost" data-event-click="back">Back</button>
 			<button class="ghost" data-if="need_key != ''" data-event-click="build">Try again</button>
 			<button class="primary" data-if="need_key != ''" data-event-click="pick_key">Choose your {{ need_key }}</button>

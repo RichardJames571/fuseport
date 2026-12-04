@@ -8,6 +8,7 @@
 //   FUSEPORT_DEMO_PACK    1: a texture pack is installed
 //   FUSEPORT_DEMO_FAIL    1: the build fails while compiling
 //   FUSEPORT_DEMO_SPEED   how many times faster than the default pace (1)
+//   FUSEPORT_DEMO_LINUX   1: the window as the Linux builder words it (FuseportBuilder.cpp, linux_ui)
 #include "host.h"
 
 #include <SDL3/SDL.h>
@@ -73,6 +74,8 @@ void init() {
 }
 
 std::string root() { return g_root; }
+std::string app_dir() { return g_root; }
+std::string self() { return join(g_root, "FuseportBuilder.exe"); }
 std::string ui_dir() { return env("FUSEPORT_UI", FUSEPORT_UI_DIR); }
 std::string join(const std::string &dir, const std::string &rel) { return dir + "/" + rel; }
 

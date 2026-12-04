@@ -9,6 +9,14 @@ Things parked because they need the maintainer's say. Work continues on everythi
 - **60fps.** The game runs at 30fps by design. Options: find and patch the game's frame pacing and timestep (needs
   reverse engineering, may speed the game up if its logic is tied to frames), or frame interpolation in the runtime
   (general but can smear). Which to pursue first is a goal-level choice.
+- **Linux release (see `docs/linux.md`).** Built and checked in a container only; before publishing it: a build
+  machine with an old glibc (Ubuntu 22.04 or the Steam Runtime SDK), the python-build-standalone sum pinned (or
+  `BUNDLE_PYTHON=0`, relying on the player's python3), appimagetool pinned, a real-dump test on a Linux PC and a Steam
+  Deck, and whether `recomplauncher.json` should list a Linux setup (`builder/launcher_setup.sh`) once the launcher's
+  manifest format for several systems is known.
+- **Build path in the app.** The runtime keeps its source folder's path (`RECOMP_SOURCE_DIR`) in the executable; the
+  Linux release script replaces it with a neutral path, `scripts/build_release.sh` (Windows) does not yet, so the
+  Windows `fuseport.exe` holds the path of the folder it was built in.
 
 ## Decided
 

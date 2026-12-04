@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds the Linux demo of the builder's window (FuseportBuilder.cpp with builder/gui/host_demo.cpp): the same window
 # as FuseportBuilder.exe, but everything it would do is simulated, so it can be looked at and screenshotted on Linux.
-# It is not a builder: the real one is Windows only (scripts/build_release.sh).
+# It is not a builder: the real ones are made by scripts/build_release.sh (Windows) and scripts/build_release_linux.sh
+# (Linux, with builder/gui/host_linux.cpp). FUSEPORT_DEMO_LINUX=1 shows the window as the Linux builder words it.
 #
 #   scripts/build_builder_linux.sh [workdir]
 #

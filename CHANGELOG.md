@@ -4,6 +4,13 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
 ## Unreleased
 
+- **Linux (x86-64) and Steam Deck: a native release, LESS TESTED than the Windows one.** An AppImage of the builder
+  (`fuseport-v<version>-x64-linux.AppImage`, and the same files as a `.tar.gz`) does what the Windows builder does:
+  pick your game and update (encrypted dumps with your own boot9.bin), a texture pack, a save from Azahar / Citra
+  (Flatpak installs too), then Build. It downloads its compiler once (Zig, about 85 MB, pinned) and builds the game
+  into a `fuseport` folder next to the AppImage; `fuseport/fuseport.sh` starts it (on a Steam Deck, add that file to
+  Steam as a non-Steam game). No Proton needed. If anything goes wrong on Linux, please report it on GitHub (without
+  any game files).
 - Battle team list: the star beside a recruitable enemy's level is the game's star again (it was shown as a gamepad's
   A button).
 - Texture packs: the open sea is blue again with the 4K pack (it was black). Some pack images lost the colour under

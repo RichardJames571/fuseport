@@ -1,6 +1,7 @@
 // What FuseportBuilder.exe needs from the system, behind one small interface: files, running programs, downloads,
-// file pickers, the shell. host_win.cpp is the real one (Windows); host_demo.cpp is a stand-in for Linux that only
-// pretends (simulated downloads and builds, made-up paths), so the window can be looked at and screenshotted there.
+// file pickers, the shell. host_win.cpp is the real one on Windows, host_linux.cpp on Linux (FuseportBuilder in the
+// AppImage); host_demo.cpp is a stand-in for Linux that only pretends (simulated downloads and builds, made-up paths),
+// so the window can be looked at and screenshotted there.
 //
 // All text is UTF-8. Paths are full paths in the platform's own form (host::join builds them).
 #pragma once
@@ -65,7 +66,11 @@ private:
 
 // --- setup --------------------------------------------------------------------------------------------------------
 void init();                 // first thing in main (finds the release folder, COM on Windows)
-std::string root();          // the release folder (where FuseportBuilder.exe is)
+std::string root();          // the folder the builder writes to: the tools, the game, builder.log (Windows: the
+                             // release folder, where FuseportBuilder.exe is; Linux: the folder the AppImage is in)
+std::string app_dir();       // the release's own files, builder\ and version.txt: root() on Windows; on Linux the
+                             // folder FuseportBuilder is in (inside the AppImage, read-only, when run from one)
+std::string self();          // what starts the builder again after an update (FuseportBuilder.exe; the AppImage)
 std::string ui_dir();        // the window's files (builder\ui in the release)
 std::string join(const std::string &dir, const std::string &rel);  // rel written with '/'
 std::string file_name(const std::string &path);                    // the last part of a path
@@ -90,7 +95,7 @@ void open(const std::string &path_or_url);  // a folder in Explorer, a link in t
 
 // --- the tools ----------------------------------------------------------------------------------------------------
 // Downloads the zip at url, checks it against the SHA-256 want_sum (empty: logged instead of checked) and unpacks it
-// (the whole zip, or its folder inner) into final_dir. progress(got, total) reports the download (total 0 when the
+// (the whole zip, or its folder inner) into final_dir. (Windows and the demo: on Linux builder.py --fetch does this.) progress(got, total) reports the download (total 0 when the
 // size is not known). False with a reason in error if it did not work.
 bool fetch_zip(const std::string &url, const char *want_sum, const std::string &inner, const std::string &final_dir,
                const std::function<void(uint64_t, uint64_t)> &progress, Stop &stop, std::string &error);

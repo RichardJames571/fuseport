@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=fuseport builder
+Comment=Builds fuseport (Dragon Ball Fusions for PC) from your own copy of the game
+Exec=FuseportBuilder
+Icon=fuseport-builder
+Categories=Game;
+Terminal=false

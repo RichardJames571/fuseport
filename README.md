@@ -54,7 +54,29 @@ game's page. The launcher then handles updates, so the builder's own update chec
 The builder checks for new releases when it starts, updates itself and rebuilds only what changed, keeping your
 tools, game and saves. The full player guide ships in the zip as `README.txt` (`builder/README.txt` here).
 
-A native Linux release (AppImage, same builder) will follow once the Windows build is stable.
+### Linux and Steam Deck (less tested)
+
+The first Linux release comes with the next version (0.3.0 or later); until then this section describes what it will be.
+
+> **The Linux release is newer and LESS TESTED than the Windows one.** If something goes wrong, please
+> [open an issue](https://github.com/RichardJames571/fuseport/issues) with your distribution (or "Steam Deck") and
+> `builder.log` (no game files).
+
+A native build, no Proton or Wine. Linux x86-64 with a Vulkan driver, about 3 GB free; the Steam Deck works
+(build in Desktop Mode, play in Game Mode).
+
+1. Dump your game and update as above.
+2. Download `fuseport-v<version>-x64-linux.AppImage` from [Releases](https://github.com/RichardJames571/fuseport/releases)
+   into a folder of its own (for example `~/Games/fuseport`), make it executable (file properties, or
+   `chmod +x`) and run it. The same four steps follow. The first build downloads its compiler once (Zig, about
+   85 MB, checked against a pinned SHA-256). If your system cannot run AppImages, use the `.tar.gz` instead: unpack
+   it and run `./FuseportBuilder`.
+3. Play `fuseport/fuseport.sh` (or press Play in the builder). Saves live in `fuseport/save`. On a Steam Deck, add
+   `fuseport/fuseport.sh` to Steam as a non-Steam game (Desktop Mode: Steam, "Add a Non-Steam Game", Browse) and start
+   it from Game Mode; the controller works as an Xbox pad.
+
+The tools, the built game and `builder.log` go next to the AppImage, as they go next to `FuseportBuilder.exe` on
+Windows. More in `docs/linux.md`.
 
 ## Controls
 
@@ -96,6 +118,10 @@ for that name.
 
 Versions are `major.minor.patch` (the `VERSION` file, now 0.1.3; the next release is 0.2.0): the patch number goes up for fixes, the minor one
 for new features, and 1.0.0 is kept for a version that is complete and stable. Changes per version: `CHANGELOG.md`.
+
+`scripts/build_release_linux.sh [workdir]` makes the Linux release the same way (on the oldest distribution it should
+run on; see `docs/linux.md`): `fuseport-v<version>-x64-linux.AppImage` and `fuseport-v<version>-x64-linux.tar.gz`,
+both uploaded to the same GitHub release.
 
 For development, `scripts/build_windows.sh` cross-builds a full Windows build from Linux, and the game also runs on
 Linux.

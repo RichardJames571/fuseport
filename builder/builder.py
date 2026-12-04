@@ -1,6 +1,7 @@
 """Builds fuseport (Dragon Ball Fusions, single-screen edition) from the player's own dump, on the player's PC.
 
-Run by FuseportBuilder.exe with the bundled Python; can also be run by hand:
+Run by FuseportBuilder.exe with the bundled Python (on Linux by FuseportBuilder in the AppImage, with the Python in
+the AppImage or the system's python3); can also be run by hand:
 
     python builder.py --base <game .3ds/.cci> --update <update .cia> [--out <folder>] [--jobs N]
 
@@ -9,8 +10,9 @@ folder nor the current one is on sys.path and PYTHON* variables are ignored; thi
 library and puts 3dsrecomp's tools on sys.path itself, see run_tool. FuseportBuilder.exe runs it with -X utf8.)
 
 Steps: the dump's code and files are extracted (the update's code, the base game's RomFS), the code is translated to
-C (3dsrecomp's recompiler), the C is compiled into dof.dll with the bundled clang (llvm-mingw), and the game folder
-is put together next to fuseport.exe, with this edition's profile (one screen, HUD, 60 fps rules) and button prompts.
+C (3dsrecomp's recompiler), the C is compiled into dof.dll with the downloaded clang (llvm-mingw; on Linux into dof.so
+with Zig's clang), and the game folder is put together next to fuseport.exe (fuseport on Linux), with this edition's
+profile (one screen, HUD, 60 fps rules) and button prompts.
 Nothing leaves the PC. Everything derived from the dump stays in the output folder and the work folder.
 """
 import argparse
@@ -28,8 +30,19 @@ import subprocess
 import sys
 import time
 
+if sys.version_info < (3, 9):
+    print(f"BUILD FAILED: the builder needs Python 3.9 or newer (this is {sys.version.split()[0]})", flush=True)
+    sys.exit(1)
+
 HERE = os.path.dirname(os.path.abspath(__file__))  # the release's builder\ folder
 RELEASE = os.path.dirname(HERE)
+LINUX = sys.platform.startswith("linux")
+# where the builder writes (builder.log, the tools, the game): the release folder on Windows. On Linux the release's
+# files may be inside the AppImage, which cannot be written to: FuseportBuilder passes the folder the AppImage is in
+# as FUSEPORT_HOME (the same layout as on Windows, with the AppImage in place of FuseportBuilder.exe)
+HOME = os.path.abspath(os.environ.get("FUSEPORT_HOME") or RELEASE)
+MODULE = "dof.so" if LINUX else "dof.dll"  # the game's code, built on the player's PC
+APP_EXE = "fuseport.sh" if LINUX else "fuseport.exe"  # what the player starts (on Linux a script: see assemble)
 # 3dsrecomp's tools, patched for fuseport, as laid out by scripts/build_release.sh: builder\recomp\tools\extract.py and
 # ctrcrypto.py (which extract.py imports by plain name), and the recompiler package builder\recomp\tools\recomp\
 # (run as the module tools.recomp.gen, so builder\recomp\tools\__init__.py makes tools a package)
@@ -40,11 +53,11 @@ GAME = "dof"
 
 def private(msg):
     """The text with the player's own folder names taken out (players share builder.log when they report a
-    problem): their user folder becomes %USERPROFILE%."""
+    problem): their user folder becomes %USERPROFILE% (~ on Linux)."""
     home = os.path.expanduser("~")
     if len(home) > 3:
         for h in {home, home.replace("\\", "/")}:
-            msg = msg.replace(h, "%USERPROFILE%")
+            msg = msg.replace(h, "~" if LINUX else "%USERPROFILE%")
     return msg
 
 
@@ -52,7 +65,7 @@ def log_only(msg):
     """A line for builder.log alone (timings and the PC's basics: for finding what to make faster or more robust;
     it stays on this PC)."""
     try:
-        with open(os.path.join(RELEASE, "builder.log"), "a", encoding="utf-8") as f:
+        with open(os.path.join(HOME, "builder.log"), "a", encoding="utf-8") as f:
             f.write(private(msg) + "\n")
     except OSError:
         pass
@@ -60,7 +73,7 @@ def log_only(msg):
 
 def say(msg):
     print(msg, flush=True)
-    log_only(msg)  # (also in builder.log next to FuseportBuilder.exe, for help when something goes wrong)
+    log_only(msg)  # (also in builder.log next to FuseportBuilder.exe or the AppImage, for help when something goes wrong)
 
 
 STEP_TIMES = []  # (step name, seconds) of this run, for the summary at the end of builder.log
@@ -113,7 +126,7 @@ def pc_basics():
     """The few facts about the PC that decide how long a build takes, for builder.log."""
     import platform
     try:
-        free = shutil.disk_usage(RELEASE).free // 1000000000
+        free = shutil.disk_usage(HOME).free // 1000000000
     except OSError:
         free = -1
     return (f"# fuseport builder {version()} on {platform.system()} {platform.release()} ({platform.version()}), "
@@ -161,11 +174,23 @@ def key_args():
     for flag, name in (("--boot9", "boot9.bin"), ("--keys", "aes_keys.txt"), ("--seeddb", "seeddb.bin")):
         where = [os.path.join(KEYS[0], name)] if KEYS[0] else []
         where += [os.path.join(appdata, app, "sysdata", name) for app in ("Azahar", "Citra", "Lime3DS")] if appdata else []
+        where += [os.path.join(d, "sysdata", name) for d in linux_emu_dirs()]
         for p in where:
             if os.path.isfile(p):
                 args += [flag, p]
                 break
     return args
+
+
+def linux_emu_dirs():
+    """The emulators' user folders on Linux that extract.py does not look in itself: the Flatpak ones (Flathub's
+    Azahar, Lime3DS and Citra, which the Steam Deck's Discover installs) and Lime3DS's own. Empty elsewhere."""
+    if not LINUX:
+        return []
+    home = os.path.expanduser("~")
+    return [os.path.join(home, p) for p in (
+        ".var/app/org.azahar_emu.Azahar/data/azahar-emu", ".var/app/io.github.lime3ds.Lime3DS/data/lime3ds-emu",
+        ".var/app/org.citra_emu.citra/data/citra-emu", ".local/share/lime3ds-emu")]
 
 
 def add_key(path):
@@ -495,6 +520,16 @@ def clang_path(tools, cc=None):
         if not os.path.exists(cc):
             raise RuntimeError(f"no compiler at {cc}")
         return cc
+    if LINUX:
+        # Zig (its clang, with the C headers it brings: one download that works on any distribution, the Steam Deck
+        # too, where there is no compiler); the newest first, if an older one was left there
+        for d in sorted(glob.glob(os.path.join(tools, "zig-*")), reverse=True):
+            if os.path.isfile(os.path.join(d, "zig")):
+                return os.path.join(d, "zig")
+        p = os.environ.get("FUSEPORT_CC")
+        if p:
+            return p
+        raise RuntimeError("no compiler: the tools folder has no Zig (run the builder, which fetches it)")
     for name in ("x86_64-w64-mingw32-clang.exe", "x86_64-w64-mingw32-clang", "clang.exe", "clang"):
         # (the newest llvm-mingw first, if an older one was left there)
         for d in sorted(glob.glob(os.path.join(tools, "llvm-mingw*", "bin")), reverse=True) + [os.path.join(tools, "bin")]:
@@ -507,11 +542,27 @@ def clang_path(tools, cc=None):
     raise RuntimeError("no compiler: the tools folder has no llvm-mingw (run FuseportBuilder.exe, which fetches it)")
 
 
+def is_zig(cc):
+    return os.path.basename(cc) in ("zig", "zig.exe")
+
+
+def cc_cmd(cc, work):
+    """The compiler's command: Zig's clang is "zig cc", with its cache in the work folder (not the player's home)."""
+    if is_zig(cc):
+        os.environ["ZIG_GLOBAL_CACHE_DIR"] = os.environ["ZIG_LOCAL_CACHE_DIR"] = os.path.join(work, "zig-cache")
+        return [cc, "cc"]
+    return [cc]
+
+
 def compile_all(cc, gen_dir, obj_dir, jobs):
     srcs = sorted(glob.glob(os.path.join(gen_dir, "*.c")))
     flags = ["-O2", "-w", "-ffp-contract=off", "-fno-strict-aliasing", "-std=gnu11", "-DRECOMP_GAME_MODULE",
              "-I", os.path.join(HERE, "include"), "-I", gen_dir]
-    if not cc.endswith(("mingw32-clang.exe", "mingw32-clang")):
+    if LINUX:
+        # position-independent code for a shared object, for any x86-64 CPU (Zig would otherwise build for this PC's
+        # own CPU); Zig's clang adds no sanitizer checks then either
+        flags = (["-target", "x86_64-linux-gnu"] if is_zig(cc) else []) + ["-fPIC", "-fno-sanitize=all"] + flags
+    elif not cc.endswith(("mingw32-clang.exe", "mingw32-clang")):
         flags = ["--target=x86_64-w64-mingw32"] + flags
     # objects are redone when a source or a generated header it includes (guest.h) is newer, and all of them when the
     # flags, the compiler or a header of builder\include (cpu.h: the CPU struct the code is built against) change, as
@@ -542,6 +593,7 @@ def compile_all(cc, gen_dir, obj_dir, jobs):
                 t = max(t, os.path.getmtime(h))
         return t
 
+    cmd = cc_cmd(cc, os.path.dirname(obj_dir))
     todo = []
     for s in srcs:
         o = os.path.join(obj_dir, os.path.basename(s)[:-2] + ".o")
@@ -560,7 +612,7 @@ def compile_all(cc, gen_dir, obj_dir, jobs):
     def one(so):
         s, o = so
         ts = time.time()
-        r = subprocess.run([cc] + flags + ["-c", s, "-o", o + ".tmp"], capture_output=True, encoding="utf-8",
+        r = subprocess.run(cmd + flags + ["-c", s, "-o", o + ".tmp"], capture_output=True, encoding="utf-8",
                            errors="replace")
         if r.returncode:
             first = next((ln for ln in r.stderr.splitlines() if "error" in ln), r.stderr.strip()[:300])
@@ -586,21 +638,30 @@ def compile_all(cc, gen_dir, obj_dir, jobs):
 def link(cc, objs, dll, work):
     # linked in the work folder under its own name (a DLL keeps the name it was linked as), then moved into place
     tmp = os.path.join(work, os.path.basename(dll))
-    args = ["-shared", "-fuse-ld=lld", "-o", tmp] + objs + [
-        os.path.join(HERE, "game_module.def"), os.path.join(HERE, "lib", "libfuseport.dll.a")]
-    if not cc.endswith(("mingw32-clang.exe", "mingw32-clang")):
-        args.insert(0, "--target=x86_64-w64-mingw32")
+    if LINUX:
+        # a shared object that needs nothing but the runtime's symbols, which the fuseport executable exports
+        # (-rdynamic) and the dynamic loader finds there when the executable loads it: no C library of its own, so it
+        # does not depend on this PC's glibc either
+        args = (["-target", "x86_64-linux-gnu"] if is_zig(cc) else []) + [
+            "-shared", "-nostdlib", "-Wl,--allow-shlib-undefined", "-Wl,-z,undefs", "-o", tmp] + objs
+    else:
+        args = ["-shared", "-fuse-ld=lld", "-o", tmp] + objs + [
+            os.path.join(HERE, "game_module.def"), os.path.join(HERE, "lib", "libfuseport.dll.a")]
+        if not cc.endswith(("mingw32-clang.exe", "mingw32-clang")):
+            args.insert(0, "--target=x86_64-w64-mingw32")
     # A response file (the command line could pass Windows' 32767 characters): UTF-8, which clang reads it as, with
     # forward slashes and every argument quoted, which reads the same with the Windows and the GNU quoting rules
     # (no Windows path holds a '"'). clang hands lld its own response file in turn.
     rsp = os.path.join(work, "link.rsp")
     with open(rsp, "w", encoding="utf-8") as f:
         f.write("\n".join('"' + a.replace("\\", "/") + '"' for a in args) + "\n")
-    r = subprocess.run([cc, "@" + rsp], capture_output=True, encoding="utf-8", errors="replace")
+    r = subprocess.run(cc_cmd(cc, work) + ["@" + rsp], capture_output=True, encoding="utf-8", errors="replace")
     if r.returncode:
-        raise RuntimeError("linking dof.dll failed:\n" + r.stderr[-3000:])
+        raise RuntimeError(f"linking {MODULE} failed:\n" + r.stderr[-3000:])
     os.replace(tmp, dll)
     os.remove(rsp)
+    if is_zig(cc):  # (Zig keeps a copy of every object in its cache: the build folder's obj has them already)
+        shutil.rmtree(os.path.join(work, "zig-cache"), ignore_errors=True)
 
 
 def assemble(out, game_dir):
@@ -620,14 +681,40 @@ def assemble(out, game_dir):
     shutil.rmtree(u, ignore_errors=True)
     if os.path.isdir(os.path.join(HERE, "hud")):
         shutil.copytree(os.path.join(HERE, "hud"), u)
-    for name in os.listdir(os.path.join(HERE, "app")):  # fuseport.exe and its DLLs
-        shutil.copy(os.path.join(HERE, "app", name), os.path.join(out, name))
+    for name in os.listdir(os.path.join(HERE, "app")):  # fuseport.exe and its DLLs (Linux: fuseport, lib/, fuseport.sh)
+        src = os.path.join(HERE, "app", name)
+        if os.path.isdir(src):
+            shutil.rmtree(os.path.join(out, name), ignore_errors=True)
+            shutil.copytree(src, os.path.join(out, name))
+        else:
+            shutil.copy(src, os.path.join(out, name))  # (with its mode: the programs stay executable)
+    if LINUX:
+        linux_launchers(out)
     # this edition's defaults for a new player (the settings menu changes them; a player's own settings stay)
     settings = os.path.join(out, "save", TITLE, "settings.ini")
     if not os.path.exists(settings):
         os.makedirs(os.path.dirname(settings), exist_ok=True)
         with open(settings, "w", encoding="utf-8") as f:
             f.write("fps60=1\noutlines=0\n")
+
+
+def linux_launchers(out):
+    """Linux: fuseport.sh starts the game from its own folder (saves and textures are found from there, as on Windows,
+    where the builder starts fuseport.exe in that folder), and fuseport.desktop shows it with its icon in a file
+    manager or, copied to ~/.local/share/applications, in the menu. On a Steam Deck, add fuseport.sh to Steam as a
+    non-Steam game to play it in Game Mode."""
+    for name in ("fuseport", APP_EXE):
+        p = os.path.join(out, name)
+        if os.path.exists(p):
+            os.chmod(p, os.stat(p).st_mode | 0o755)
+    icon = os.path.join(out, "fuseport.png")
+    with open(os.path.join(out, "fuseport.desktop"), "w", encoding="utf-8") as f:
+        # (absolute paths, as a .desktop file needs: written again by every build, so after moving the folder,
+        # build once or start fuseport.sh itself)
+        f.write("[Desktop Entry]\nType=Application\nName=fuseport\nComment=Dragon Ball Fusions, built from your own "
+                f"copy\nExec=\"{os.path.join(out, APP_EXE)}\"\nPath={out}\n"
+                + (f"Icon={icon}\n" if os.path.exists(icon) else "") + "Categories=Game;\nTerminal=false\n")
+    os.chmod(os.path.join(out, "fuseport.desktop"), 0o755)
 
 
 # --- updates: the newest release on GitHub (its zip, checked against the SHA-256 GitHub gives for it) ---------------
@@ -659,20 +746,59 @@ def launcher_managed():
     """Whether RecompLauncher installed this release (it starts us with RECOMPLAUNCHER=1, and keeps its recompdata
     folder in the release folder). It installs and updates the game itself, so this release never replaces itself
     then: a self-update would put files under the launcher and break its version tracking."""
-    return os.environ.get("RECOMPLAUNCHER") == "1" or os.path.isdir(os.path.join(RELEASE, "recompdata"))
+    return os.environ.get("RECOMPLAUNCHER") == "1" or os.path.isdir(os.path.join(HOME, "recompdata"))
+
+
+def appimage():
+    """Linux: the AppImage this builder runs from (the AppImage runtime sets APPIMAGE, FuseportBuilder passes it on),
+    or None for an unpacked release folder."""
+    p = os.environ.get("APPIMAGE") if LINUX else None
+    return p if p and os.path.isfile(p) else None
+
+
+def release_kind():
+    """What this copy updates itself from: the Windows zip, the Linux AppImage or the Linux .tar.gz (the same files as
+    the AppImage, unpacked into a folder)."""
+    return "AppImage" if appimage() else "Linux .tar.gz" if LINUX else "Windows zip"
+
+
+def wanted_asset(name):
+    name = name.lower()  # (fuseport-0.1.0-windows.zip; from 0.1.1 fuseport-v0.1.1-x64-windows.zip; on Linux
+    if "source" in name:  # fuseport-v0.2.0-x64-linux.AppImage and fuseport-v0.2.0-x64-linux.tar.gz)
+        return False
+    if not LINUX:
+        return name.endswith(".zip") and "windows" in name
+    return "linux" in name and name.endswith(".appimage" if appimage() else ".tar.gz")
+
+
+def urlopen(req, timeout):
+    """urllib's urlopen, also where Python's own idea of the certificates is not where this Linux keeps them (a Python
+    built elsewhere, as the one in the AppImage is, looks in one place only)."""
+    import ssl
+    import urllib.request
+    ctx = None
+    if LINUX:
+        paths = ssl.get_default_verify_paths()
+        if not (paths.cafile and os.path.isfile(paths.cafile)) and not (paths.capath and os.path.isdir(paths.capath)
+                                                                       and os.listdir(paths.capath)):
+            for f in ("/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem",
+                      "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem", "/etc/ssl/cert.pem"):
+                if os.path.isfile(f):
+                    ctx = ssl.create_default_context(cafile=f)
+                    break
+    return urllib.request.urlopen(req, timeout=timeout, context=ctx)
 
 
 def latest():
     import urllib.request
     req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/latest",
                                  headers={"Accept": "application/vnd.github+json", "User-Agent": "fuseport-builder"})
-    with urllib.request.urlopen(req, timeout=15) as r:
+    with urlopen(req, timeout=15) as r:
         rel = json.load(r)
     for asset in rel.get("assets", []):
-        name = asset["name"].lower()  # (fuseport-0.1.0-windows.zip; from 0.1.1 fuseport-v0.1.1-x64-windows.zip)
-        if name.endswith(".zip") and "windows" in name and "source" not in name:
+        if wanted_asset(asset["name"]):
             return rel["tag_name"], asset
-    raise RuntimeError("the newest release has no Windows zip")
+    raise RuntimeError(f"the newest release has no {release_kind()}")
 
 
 def check_update():
@@ -694,8 +820,50 @@ def check_update():
     return 0
 
 
-def self_update():
+def download(url, path, timeout=60, report=None):
+    """url into path; report(got, total) as it comes."""
     import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": "fuseport-builder"})
+    with urlopen(req, timeout=timeout) as r, open(path, "wb") as f:
+        total = int(r.headers.get("Content-Length") or 0)
+        got = 0
+        while True:
+            b = r.read(1 << 20)
+            if not b:
+                break
+            f.write(b)
+            got += len(b)
+            if report:
+                report(got, total)
+    if total and got != total:
+        raise RuntimeError("the download was cut off")
+
+
+def self_update_appimage(tag, asset):
+    """Linux: the new AppImage in place of this one (a running AppImage can be replaced: it keeps reading the old file
+    until it ends). The folder next to it, with the tools, the game and the saves, is not touched."""
+    target = appimage()
+    tmp = os.path.join(os.path.dirname(target), ".fuseport-update.AppImage")
+    try:
+        say(f"Downloading {tag} ({asset['size'] // 1000000} MB)...")
+        download(asset["browser_download_url"], tmp)
+        want = (asset.get("digest") or "").removeprefix("sha256:").lower()
+        got = sha256(tmp)
+        if want and want != got:
+            raise RuntimeError(f"the download is damaged (SHA-256 {got}, expected {want})")
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, target)
+    except Exception as e:
+        say(f"The update failed: {e}")
+        return 1
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+    say(f"Updated to {tag}. The game is rebuilt next (only what changed).")
+    return 0
+
+
+def self_update():
     import zipfile
     if launcher_managed():
         say("RecompLauncher installed this copy and keeps it up to date: update it there.")
@@ -705,6 +873,8 @@ def self_update():
     except Exception as e:
         say(f"Could not reach GitHub: {e}")
         return 1
+    if appimage():
+        return self_update_appimage(tag, asset)
     say(f"Downloading {tag} ({asset['size'] // 1000000} MB)...")
     # (unpacked inside the release folder, so on its drive: what is put in place is moved, not copied)
     tmp = os.path.join(RELEASE, "update.tmp")
@@ -714,22 +884,23 @@ def self_update():
             raise RuntimeError(f"the folder {tmp} is left from an earlier update and cannot be removed: delete it (or "
                                "restart the PC) and try again")
         os.makedirs(tmp)
-        zpath = os.path.join(tmp, "release.zip")
-        req = urllib.request.Request(asset["browser_download_url"], headers={"User-Agent": "fuseport-builder"})
-        with urllib.request.urlopen(req, timeout=60) as r, open(zpath, "wb") as f:
-            shutil.copyfileobj(r, f, 1 << 20)
+        zpath = os.path.join(tmp, "release.tar.gz" if LINUX else "release.zip")
+        download(asset["browser_download_url"], zpath)
         want = (asset.get("digest") or "").removeprefix("sha256:").lower()
         got = sha256(zpath)
         if want and want != got:
             raise RuntimeError(f"the download is damaged (SHA-256 {got}, expected {want})")
         unpacked = os.path.join(tmp, "files")
-        with zipfile.ZipFile(zpath) as z:
-            z.extractall(unpacked)
+        if LINUX:
+            unpack_tar(zpath, unpacked)
+        else:
+            with zipfile.ZipFile(zpath) as z:
+                z.extractall(unpacked)
         tops = os.listdir(unpacked)
         top = os.path.join(unpacked, tops[0]) if len(tops) == 1 and os.path.isdir(os.path.join(unpacked, tops[0])) \
             else unpacked
         if not os.path.exists(os.path.join(top, "builder", "builder.py")):
-            raise RuntimeError("the release zip does not hold a builder folder")
+            raise RuntimeError("the release does not hold a builder folder")
         # the player's last chosen files (FuseportBuilder.exe's builder\last.txt) go along into the new builder folder
         last = os.path.join(RELEASE, "builder", "last.txt")
         if os.path.exists(last):
@@ -809,6 +980,69 @@ def pack_status(out):
     return 0
 
 
+def unpack_tar(path, dst):
+    """A .tar.gz / .tar.xz unpacked into dst (only into it: no links or paths out of it)."""
+    import tarfile
+    with tarfile.open(path) as t:
+        if hasattr(tarfile, "data_filter"):
+            t.extractall(dst, filter="data")
+        else:
+            t.extractall(dst)
+
+
+def fetch_tool(url, want, inner, dest):
+    """--fetch (Linux, for FuseportBuilder and builder/launcher_setup.sh): a tool's archive from url, checked against
+    the SHA-256 want (empty: logged instead), unpacked (the whole of it, or its folder inner) into dest. Prints
+    "fetch <bytes> <total>" lines while it downloads; nothing is left half there if it fails."""
+    import zipfile
+    tools = os.path.dirname(os.path.abspath(dest))
+    os.makedirs(tools, exist_ok=True)
+    part, tmp = os.path.join(tools, "download.part"), os.path.join(tools, "unpack.tmp")
+    log_only(f"  downloading {url}")
+    last = [0.0]
+
+    def report(got, total):
+        now = time.time()
+        if now - last[0] >= 0.2 or got == total:
+            last[0] = now
+            print(f"fetch {got} {total}", flush=True)
+    try:
+        t0 = time.time()
+        download(url, part, report=report)
+        log_only(f"  # downloaded {os.path.getsize(part) // 1000000} MB in {time.time() - t0:.0f} s")
+        got, want = sha256(part), re.sub(r"[^0-9a-f]", "", (want or "").lower())
+        if want and got != want:
+            raise RuntimeError(f"the download is not the expected file (SHA-256 {got})")
+        if not want:
+            log_only(f"  SHA-256 {got}")
+        shutil.rmtree(tmp, ignore_errors=True)
+        if zipfile.is_zipfile(part):
+            with zipfile.ZipFile(part) as z:  # (a zip keeps the files' modes, which extract() does not set)
+                for info in z.infolist():
+                    p = z.extract(info, tmp)
+                    mode = info.external_attr >> 16
+                    if mode & 0o111 and not info.is_dir():
+                        os.chmod(p, 0o755)
+        else:
+            unpack_tar(part, tmp)
+        src = os.path.join(tmp, inner) if inner else tmp
+        if not os.path.isdir(src):
+            raise RuntimeError(f"{inner} is not in the download")
+        for exe in ("zig",):  # (in case the archive did not keep its mode)
+            if os.path.isfile(os.path.join(src, exe)):
+                os.chmod(os.path.join(src, exe), 0o755)
+        shutil.rmtree(dest, ignore_errors=True)
+        os.replace(src, dest)
+    except Exception as e:
+        say(f"Could not download it: {e}")
+        return 1
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(part)
+        shutil.rmtree(tmp, ignore_errors=True)
+    return 0
+
+
 def unpack_archive(src, dst):
     """A .rar or .7z unpacked into dst: by Windows' own tar.exe (libarchive reads both), or by 7-Zip if that is
     installed and tar cannot."""
@@ -822,7 +1056,8 @@ def unpack_archive(src, dst):
             if base:
                 tools.append([os.path.join(base, "7-Zip", "7z.exe"), "x", "-y", "-o" + dst, src])
     else:
-        tools += [["bsdtar", "-xf", src, "-C", dst], ["7z", "x", "-y", "-o" + dst, src]]
+        tools += [["bsdtar", "-xf", src, "-C", dst], ["7z", "x", "-y", "-o" + dst, src], ["7zz", "x", "-y", "-o" + dst, src],
+                  ["unar", "-q", "-f", "-o", dst, src]]
     for cmd in tools:
         if os.path.isabs(cmd[0]) and not os.path.exists(cmd[0]):
             continue
@@ -838,6 +1073,9 @@ def unpack_archive(src, dst):
         os.makedirs(dst, exist_ok=True)
     for t in tried:
         log_only("# unpacking: " + t)
+    if LINUX:
+        raise RuntimeError("could not unpack it (install 7-Zip, the 7zip or p7zip package, or bsdtar, and try again, or "
+                           "unpack it yourself and choose the folder)")
     raise RuntimeError("could not unpack it (install 7-Zip from 7-zip.org and try again, or unpack it yourself and "
                        "choose the folder)")
 
@@ -913,6 +1151,7 @@ def find_saves():
             roots += [os.path.join(base, n) for n in ("Azahar", "Citra", "Lime3DS", "Lime3DS-Next", "citra-emu")]
     home = os.path.expanduser("~")
     roots += [os.path.join(home, p) for p in (".local/share/azahar-emu", ".local/share/citra-emu", "Documents/Azahar")]
+    roots += linux_emu_dirs()  # (Flatpak installs on Linux)
     found = []
     for r in roots:
         for d in glob.glob(os.path.join(glob.escape(r), "**", "title", "00040000", TITLE[8:], "data", "*"), recursive=True):
@@ -981,7 +1220,7 @@ def is_current(out):
     try:
         with open(os.path.join(out, "build", "built.json")) as f:
             stamp = json.load(f)
-        return stamp == build_stamp() and os.path.exists(os.path.join(out, GAME + ".dll")) and \
+        return stamp == build_stamp() and os.path.exists(os.path.join(out, MODULE)) and \
             extracted(os.path.join(out, "games", GAME))
     except (OSError, ValueError):
         return False
@@ -1009,13 +1248,17 @@ def main():
     ap.add_argument("--pack-status", action="store_true", help="say whether a texture pack is installed (exit 0 if so)")
     ap.add_argument("--find-saves", action="store_true", help="list the emulators' saves of the game on this PC")
     ap.add_argument("--import-save", metavar="FOLDER", help="copy a save (a folder of .jprm files) into the game")
-    ap.add_argument("--out", default=os.path.join(RELEASE, "fuseport"), help="where the game goes")
-    ap.add_argument("--tools", default=os.path.join(RELEASE, "tools"), help="where llvm-mingw is")
-    ap.add_argument("--cc", help="the compiler (x86_64-w64-mingw32-clang.exe); found in --tools if not given")
+    ap.add_argument("--out", default=os.path.join(HOME, "fuseport"), help="where the game goes")
+    ap.add_argument("--tools", default=os.path.join(HOME, "tools"), help="where llvm-mingw (Linux: Zig) is")
+    ap.add_argument("--cc", help="the compiler (x86_64-w64-mingw32-clang.exe; Linux: zig); found in --tools if not given")
+    ap.add_argument("--fetch", nargs=4, metavar=("URL", "SHA256", "INNER", "DEST"),
+                    help="Linux: download a tool's archive, check it and unpack it (its folder INNER, or all if '') to DEST")
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 1))
     ap.add_argument("--prepare", action="store_true",
                     help="RecompLauncher's setup step: no questions, progress lines, nothing done if already built")
     a = ap.parse_args()
+    if a.fetch:
+        return fetch_tool(*a.fetch)
     if a.check_update:
         return check_update()
     if a.self_update:
@@ -1075,8 +1318,8 @@ def main():
         cc = clang_path(os.path.abspath(a.tools), a.cc and os.path.abspath(a.cc))
         log_only(f"# compiler: {tool_version(cc)}")
         objs = compile_all(cc, os.path.join(work, "gen"), os.path.join(work, "obj"), a.jobs)
-        step(4, 5, "Linking dof.dll")
-        link(cc, objs, os.path.join(out, GAME + ".dll"), work)
+        step(4, 5, f"Linking {MODULE}")
+        link(cc, objs, os.path.join(out, MODULE), work)
         step(5, 5, "Putting the game folder together")
         assemble(out, game_dir)
         with open(os.path.join(work, "built.json"), "w") as f:
@@ -1096,7 +1339,7 @@ def main():
     log_summary(t0, "done")
     if PROGRESS[0]:
         print("progress 1 Built", flush=True)
-    say(f"\nDone in {int(time.time() - t0) // 60} min. The game is in {out}: start fuseport.exe.")
+    say(f"\nDone in {int(time.time() - t0) // 60} min. The game is in {out}: start {APP_EXE}.")
     say("(The build folder in it can be deleted to save space; keeping it makes the next build faster.)")
     return 0
 

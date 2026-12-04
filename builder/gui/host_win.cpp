@@ -57,6 +57,8 @@ void init() {
 }
 
 std::string root() { return narrow(g_root); }
+std::string app_dir() { return root(); }
+std::string self() { return join(root(), "FuseportBuilder.exe"); }
 std::string ui_dir() { return join(root(), "builder/ui"); }
 
 std::string join(const std::string &dir, const std::string &rel) {

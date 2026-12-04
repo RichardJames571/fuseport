@@ -8,14 +8,17 @@
 // from an emulator (both done by builder.py too). No game data is downloaded or sent anywhere: the dump is read on
 // this PC and the game is built here.
 //
-// Everything that touches the system goes through gui/host.h: gui/host_win.cpp on Windows, gui/host_demo.cpp for the
-// Linux build that only pretends (to look at the window and take screenshots; FUSEPORT_DEMO).
+// Everything that touches the system goes through gui/host.h: gui/host_win.cpp on Windows, gui/host_linux.cpp on Linux
+// (FuseportBuilder in the AppImage: Python is the AppImage's own or the system's python3, the compiler is Zig, and
+// builder.py downloads it), gui/host_demo.cpp for the Linux build that only pretends (to look at the window and take
+// screenshots; FUSEPORT_DEMO).
 //
 // Threads: the window runs on the main thread and never waits for anything slow. Downloads and builder.py run on
 // worker threads, which hand every change for the window back to the main thread with post() (and wake it with an
 // SDL event); the window's state (the data model "b") is only ever touched on the main thread.
 //
-// Built from Linux: scripts/build_release.sh (Windows), scripts/build_builder_linux.sh (the demo).
+// Built from Linux: scripts/build_release.sh (Windows), scripts/build_release_linux.sh (Linux),
+// scripts/build_builder_linux.sh (the demo).
 #include "gui/host.h"
 
 #include <RmlUi/Core.h>
@@ -48,8 +51,14 @@
 #include <memory>
 #include <thread>
 
+// the real Linux builder (not the demo, which pretends to be the Windows one unless FUSEPORT_DEMO_LINUX is set)
+#if !defined(_WIN32) && !defined(FUSEPORT_DEMO)
+#define LINUX_HOST 1
+#endif
+
 // Pinned tools. A sum left empty is logged instead of checked (filled in once a download has been verified; it may
 // be written in groups separated by spaces, which are ignored).
+#ifndef LINUX_HOST
 static const char *PY_URL = "https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip";
 static const char *PY_SHA256 = "8d3f33be9eb810f2 3c102f08475af285 4e50484b8e4e0627 5e937be61ce3d2fb";
 static const char *PY_DIR = "python-3.12.8";  // (a new version goes into a folder of its own)
@@ -57,6 +66,30 @@ static const char *CC_URL =
     "https://github.com/mstorsjo/llvm-mingw/releases/download/20241217/llvm-mingw-20241217-msvcrt-x86_64.zip";
 static const char *CC_SHA256 = "8bbdec3b424c7e54 0bd47f3526c8f395 0c3066e0c8919752 869211c9a513396e";
 static const char *CC_DIR = "llvm-mingw-20241217-msvcrt-x86_64";  // the zip's top folder
+static const char *CC_INNER = CC_DIR;
+#else
+// Linux: no Python to fetch (the AppImage's own, else the system's python3). The compiler is Zig (its clang, with the C
+// headers it brings, in one static program that runs on any distribution, the Steam Deck too), as its PyPI package
+// (a zip; the same Zig as ziglang.org's, at a pinned address and SHA-256); builder.py --fetch downloads it.
+// (PyPI's address by name, which it redirects to the file's own)
+static const char *CC_URL =
+    "https://files.pythonhosted.org/packages/py3/z/ziglang/"
+    "ziglang-0.14.1-py3-none-manylinux_2_12_x86_64.manylinux2010_x86_64.musllinux_1_1_x86_64.whl";
+static const char *CC_SHA256 = "6eb9d4d759b292c8 3810dbee2e9e8e3f bfbf01d864e6e981 1bae711fd74e1c2f";
+static const char *CC_DIR = "zig-0.14.1";
+static const char *CC_INNER = "ziglang";  // (the zip's folder with zig and its lib)
+#endif
+
+// what differs on the window between Windows and Linux (the demo shows the Linux one with FUSEPORT_DEMO_LINUX=1)
+#ifdef LINUX_HOST
+static bool linux_ui() { return true; }
+#elif defined(FUSEPORT_DEMO)
+static bool linux_ui() { return getenv("FUSEPORT_DEMO_LINUX") != nullptr; }
+#else
+static bool linux_ui() { return false; }
+#endif
+static const char *cc_about() { return linux_ui() ? "Zig's clang, about 85 MB" : "llvm-mingw, about 170 MB"; }
+static const char *module_name() { return linux_ui() ? "dof.so" : "dof.dll"; }
 
 // the texture pack the Texture pack tab points to (it is not ours: the player downloads it from its page)
 static const char *PACK_URL = "https://videogamemods.com/dbfusions/dragon-ball-fusions/mods/dragon-ball-fusions-4k-textures";
@@ -64,9 +97,38 @@ static const char *PACK_URL = "https://videogamemods.com/dbfusions/dragon-ball-f
 // the window's size at 100% display scale, and the smallest it can be made (in dp: scaled with the display)
 static const int WIN_W = 980, WIN_H = 640, MIN_W = 860, MIN_H = 600;
 
+// rel: in the folder the builder writes to (the tools, the game, builder.log); res: the release's own files (builder\,
+// version.txt). The same folder on Windows; on Linux the first is the folder the AppImage is in, the second inside it.
 static std::string rel(const std::string &r) { return host::join(host::root(), r); }
+static std::string res(const std::string &r) { return host::join(host::app_dir(), r); }
+#ifndef LINUX_HOST
 static std::string python() { return rel(std::string("tools/") + PY_DIR + "/python.exe"); }
 static std::string compiler() { return rel(std::string("tools/") + CC_DIR + "/bin/x86_64-w64-mingw32-clang.exe"); }
+static std::string game_exe() { return rel("fuseport/fuseport.exe"); }
+#else
+// FUSEPORT_PYTHON, else the AppImage's own Python (scripts/build_release_linux.sh puts one in when it can), else the
+// system's python3 (builder.py needs 3.9 or newer, and says so)
+static std::string python() {
+    static const std::string found = [] {
+        if (const char *p = getenv("FUSEPORT_PYTHON")) return std::string(p);
+        const std::string own = res("python/bin/python3");
+        if (host::exists(own)) return own;
+        const char *path = getenv("PATH");
+        std::string dirs = path ? path : "/usr/bin:/bin";
+        for (size_t at = 0; at <= dirs.size();) {
+            size_t end = dirs.find(':', at);
+            if (end == std::string::npos) end = dirs.size();
+            const std::string d = dirs.substr(at, end - at);
+            if (!d.empty() && host::exists(d + "/python3")) return d + "/python3";
+            at = end + 1;
+        }
+        return std::string("/usr/bin/python3");
+    }();
+    return found;
+}
+static std::string compiler() { return rel(std::string("tools/") + CC_DIR + "/zig"); }
+static std::string game_exe() { return rel("fuseport/fuseport.sh"); }
+#endif
 
 // --- text helpers -------------------------------------------------------------------------------------------------
 static std::string trim(const std::string &s) {
@@ -244,7 +306,7 @@ static void work(std::function<void()> fn) { std::thread(std::move(fn)).detach()
 // prints goes to on_line, cleaned up
 static int builder(const std::vector<std::string> &args, const std::function<void(const std::string &)> &on_line,
                    host::Stop &stop) {
-    std::vector<std::string> cmd = {python(), "-X", "utf8", "-u", rel("builder/builder.py")};
+    std::vector<std::string> cmd = {python(), "-X", "utf8", "-u", res("builder/builder.py")};
     cmd.insert(cmd.end(), args.begin(), args.end());
     const Uint64 t0 = SDL_GetTicks();
     const int r = host::run(cmd, host::root(), [&](const std::string &l) { on_line(clean(l)); }, stop);
@@ -259,9 +321,12 @@ static int builder(const std::vector<std::string> &args, const std::function<voi
 static void ignore(const std::string &) {}
 
 // --- the files chosen last time: builder\last.txt (UTF-8, the game's on the first line, the update's on the second) -
+// (last.txt next to the AppImage on Linux: the builder folder is inside it)
+static std::string last_file() { return host::app_dir() == host::root() ? rel("builder/last.txt") : rel("last.txt"); }
+
 static std::vector<std::string> read_last() {
     std::vector<std::string> lines;
-    FILE *f = host::open_file(rel("builder/last.txt"), "rb");
+    FILE *f = host::open_file(last_file(), "rb");
     if (!f) return lines;
     std::string data(65536, '\0');
     data.resize(fread(&data[0], 1, data.size(), f));
@@ -277,7 +342,7 @@ static std::vector<std::string> read_last() {
 }
 
 static void write_last() {
-    FILE *f = host::open_file(rel("builder/last.txt"), "wb");
+    FILE *f = host::open_file(last_file(), "wb");
     if (!f) return;
     const std::string data = ui.game + "\r\n" + ui.update + "\r\n";
     fwrite(data.data(), 1, data.size(), f);
@@ -336,7 +401,7 @@ static void start_startup() {
     ui.status_retry = false;
     work([] {
         host::Stop stop;  // (never stopped: the program ending ends it)
-        if (!host::exists(rel("builder/builder.py"))) {
+        if (!host::exists(res("builder/builder.py"))) {
             post([] {
                 ui.missing = true;
                 ui.status = "The builder folder is missing: unpack the whole release first.";
@@ -344,6 +409,17 @@ static void start_startup() {
             });
             return;
         }
+#ifdef LINUX_HOST
+        if (!host::exists(python())) {  // (an AppImage made without its own Python, on a system without python3)
+            host::log("no Python: " + python());
+            post([] {
+                ui.status = "Python 3 is missing: install python3 from your distribution, then try again.";
+                ui.status_busy = false;
+                ui.status_retry = true;
+            });
+            return;
+        }
+#else
         if (!host::exists(python())) {
             host::log("getting Python");
             post([] { ui.status = "Getting Python (about 11 MB, once)\xE2\x80\xA6"; });
@@ -369,6 +445,7 @@ static void start_startup() {
                 return;
             }
         }
+#endif
         // what is there already (both quick: no network)
         const bool built = builder({"--status"}, ignore, stop) == 0;
         std::string pack;
@@ -416,14 +493,20 @@ struct StepInfo {
 };
 // step 0 is only there when the compiler has to be downloaded; 1 to 5 are builder.py's "[n/5]"
 static const StepInfo STEPS[] = {
-    {"Get the compiler", "Getting the compiler", "llvm-mingw, about 170 MB, downloaded once", 12, 0},
+    {"Get the compiler", "Getting the compiler", nullptr, 12, 0},  // (about: the compiler, see step_about)
     {"Read your dump", "Reading your dump", "The game's code and files, read on this PC", 8, 25},
     {"Translate the code", "Translating the code to C", "Every function of the game, rewritten as C", 14, 60},
     {"Compile", "Compiling", "The long part: many minutes on a slower PC", 60, 0},
-    {"Link", "Linking", "Joining the compiled code into dof.dll", 4, 15},
+    {"Link", "Linking", nullptr, 4, 15},
     {"Put it together", "Putting the game together", "The game folder, next to the builder", 2, 5},
 };
 static const int LAST_STEP = 5;
+
+static std::string step_about(int k) {
+    if (STEPS[k].about) return STEPS[k].about;
+    return k == 0 ? std::string(cc_about()) + ", downloaded once"
+                  : std::string("Joining the compiled code into ") + module_name();
+}
 
 struct Progress {
     int first = 1;        // the first step shown (0 with the compiler download)
@@ -460,7 +543,7 @@ static void set_step(int k) {
     for (int i = prog.first; i <= LAST_STEP; i++)
         ui.steps[i - prog.first].state = i < k ? "done" : i == k ? "active" : "todo";
     ui.work_title = STEPS[k].title;
-    ui.detail = STEPS[k].about;
+    ui.detail = step_about(k);
 }
 
 // the progress bar and the clock (also called every frame: steps without progress of their own creep forward)
@@ -549,6 +632,28 @@ static void build_finished(int r, bool built) {
     prog.active = -1;
 }
 
+// the compiler's archive into tools\: by the host on Windows (and in the demo); on Linux by builder.py --fetch, whose
+// "fetch <bytes> <total>" lines are the progress and whose last other line says why, if it fails
+static bool fetch_tool(const char *url, const char *sum, const std::string &inner, const std::string &dir,
+                       const std::function<void(uint64_t, uint64_t)> &progress, host::Stop &stop, std::string &error) {
+#ifndef LINUX_HOST
+    return host::fetch_zip(url, sum, inner, dir, progress, stop, error);
+#else
+    std::string last;
+    host::log("  downloading " + std::string(url));
+    const int r = builder({"--fetch", url, sum, inner, dir}, [&](const std::string &l) {
+        unsigned long long got = 0, total = 0;
+        if (sscanf(l.c_str(), "fetch %llu %llu", &got, &total) == 2) progress(got, total);
+        else if (!trim(l).empty()) last = trim(l);
+    }, stop);
+    if (r == 0) return true;
+    error = r == host::CANCELLED ? "stopped" : r == -1 ? "could not start Python" : last;
+    if (starts(error, "Could not download it: ")) error = error.substr(23);
+    if (error.empty()) error = "builder.py stopped with code " + std::to_string(r);
+    return false;
+#endif
+}
+
 static std::string g_key_file;  // a key file the player just chose for an encrypted dump (passed once, then kept)
 
 static void start_build() {
@@ -604,8 +709,8 @@ static void start_build() {
         if (need_cc) {
             Uint64 last = 0;
             std::string error;
-            const bool ok = host::fetch_zip(
-                CC_URL, CC_SHA256, CC_DIR, rel(std::string("tools/") + CC_DIR),
+            const bool ok = fetch_tool(
+                CC_URL, CC_SHA256, CC_INNER, rel(std::string("tools/") + CC_DIR),
                 [&](uint64_t got, uint64_t total) {
                     const Uint64 now = SDL_GetTicks();
                     if (now - last < 100 && got != total) return;
@@ -613,7 +718,7 @@ static void start_build() {
                     post([got, total] {
                         prog.frac = total ? (double)got / total : 0;
                         prog.real = true;
-                        ui.detail = "llvm-mingw, downloaded once: " + megabytes(got) +
+                        ui.detail = std::string(linux_ui() ? "Zig" : "llvm-mingw") + ", downloaded once: " + megabytes(got) +
                                     (total ? " of " + megabytes(total) : std::string()) + " MB";
                         update_progress();
                     });
@@ -655,10 +760,11 @@ static void start_update() {
                 // the new builder takes over (this one was renamed to FuseportBuilder.old.exe by builder.py, and
                 // the new one deletes it when it starts)
                 ui.update_msg = "Updated. Starting the new builder\xE2\x80\xA6";
-                if (host::launch(rel("FuseportBuilder.exe"), host::root())) {
+                if (host::launch(host::self(), host::root())) {
                     g_quit = true;
                 } else {
-                    ui.update_msg = "Updated: close this window and start FuseportBuilder.exe again.";
+                    ui.update_msg = std::string("Updated: close this window and start ") +
+                                    (linux_ui() ? "the builder" : "FuseportBuilder.exe") + " again.";
                     ui.updating = false;  // (busy stays: this window's files were replaced)
                 }
             } else {
@@ -784,7 +890,8 @@ static void on_pick(host::Pick what) {
 }
 
 static void play() {
-    if (!host::launch(rel("fuseport/fuseport.exe"), rel("fuseport"))) ui.status = "Could not start fuseport\\fuseport.exe.";
+    if (!host::launch(game_exe(), rel("fuseport")))
+        ui.status = linux_ui() ? "Could not start fuseport/fuseport.sh." : "Could not start fuseport\\fuseport.exe.";
 }
 
 static void open_folder() { host::open(host::exists(rel("fuseport")) ? rel("fuseport") : host::root()); }
@@ -876,6 +983,14 @@ static void bind_model(Rml::Context *context) {
     c.Bind("save_done", &ui.save_done);
     c.Bind("save_from", &ui.save_from);
     c.Bind("need_cc", &ui.need_cc);
+    // (what the window says differently on Linux: the compiler, where builder.log is, a note that it is less tested)
+    c.BindFunc("linux", [](Rml::Variant &v) { v = linux_ui(); });
+    c.BindFunc("cc_about", [](Rml::Variant &v) { v = Rml::String(cc_about()); });
+    c.BindFunc("save_dir", [](Rml::Variant &v) { v = Rml::String(linux_ui() ? "fuseport/save" : "fuseport\\save"); });
+    c.BindFunc("log_where", [](Rml::Variant &v) {
+        v = Rml::String(!linux_ui() ? "next to FuseportBuilder.exe" : getenv("APPIMAGE") ? "next to the AppImage"
+                                                                                       : "in the builder's folder");
+    });
     c.Bind("version", &ui.version);
     c.Bind("status", &ui.status);
     c.Bind("status_busy", &ui.status_busy);
@@ -1200,7 +1315,7 @@ static void save_shot(const char *file, int w, int h) {
 
 // --- the window ---------------------------------------------------------------------------------------------------
 static std::string read_version() {
-    FILE *f = host::open_file(rel("version.txt"), "rb");
+    FILE *f = host::open_file(res("version.txt"), "rb");
     if (!f) return "";
     char buf[64] = "";
     const size_t n = fread(buf, 1, sizeof buf - 1, f);

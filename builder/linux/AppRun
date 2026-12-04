@@ -1,0 +1,5 @@
+#!/bin/sh
+# Starts FuseportBuilder, from the AppImage or from the unpacked .tar.gz. Its libraries are in lib/ next to it (found
+# by its own rpath), so nothing is added to the environment of the programs it starts (Python, the compiler, the game).
+HERE=$(dirname "$(readlink -f "$0")")
+exec "$HERE/FuseportBuilder" "$@"
