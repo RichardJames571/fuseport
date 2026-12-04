@@ -58,6 +58,12 @@ focus top when world == 9 and smenu == 1
 focus top when world == 9 and shop == 1 or world == 9 and shopl == 1
 focus top when world == 9 and chg == 1 or world == 9 and chgl == 1 or world == 9 and chgc == 1
 focus top when world == 9 and bonus == 1 or world == 9 and bonusi == 1
+# the prize screens in town (EXP cards; rules with their uitop rules, at the end of the uitop rules: moved only
+# outside battles, so "shown" means one in town)
+value rexp = runtime uitop97
+value rexpc = runtime uitop98
+value zres = runtime uitop25
+focus top when world == 9 and rexp == 1 or world == 9 and rexpc == 1
 focus top when world == 9 and tips == 1
 # the Special Move Learning Machine (rules with its uitop rules), also while its result is up
 focus top when world == 9 and gasha == 1 or world == 9 and gres == 1
@@ -850,6 +856,10 @@ focus top when world == 9 and quizl == 1 or world == 9 and quizb == 1
 focus top when world == 9 and quizban == 1 or world == 9 and quizm == 1 and fctl != 1
 # and the whole Quiz service: between the banner and the first answers the bottom screen is only the Quiz's backdrop
 focus top when world == 9 and qsvc == 1 and fsvc >= 0x64
+# the Adventure Bonus service (field service state 0x70, from the first "Bonus Time" line until the player is back
+# in the field): its prize screens (EXP cards, Results card, "Acquire Energy", the Special Move list) and the save
+# after them (the blue backdrop on both screens, "Saving...") on the top screen alone
+focus top when world == 9 and fsvc == 0x70 and bptr == 0
 value rcorner = runtime bottom_px_10_10
 value tcorner = runtime top_px_10_10
 value ccard = runtime bottom_px_30_100
@@ -1087,6 +1097,16 @@ uinode arena_tnm_t.bl Part_tournament01 0 -30 0.74 when arena02 == 1
 uinode arena02_l2_b.bl List_0 -121 83 0.66
 uinode arena02_l2_b.bl List_1 85 83 0.66
 image ui/back_label.png at 35 217.5 27.6 when arena02 == 1 and smsg == 0
+# "Enter the tournament?" (Yes / No, the Save menu's list, with the system message box): while it is up the Battle
+# Rules, Prizes, Back and Enter are not drawn (moved out of sight); the bracket stays. The question box at 0.74
+# (PartRoot_0 at 0.87 of the box's 0.85) along the bottom left (bar 250 wide, x 4-254, y 166-238), Yes and No at
+# 0.56 (the list at 0.9 of the list's 0.62) right of it (buttons x 286-394, Yes centre y 191, No 212). Only there.
+uinode arena02_l2_b.bl List_0 -121 2000 0.66 when arena02 == 1 and smenu == 1
+uinode arena02_l2_b.bl List_1 85 2000 0.66 when arena02 == 1 and smenu == 1
+uinode arena02_b.bl Part_button_back01 0 2000 when arena02 == 1 and smenu == 1
+uinode arena02_b.bl Part_button_shortcut_a01 0 2000 when arena02 == 1 and smenu == 1
+uinode msg_com02_left01_tb.bl PartRoot_0 -89.7 16.85 0.87 when arena02 == 1 and smenu == 1
+uinode msg_button_select02_b.bl List_0 129 95.3 0.9 when arena02 == 1 and smenu == 1
 # Ranking Outlook: the bottom screen's dark backdrop (full screen, over the arena), "Ranking Outlook" top left, the
 # prediction bracket at 0.735 under it (crown y 38, odds to y 160, x 82-318), the team band at 0.62 along the bottom
 # (y 175-235, "You" at y 167), Back bottom left, Confirm (START) at 0.62 in the top right corner (x 306-396, y 4-29);
@@ -1148,6 +1168,31 @@ uinode sure_fusion_top_l2_b.bl Picture_mokuteki01_icon02 -254 0 1.667 1
 uinode sure_fusion_top_l2_b.bl Text_help01_body 52 -2 1.667 1
 uinode sure_fusion_top_b.bl Part_button_back01 -223.7 9.19 1.6129
 uinode sure_fusion_top_b.bl Part_button_shortcut_set01 -223.7 9.19 1.6129
+# Prize screens in town ("EXP earned" / "You've acquired EXP!" after an Adventure Bonus EXP card, and the other
+# rewards that come with the team's EXP cards): one screen. 97/98: the bottom screen's EXP pill and Skip
+# (btl_result_l2_b) / the team's EXP cards (btl_result02_b), drawn on the top screen under the message ("You've
+# acquired EXP!", y ~113-129), centred. Only in the game world outside battles (a battle's results keep their pieces).
+# The pill ("Melee EXP 2", 226x26) at 0.75 above the message, centred at 200,95 (x 115-285, y 85-105); the cards
+# (List_char01: up to five 50x72 cards at x -131..131, their EXP gauges above them: y -72..46) at 0.7 under it, list
+# at 0,67.4 (x 108-292, y 137-220), clear of the message's red disc (x 0-65) and its next mark (x 375-395); the
+# "Reserve Character EXP" bar (Null_exp_member01: 227x20 at 0,75 of it) at 0.75 under the cards (x 115-285, y
+# 220-236); Skip (88x32) in the top right corner (x 312-400, y 0-32). The bottom screen's gold disc (3D models: out of
+# sight) and its empty heading are not drawn.
+uitop 0x3fd2e4 btl_result_l2_b.bl 200 120 1 only when world == 9 and bptr == 0
+uitop 0x3fd2e4 btl_result02_b.bl 200 120 1 only when world == 9 and bptr == 0
+uihide btl_result_l2_b.bl Part_midasi01
+uinode btl_result_l2_b.bl Part_window_dra01 2000 2000
+uinode btl_result_l2_b.bl HorizontalBar_obi02 0 -25 0.75
+uinode btl_result02_b.bl List_char01 0 67.4 0.7
+uinode btl_result02_b.bl Null_exp_member01 0 51.75 0.75
+uinode btl_result02_b.bl Part_button_shortcut_a01 0 -216
+# then the Results card (zukan_t, "zres"; on the 3DS over these cards on the bottom screen): the pill, the cards and
+# the bar out of sight, the button ("Next" now) at 0.75 in the card's bottom right corner (x 334-400, y 216-240),
+# where the side-by-side layout had it as a piece
+uinode btl_result_l2_b.bl HorizontalBar_obi02 0 2000 0.75 when zres == 1
+uinode btl_result02_b.bl List_char01 0 2000 0.7 when zres == 1
+uinode btl_result02_b.bl Null_exp_member01 0 2000 0.75 when zres == 1
+uinode btl_result02_b.bl Part_button_shortcut_a01 50 24 0.75 when zres == 1
 
 # Quick saves (F5 saves, F6 picks the slot, F9 loads it; runtime/quicksave.cpp). F5 makes the game's own autosave
 # request, 0x46c3ec(adv) (adv = [0x6fcdf4]): it marks a save as wanted (adv+0xd31c) and the game makes it itself

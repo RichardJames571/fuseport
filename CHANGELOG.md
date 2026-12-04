@@ -30,6 +30,8 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
   100 Man Fight) and Fusion pages (EX Fusion partner pick, Reverse EX Fusion, Freeform Fusion) are drawn on one
   screen. Pages that only show with more of the game played (filled title and player lists, a registered Freeform
   Fusion character) are not yet seen in play.
+- One screen: the Colosseum's "Enter the tournament?" prompt no longer sits over the rules, and the reward screens
+  after the Adventure Bonus (EXP earned, energy, saving) are drawn on one screen.
 - Quick saves: F5 saves to the current slot (three slots; F6 picks the next one), and F9 pressed twice within three
   seconds loads it. The in-game menu has the same (a "Quick save slot" row, and "Load quick save" with a confirmation).
   A quick save uses the game's own save, so a load starts again at the entrance of the map it was made in. Before a
