@@ -32,8 +32,11 @@ fi
 # the app: runtime only, loading the game's code from dof.dll (exports what that DLL imports; makes its import library)
 EMPTY="$W/release/empty-src"
 rm -rf "$EMPTY" && mkdir -p "$EMPTY"
+# (RECOMP_SOURCE_DIR, the source tree's path, replaced by a path that is on no PC: the release holds no path of the
+# machine it was built on)
 cmake -S "$R" -B "$W/release/build" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$TC" -DCMAKE_PREFIX_PATH="$WIN_PREFIX" \
-  -DCMAKE_BUILD_TYPE=Release -DGAMES=dof -DCMAKE_C_COMPILER_LAUNCHER= -DCMAKE_CXX_COMPILER_LAUNCHER=
+  -DCMAKE_BUILD_TYPE=Release -DGAMES=dof -DCMAKE_C_COMPILER_LAUNCHER= -DCMAKE_CXX_COMPILER_LAUNCHER= \
+  '-DCMAKE_CXX_FLAGS=-URECOMP_SOURCE_DIR -DRECOMP_SOURCE_DIR=\"/nonexistent/fuseport-source\"'
 ninja -C "$W/release/build" recomp
 
 rm -rf "$OUT" && mkdir -p "$OUT/builder/app" "$OUT/builder/lib" "$OUT/builder/include" "$OUT/builder/recomp/tools/recomp" \
