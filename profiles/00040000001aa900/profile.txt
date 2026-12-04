@@ -133,6 +133,15 @@ focus both when mode == 1 and world != 9
 # with its backdrop cleared, but it is a rectangle with the map's dark unexplored areas; the round one was asked for.)
 value fctl = u8 0x6fe58b
 minimap 160 106 106 below 25 when world == 9 and fctl == 1 and helpbtn == 0 and choice == 0
+# Select (Backspace or right Shift; a gamepad's Back / View / Select / Share / minus): the full-screen map, while the
+# minimap is up (in the field with control; elsewhere Select is the game's own). The bottom screen's map, the part
+# above its hint bar and Help button (y 0-204), large and centred over the dimmed field (the minimap not drawn meanwhile);
+# A taps the map, the game's own "Tap Touch Screen: Change View" (place names on, off), Select or B close it. It
+# closes by itself as a dialogue, cutscene or battle starts. The game keeps running behind it, the player held still.
+# (The game's whole-area map page is the pause menu's Warp, a list of warp points to pick from and locked early on;
+# the field's own map is the one shown.)
+bind back map
+map 0 0 320 204 tap 160 100 when world == 9 and fctl == 1 and helpbtn == 0 and choice == 0
 
 # The pause menu (told by its title, "Pause Menu": the red P and M and two white letters, there from the first frame
 # it slides in; it used to be told by a locked "???" slot, gone once every entry is unlocked, then by the white hint

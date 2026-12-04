@@ -1,0 +1,303 @@
+diff --git a/runtime/profile.h b/runtime/profile.h
+--- a/runtime/profile.h
++++ b/runtime/profile.h
+@@ -69,6 +69,7 @@
+ struct MapArea {
+     int x = 0, y = 0, w = 0, h = 0;  // bottom-screen pixels
+     int cond = -1;
++    int tap_x = -1, tap_y = -1;  // "map ... tap <x> <y>": A taps the bottom screen there while the map is up
+ };
+ struct Tools {
+     int pockets = -1, held = -1;  // values: the first pocket (items 4 bytes apart), the item in hand
+diff --git a/runtime/onescreen.h b/runtime/onescreen.h
+--- a/runtime/onescreen.h
++++ b/runtime/onescreen.h
+@@ -24,6 +24,9 @@
+ // coordinates, with the top screen's place
+ void set_state(bool active, const SDL_FRect &top, const SDL_FRect &panel);
+ bool active();
++// each frame, after set_state(): the map alone may open, without one-screen play (the top screen shown alone and
++// the profile binding an input to "map")
++void set_lite(bool on);
+ bool overlay_open();  // the hub, the map or the tool ring is up (it takes the game's input)
+ bool busy();          // an overlay is playing inputs on the game (the panel stays hidden)
+ void toggle_hub();    // the hub, from the screen-swap button (Tab, the right stick's click, the touch button)
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -68,8 +68,12 @@
+ //       An entry of the hub (a phone-like launcher): tap the bottom screen there, press 3DS buttons, or open the
+ //       map or the tool ring. Its icon is that part of the bottom screen, kept from the last time it showed, or a
+ //       character (the map's entry shows the map, the tools' entry the tool in hand).
+-//   map <x> <y> <w> <h> [when <condition>]
++//   map <x> <y> <w> <h> [tap <x> <y>] [when <condition>]
+ //       The map overlay: that part of the bottom screen, live and enlarged (first area whose condition holds).
++//       "tap": A taps the bottom screen there while it is up (a game's own "tap to change the view").
++//       Without "onescreen", the binds whose target is "map" still open it, over the top screen alone (a
++//       full-screen map in games shown on the top screen); it closes with the bind's input or B, and by itself
++//       once its condition no longer holds. "runtime mapopen" is 1 while it is up.
+ //   minimap <centre x> <centre y> <radius> [below <percent>] [when <condition>]
+ //       With "focus both" in the single-screen layouts, the corner shows only that disc of the bottom screen (its
+ //       pixels), round and without a frame: a game's map as a minimap (first rule whose condition holds).
+@@ -1197,7 +1201,17 @@
+             return false;
+         }
+         MapArea m{(int)x, (int)y, (int)w, (int)h, -1};
+-        if ((m.cond = when(t, 5, err)) == -2) return false;
++        size_t i = 5;
++        if (t.size() > 5 && t[5] == "tap") {
++            s64 a, b;
++            if (t.size() < 8 || !num(t[6], a) || !num(t[7], b)) {
++                err = "expected 'tap <x> <y>'";
++                return false;
++            }
++            m.tap_x = (int)a, m.tap_y = (int)b;
++            i = 8;
++        }
++        if ((m.cond = when(t, i, err)) == -2) return false;
+         map_list.push_back(m);
+         return true;
+     }
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -1272,11 +1272,14 @@
+     gpu::set_key_black_bottom(onescreen::active());
+     onescreen::set_state(single_layout() && profile::onescreen() && !window2, pl.top,
+                          pl.panel && pl.alpha > 0.5f ? pl.bottom : SDL_FRect{});
++    onescreen::set_lite(single_layout() && !profile::onescreen() && !window2 && !pl.panel && pl.top.w > 0);
+     auto draw = [&](int screen) {
+         const SDL_FRect &d = screen ? pl.bottom : pl.top;
+         SDL_Texture *t = screen ? t_bottom : t_top;
+         if (!d.w || !t) return;
+         const bool corner = pl.pip == screen;
++        // (the full-screen map without one-screen play: over the top screen, the corner picture not drawn under it)
++        if (corner && onescreen::overlay_open() && !onescreen::active()) return;
+         // pieces just went: the corner would show the whole bottom screen until the layout catches up
+         if (corner && screen == 1 && profile::pieces_recent() && !pip_hover) return;
+         if (corner && screen == 1 && profile::pieces_on() && !pip_hover) {
+@@ -1546,6 +1549,7 @@
+         {SDL_SCANCODE_K, H_DDOWN}, {SDL_SCANCODE_J, H_DLEFT}, {SDL_SCANCODE_L, H_DRIGHT}};
+     for (auto &[sc, bit] : keys)
+         if (kb[sc]) h |= bit;
++    if (k[SDL_SCANCODE_RSHIFT]) h |= H_BACK;  // (Select's other key, as in poll_input_devices)
+     rsx = rsy = 0;
+     if (h & H_RSUP) rsy = 1;
+     if (h & H_RSDOWN) rsy = -1;
+diff --git a/runtime/onescreen.cpp b/runtime/onescreen.cpp
+--- a/runtime/onescreen.cpp
++++ b/runtime/onescreen.cpp
+@@ -14,6 +14,7 @@
+ #include <string>
+ #include <vector>
+ 
++#include "menu.h"
+ #include "profile.h"
+ #include "rt.h"
+ #include "settings.h"
+@@ -35,6 +36,9 @@
+ constexpr float kPointerSpeed = 4.5f;  // bottom-screen pixels per frame at full tilt
+ 
+ bool on;
++bool lite;       // no one-screen play, but the profile's "map" binds still open the map over the top screen
++u32 swallowed;   // (lite) host inputs that closed the map: kept from the game until released
++int tap_left;    // (lite) frames left of a tap on the map ("map ... tap")
+ SDL_FRect top_r, panel_r;
+ enum Overlay { NONE, HUB, MAP, TOOLS } overlay = NONE;
+ int hub_sel, tool_sel;
+@@ -672,6 +676,62 @@
+     return true;
+ }
+ 
++// Without one-screen play ("onescreen"): only the map, opened by its binds where its condition holds (else the
++// input plays its own 3DS button, and nothing is said: the game may use it there). While it is up it takes the
++// game's input; it closes with its bind's input or B, or by itself once its condition no longer holds (a dialogue,
++// a cutscene, a battle starting), and the inputs that closed it stay away from the game until released.
++void lite_input(u32 host, u32 pressed, u32 &buttons, s16 &cx, s16 &cy, bool &touch, u16 &tx, u16 &ty) {
++    if (!lite) {
++        overlay = NONE;
++        swallowed = 0;
++        tap_left = 0;
++    }
++    swallowed &= host;
++    for (const HostName &h : kHostNames)
++        if (swallowed & h.bit) buttons &= ~default_button(h.bit);
++    if (!lite) return;
++    const profile::MapArea *a = map_area();
++    if (overlay == MAP && !a) overlay = NONE;
++    if (overlay == NONE) {
++        tap_left = 0;
++        for (const HostName &h : kHostNames) {
++            const profile::Bind *b = bound(h.bit);
++            if (!b || b->target != "map" || !a || panel_r.w) continue;
++            buttons &= ~default_button(h.bit);  // (the field: the input is the map's, not the game's)
++            if (pressed & h.bit) {
++                overlay = MAP;
++                swallowed |= host;  // (the input that opened it is not seen by the game either)
++            }
++        }
++        if (overlay == NONE) return;
++        buttons = 0;  // (the press that opened it does not close it)
++        cx = cy = 0;
++        touch = false;
++        return;
++    }
++    buttons = 0;
++    cx = cy = 0;
++    touch = false;
++    u32 close = H_B;
++    for (const HostName &h : kHostNames)
++        if (const profile::Bind *b = bound(h.bit); b && b->target == "map") close |= h.bit;
++    if (pressed & close) {
++        overlay = NONE;
++        swallowed |= host;
++        tap_left = 0;
++        return;
++    }
++    if ((pressed & H_A) && a->tap_x >= 0 && !tap_left) tap_left = 8;  // (a tap the game sees: held a few frames)
++    if (tap_left > 0) {
++        tap_left--;
++        if (tap_left >= 2) {  // (then released for a frame or two before another one)
++            touch = true;
++            tx = (u16)std::clamp(a->tap_x, 0, 319);
++            ty = (u16)std::clamp(a->tap_y, 0, 239);
++        }
++    }
++}
++
+ }  // namespace
+ 
+ u32 host_mask(const char *names) {
+@@ -689,13 +749,17 @@
+ 
+ void set_state(bool active, const SDL_FRect &top, const SDL_FRect &panel) {
+     if (active && !on && hint_left < 0) hint_left = kHintFrames;
+-    if (!active) overlay = NONE;
++    if (!active && on) overlay = NONE;  // (without it, the map alone is lite_input's: set_lite)
+     on = active;
+     top_r = top;
+     panel_r = panel;
+ }
+ 
+ bool active() { return on; }
++void set_lite(bool l) {
++    lite = l && !on;
++    profile::set_runtime("mapopen", lite && overlay == MAP);
++}
+ void toggle_hub() {
+     if (overlay == HUB) overlay = NONE;
+     else if (overlay == NONE && available("hub")) open_overlay(HUB);
+@@ -703,7 +767,7 @@
+     else say("Not now");
+ }
+ bool busy() { return on && !macro.empty(); }
+-bool overlay_open() { return on && overlay != NONE; }
++bool overlay_open() { return (on || lite) && overlay != NONE; }
+ 
+ void input(u32 host, float rsx, float rsy, u32 &buttons, s16 &cx, s16 &cy, bool &touch, u16 &tx, u16 &ty) {
+     const u32 pressed = host & ~prev_host;
+@@ -714,6 +778,8 @@
+     if (hint_left > 0 && overlay == NONE && !panel_r.w && field) hint_left--;  // (in the field)
+     if (!on) {
+         macro.clear();
++        if (menu::is_open()) return;  // (the runtime's menu has the keys: Backspace / Z go back there, not to the map)
++        lite_input(host, pressed, buttons, cx, cy, touch, tx, ty);
+         return;
+     }
+     // a scripted sequence plays alone (B or the start of another input does not stop it: it is short)
+@@ -892,7 +958,11 @@
+ }
+ 
+ bool click(float x, float y) {
+-    if (!on || overlay == NONE) return false;
++    if (!(on || lite) || overlay == NONE) return false;
++    if (!on) {  // (the map without one-screen play: a click closes it)
++        overlay = NONE;
++        return true;
++    }
+     const float k = top_r.w / 400;
+     if (overlay == HUB) {
+         std::vector<int> v = offered_hub();
+@@ -1000,8 +1070,81 @@
+     SDL_RenderGeometry(r, t, v.data(), (int)v.size(), idx.data(), (int)idx.size());
+ }
+ 
++// the map without one-screen play: the bottom screen's map, large and centred over the dimmed top screen, in a
++// rounded frame, with its title and what the inputs do along the top
++static void draw_lite_map(SDL_Renderer *r, SDL_Texture *bottom, float px) {
++    static float t;  // eases in and out
++    static profile::MapArea last;
++    const profile::MapArea *a = map_area();
++    if (overlay == MAP && a) {
++        last = *a;
++        t = std::min(1.0f, t + 0.2f);
++    } else {
++        t = std::max(0.0f, t - 0.25f);
++    }
++    if (t <= 0 || !bottom || last.w <= 0 || last.h <= 0) return;
++    const float e = 1 - (1 - t) * (1 - t), k = top_r.w / 400;
++    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
++    SDL_SetRenderDrawColorFloat(r, 0, 0, 0, 0.6f * e);
++    SDL_RenderFillRect(r, &top_r);
++    // the map: as large as fits under the title line (y 24) and above the screen's bottom edge, 8 from it
++    const float mh = 208 * k, mw = std::min(mh * last.w / last.h, 384 * k), h = mw * last.h / last.w;
++    const SDL_FRect d{top_r.x + (top_r.w - mw) / 2, top_r.y + 24 * k + (mh - h) / 2 + (1 - e) * 8 * k, mw, h};
++    rounded_rect(r, nullptr, {d.x - 3 * k, d.y - 3 * k, d.w + 6 * k, d.h + 6 * k}, 9 * k, {0, 0, 0, 0.5f * e});
++    rounded_rect(r, nullptr, {d.x - 2 * k, d.y - 2 * k, d.w + 4 * k, d.h + 4 * k}, 8 * k, {1, 1, 1, 0.85f * e});
++    // the bottom screen's part, rounded as its frame: the texture spans the frame's box, so its coordinates are
++    // scaled to the whole bottom screen around the part (a UV transform through a rectangle the size of the screen)
++    const SDL_FRect whole{d.x - last.x * d.w / last.w, d.y - last.y * d.h / last.h, 320 * d.w / last.w, 240 * d.h / last.h};
++    SDL_SetTextureBlendMode(bottom, SDL_BLENDMODE_BLEND);
++    SDL_SetTextureScaleMode(bottom, SDL_SCALEMODE_LINEAR);
++    SDL_SetTextureAlphaModFloat(bottom, e);
++    {
++        constexpr int kSeg = 6;
++        const float rad = 7 * k;
++        std::vector<SDL_Vertex> v;
++        std::vector<int> idx;
++        auto vert = [&](float x, float y) {
++            v.push_back({{x, y}, {1, 1, 1, e}, {(x - whole.x) / whole.w, (y - whole.y) / whole.h}});
++        };
++        vert(d.x + d.w / 2, d.y + d.h / 2);
++        const float ox[4] = {d.x + d.w - rad, d.x + rad, d.x + rad, d.x + d.w - rad};
++        const float oy[4] = {d.y + rad, d.y + rad, d.y + d.h - rad, d.y + d.h - rad};
++        for (int q = 0; q < 4; q++)
++            for (int i = 0; i <= kSeg; i++) {
++                const float ang = (float)M_PI / 2 * (q + (float)i / kSeg);
++                vert(ox[q] + std::cos(ang) * rad, oy[q] - std::sin(ang) * rad);
++            }
++        const int n = (int)v.size() - 1;
++        for (int i = 1; i <= n; i++) {
++            idx.push_back(0);
++            idx.push_back(i);
++            idx.push_back(i % n + 1);
++        }
++        SDL_RenderGeometry(r, bottom, v.data(), (int)v.size(), idx.data(), (int)idx.size());
++    }
++    SDL_SetTextureAlphaModFloat(bottom, 1);
++    SDL_SetTextureBlendMode(bottom, SDL_BLENDMODE_NONE);
++    // the title (left) and the inputs (right), named as the bind's input and the pad in use call them
++    const SDL_Color white{255, 255, 255, (Uint8)(255 * e)}, soft{235, 235, 235, (Uint8)(235 * e)};
++    put_text(r, "Map", d.x + 2 * k, top_r.y + 5 * k, 13, white, true, 0, px);
++    std::string close = "B";
++    for (auto &b : profile::binds())
++        if (b.target == "map") {
++            const std::string l = b.host == "back" ? "Select" : host_label(host_bit(b.host));
++            if (!l.empty()) close = l + " / B";
++            break;
++        }
++    std::string hint = close + "  Close";
++    if (last.tap_x >= 0) hint = "A  Change view     " + hint;
++    put_text(r, hint, d.x + d.w - 2 * k, top_r.y + 8 * k, 9.5f, soft, false, 2, px);
++}
++
+ void draw(SDL_Renderer *r, SDL_Texture *bottom, float px) {
+-    if (!on) return;
++    if (!on && !lite) return;
++    if (!on) {
++        draw_lite_map(r, bottom, px);
++        return;
++    }
+     const float k = top_r.w / 400;
+     const SDL_Color ink{70, 52, 34, 255}, white{255, 255, 255, 255};
+     SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
