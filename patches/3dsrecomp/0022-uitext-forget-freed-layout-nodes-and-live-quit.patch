@@ -12,14 +12,37 @@ diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
 diff --git a/runtime/services/hid.cpp b/runtime/services/hid.cpp
 --- a/runtime/services/hid.cpp
 +++ b/runtime/services/hid.cpp
-@@ -269,6 +269,7 @@
+@@ -217,6 +217,11 @@
+         c.frames = 1;
+         return c;
+     }
++    if (line == "QUIT") {  // the run ends here (as RECOMP_FRAMES), once the commands before it are done
++        c.memdump = "@quit";
++        c.frames = 1;
++        return c;
++    }
+     if (line == "WINSHOT") {  // the whole window at the next frame (window_<frame>.ppm)
+         c.memdump = "@window";
+         c.frames = 1;
+@@ -266,6 +271,7 @@
+         live.partial += buf;
+         if (live.partial.back() != '\n') break;
+         std::string line = live.partial.substr(0, live.partial.size() - 1);
++        if (!line.empty() && line.back() == '\r') line.pop_back();  // (a line written by a Windows batch file)
          live.partial.clear();
          if (line == "DUMP") dump_threads();  // right away: the state of every thread in the log
          else if (line == "GPUDUMP") gsp_request_dump();  // the next frame's GPU work (dump_<frame>, for gpu_replay)
-+        else if (line == "QUIT") frontend_live_key("@quit");  // right away: the run ends at the next frame (as RECOMP_FRAMES)
-         else if (line.rfind("MEMDUMPNOW ", 0) == 0) dump_memory(("mem_" + line.substr(11)).c_str());  // right away
-         else if (line == "WINSHOTNOW") g_winshot_request = 1;  // right away: the window at the next frame
-         else if (line.rfind("MOUSEREL ", 0) == 0) {  // right away: mouse motion while aiming (window points)
+@@ -312,7 +318,9 @@
+         live.cur.start = g_frame;
+         live.active = true;
+         LOG("[live] command %zu starts (%d frames)\n", live.next, live.cur.frames);
+-        if (live.cur.memdump == "@window") {
++        if (live.cur.memdump == "@quit") {
++            frontend_live_key("@quit");
++        } else if (live.cur.memdump == "@window") {
+             g_winshot_request = 1;
+         } else if (live.cur.memdump.rfind("@key:", 0) == 0) {
+             frontend_live_key(live.cur.memdump.substr(5));
 diff --git a/runtime/profile.cpp b/runtime/profile.cpp
 --- a/runtime/profile.cpp
 +++ b/runtime/profile.cpp
