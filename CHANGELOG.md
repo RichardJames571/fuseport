@@ -26,6 +26,10 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
   character, as in the Changing Room) are drawn on one screen.
 - One screen: the Special Move learning screen after a battle is laid out like the Spec. Move List (it was cut into
   strips by the results screen's rules). Not yet seen in play.
+- One screen: the Profile (card, Change Title, Players Met), the Colosseum (Today's Tournament, Ranking Outlook,
+  100 Man Fight) and Fusion pages (EX Fusion partner pick, Reverse EX Fusion, Freeform Fusion) are drawn on one
+  screen. Pages that only show with more of the game played (filled title and player lists, a registered Freeform
+  Fusion character) are not yet seen in play.
 - Quick saves: F5 saves to the current slot (three slots; F6 picks the next one), and F9 pressed twice within three
   seconds loads it. The in-game menu has the same (a "Quick save slot" row, and "Load quick save" with a confirmation).
   A quick save uses the game's own save, so a load starts again at the entrance of the map it was made in. Before a

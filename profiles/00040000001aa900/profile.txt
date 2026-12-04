@@ -897,6 +897,30 @@ focus top when world == 9 and trlist == 1
 focus top when world == 9 and team == 1
 # the Dragon Ball list (rules with its uitop rules; fctl: declared above)
 focus top when world == 9 and loc == 1 or world == 9 and loct == 1 and fctl != 1
+# Profile, Colosseum and Fusion pages (pause menu Profile; the Colosseum's Today's Tournament, Ranking Outlook and
+# 100ManFight; the Fusion service's pick, undo and Freeform Fusion pages): drawn by the game on the top screen (their
+# uitop rules after the character creation rules, at the end of the uitop rules). 1 while each page's layout is up.
+value prof1 = runtime uitop78
+value prof2 = runtime uitop79
+value prof3 = runtime uitop82
+value arena02 = runtime uitop86
+value atnm = runtime uitop88
+value abtl = runtime uitop90
+value fav = runtime uitop91
+value ffu = runtime uitop92
+value fund = runtime uitop94
+value sfu = runtime uitop96
+# Profile: the top screen, with the bottom screen's help line ("Change title shown on profile.", a white strip at
+# y 189-209 of it, text from x ~22) as a piece along the bottom, between "Back" and the buttons (x 68-258, y 211-227;
+# pieces show only with "focus both", the corner picture itself then not drawn)
+# (once the bottom screen shows the page: its red title corner at 10,10; until then the top screen alone, so the old
+# page's help line never shows)
+focus both when world == 9 and prof1 == 1 and rcorner in 0xc00000..0xff3030
+pip 30 tr when world == 9 and prof1 == 1 and rcorner in 0xc00000..0xff3030
+piece 18 189 240 20 at 68 211 190 when world == 9 and prof1 == 1 and rcorner in 0xc00000..0xff3030
+focus top when world == 9 and prof1 == 1 or world == 9 and prof2 == 1 or world == 9 and prof3 == 1
+focus top when world == 9 and arena02 == 1 or world == 9 and atnm == 1 or world == 9 and abtl == 1
+focus top when world == 9 and fav == 1 or world == 9 and ffu == 1 or world == 9 and fund == 1 or world == 9 and sfu == 1
 
 # (the EXP and Results screens above: the bottom screen "in the corner", so only their pieces show)
 # menus on the bottom screen (special move learning; not the pause menu, floated above): both screens side by side
@@ -1013,6 +1037,117 @@ uinode charamake04_b.bl Part_button_shortcut_x01 -83.3 226.7 when ngcos == 1
 # above the bottom row from 212).
 uinode charamake_t.bl Null_model_char -80 11 when ngrace == 1 or ngsex == 1 or ngpart == 1 or ngcos == 1 or ngcol == 1
 uinode charamake_t.bl HorizontalBar_obi01 85 40 0.72 when ngrace == 1 or ngsex == 1 or ngpart == 1 or ngcos == 1 or ngcol == 1
+# Profile (pause menu): one screen. 77: the player's card (top, kept), 78 the menu (Change Title, Players Met), 79/80 the
+# Change Title list and its title, 81 the card of a player met, 82/83 the Players Met list and its title. Only in the
+# game world. The card's own sky and star (title02_t, behind it) stay full screen; the card (Part_profile_card_parts01,
+# its frame, header, name bar, stats and 3D model) is scaled over it. The model's place does not scale with its node
+# (only its size): Null_model is moved by 122 x (1 - s) / s to put it back where the card's art has it.
+# The menu page: the card at 0.78 at the top (x 44-356, y 1-188), the bottom strip y 196-240 for Back (bottom left),
+# the help line (a piece, rules with the focus rules) and the two buttons at 0.6 at the right (x 262-394, y 200-237).
+# The name bar and the stats window run off the 3DS screen's right edge: at this size they would cross the frame, so
+# they are made 0.9 of their size and end inside it. The black panel under the frame (Picture_black01, at 0,240) is
+# moved out of sight.
+uitop 0x3fd2e4 profile_card01_t.bl keep only when world == 9
+uitop 0x3fd2e4 profile01_b.bl 336.4 227.5 0.6 only when world == 9
+uitop 0x3fd2e4 profile02_b.bl 200 120 1 only when world == 9
+uitop 0x3fd2e4 profile02_l2_b.bl 200 120 1 only when world == 9
+uitop 0x3fd2e4 profile_card02_t.bl keep only when world == 9
+uitop 0x3fd2e4 profile03_b.bl 200 120 1 only when world == 9
+uitop 0x3fd2e4 profile03_l2_b.bl 200 120 1 only when world == 9
+uinode profile_card01_t.bl Part_profile_card_parts01 0 -25.5 0.78 when prof1 == 1
+uinode profile_card01_t.bl Part_profile_card_parts01 -84 4 0.58 when prof2 == 1
+uinode profile_card01_t.bl Picture_black01 0 2000 when prof1 == 1 or prof2 == 1
+uinode profile_card01_t.bl HorizontalBar_charaname 79 -60 0.9 when prof1 == 1 or prof2 == 1
+uinode profile_card01_t.bl Window_status01_window01 -2 32 0.9 1 when prof1 == 1 or prof2 == 1
+uinode profile_card02_t.bl PartRoot_0 -84 4 0.58 when prof3 == 1
+uinode profile_card02_t.bl Picture_black01 0 2000 when prof3 == 1
+uinode profile01_b.bl Part_button_back01 -227.33 -179.17 1.66667
+uinode profile02_b.bl List_0 113 0 0.64
+uinode profile03_b.bl List_0 113 0 0.64
+uihide profile02_l2_b.bl Picture_midasi_back02 Picture_midasi_back03
+uihide profile03_l2_b.bl Picture_midasi_back02 Picture_midasi_back03
+image ui/back_label.png at 35 217.5 27.6 when prof1 == 1 and smsg == 0 and rcorner in 0xc00000..0xff3030 or prof2 == 1 and smsg == 0 or prof3 == 1 and smsg == 0
+uinode profile_card01_t.bl Null_model 34.4 0 when prof1 == 1
+uinode profile_card01_t.bl Null_model 88.3 0 when prof2 == 1
+uinode profile_card02_t.bl Null_model -88.3 0 when prof3 == 1
+# Colosseum: one screen. 84: Today's Tournament's bracket (top, kept), 85/86 its Battle Rules / Prizes and Back / Enter
+# (bottom); 87/88 Ranking Outlook's dark backdrop and help line / its prediction bracket, Back and Confirm; 89/90
+# 100ManFight's heading and Defeated count / its list of opponents and Back. Only in the game world.
+# Today's Tournament: the bracket at 0.74 at the top (crown y 34, cards to y 147, x 82-318), under it Battle Rules
+# (List_0, x 8-198, y 154-176) and Prizes (List_1, x 214-391, y 154-209) at 0.66, Back and Enter at their own places.
+uitop 0x3fd2e4 arena_tnm_t.bl keep only when world == 9
+uitop 0x3fd2e4 arena02_l2_b.bl 200 120 1 only when world == 9
+uitop 0x3fd2e4 arena02_b.bl 200 120 1 only when world == 9
+uitop 0x3fd2e4 arena_tnm_l2_b.bl 200 120 1 only when world == 9
+uitop 0x3fd2e4 arena_tnm_b.bl 200 120 1 only when world == 9
+uitop 0x3fd2e4 arena_btl_l2_b.bl 315 76 0.58 only when world == 9
+uitop 0x3fd2e4 arena_btl_b.bl 315 76 0.58 only when world == 9
+uihide arena02_l2_b.bl Part_window_dra01
+uinode arena_tnm_t.bl Part_tournament01 0 -30 0.74 when arena02 == 1
+uinode arena02_l2_b.bl List_0 -121 83 0.66
+uinode arena02_l2_b.bl List_1 85 83 0.66
+image ui/back_label.png at 35 217.5 27.6 when arena02 == 1 and smsg == 0
+# Ranking Outlook: the bottom screen's dark backdrop (full screen, over the arena), "Ranking Outlook" top left, the
+# prediction bracket at 0.735 under it (crown y 38, odds to y 160, x 82-318), the team band at 0.62 along the bottom
+# (y 175-235, "You" at y 167), Back bottom left, Confirm (START) at 0.62 in the top right corner (x 306-396, y 4-29);
+# "Predict which will be first." at 0.8 under the title (x ~8-150, y ~36). The backdrop's own title star is not drawn.
+uihide arena_tnm_l2_b.bl Null_midasi_back
+uinode arena_tnm_b.bl Part_tournament01 0 -26 0.735
+uinode arena_tnm_l2_b.bl Text_short_help01 -190 -84 0.8
+uinode arena_tnm_b.bl Part_button_decide01 72 -172.2 0.62
+uinode arena_team_t.bl Part_team01 0 85 0.62 when atnm == 1
+image ui/back_label.png at 35 217.5 27.6 when atnm == 1 and smsg == 0
+# 100ManFight: laid out as Team Edit: the band at 0.9 (as there), the list of opponents at 0.58 in the top right (rows
+# x 243-371, y 32-124), "Choose your opponent." over it (x ~213, y 16) and "Defeated: 0" at its right (x 333-397),
+# Back full size bottom left (the parts placed at 1 / 0.58 as Team Edit's).
+uihide arena_btl_l2_b.bl Part_window_dra01 Null_midasi_back
+uinode arena_btl_l2_b.bl HorizontalBar_0 86.2 -103
+uinode arena_btl_b.bl Part_button_back01 -198.276 75.862 1.724138
+uinode arena_team_t.bl Part_team01 0 56.3 0.9 when abtl == 1
+image ui/back_label.png at 35 217.5 27.6 when abtl == 1 and smsg == 0
+# Fusion pages: one screen, laid out as the Character List (the hovered character's card, zukan_t, at 0.75 on the
+# left; its 3D model on the right). 91: picking the second person (grid and First Person / Requirements / Energy
+# Needed panel), 92 the same with the fusion tree, 93/94 Chara. To Undo Fusion, 95/96 Freeform Fusion's menu. Only in
+# the game world.
+uitop 0x3fd2e4 fusion01_avatar01_b.bl 200 120 1 only when world == 9
+uitop 0x3fd2e4 fusion01_b.bl 200 120 1 only when world == 9
+uitop 0x3fd2e4 fusion03_l2_b.bl 200 120 1 only when world == 9
+uitop 0x3fd2e4 fusion03_b.bl 200 120 1 only when world == 9
+uitop 0x3fd2e4 sure_fusion_top_l2_b.bl 200 120 1 only when world == 9
+uitop 0x3fd2e4 sure_fusion_top_b.bl 338.7 114.3 0.62 only when world == 9
+uinode zukan_t.bl Null_status -105.25 24 0.75 when fav == 1 or ffu == 1 or fund == 1 or sfu == 1
+uinode zukan_t.bl Null_finisher02 -105.25 46.5 0.75 when fav == 1 or ffu == 1 or fund == 1 or sfu == 1
+uinode zukan_t.bl Part_type_all01 181 -72 0.8 when fav == 1 or ffu == 1 or fund == 1 or sfu == 1
+uinode zukan_t.bl Null_fusion_info01 -194 33 when fav == 1 or ffu == 1 or fund == 1 or sfu == 1
+uinode zukan_t.bl Null_fusion_now01 32 -87 0.75 when fav == 1 or ffu == 1 or fund == 1 or sfu == 1
+# the grid at 0.6 under the model (x 195-345, y ~143-215, as the Character List's), the First Person panel at 0.6 at
+# the right edge (x 341-399, y 112-232), "Pick 2nd person!" at 0.7 right of "Status" (x ~89-175, y 8), left of the
+# Y / X tabs; Back where the 3DS has it
+uinode fusion01_avatar01_b.bl List_0 57.4 60.6 0.6
+uinode fusion01_avatar01_b.bl Part_fusion01_joken_parts01 81.2 41.8 0.6
+uinode fusion01_avatar01_b.bl Text_short_help01 -125 -112 0.7
+uinode fusion01_b.bl Scissor_0 70 55 0.6
+uinode fusion01_b.bl Null_tree_size 70 55 0.6
+uinode fusion01_b.bl Part_fusion01_joken_parts01 81.2 41.8 0.6
+uinode fusion01_b.bl Text_short_help01 -125 -112 0.7
+image ui/back_label.png at 35 217.5 27.6 when fav == 1 and smsg == 0 or ffu == 1 and smsg == 0 or fund == 1 and smsg == 0 or sfu == 1 and smsg == 0
+# Chara. To Undo Fusion: its two cards at 0.45 in the gap between the card (x 192) and the model's legs (x 280), centred
+# at 238,172; its title ("Chara. To Undo Fusion") at 0.75 right of "Status"; X, A Next and Back at their own places
+uihide fusion03_l2_b.bl Part_window_dra01 Null_midasi_back
+uinode fusion03_l2_b.bl Null_0 -90 -112 0.75
+uinode fusion03_b.bl List_0 38 53.5 0.45
+# Freeform Fusion: its four buttons at 0.62 down the right (x 262-398, y 66-144) under their title ("Use StreetPass to
+# fuse!", 0.75, x ~262-386, y 50), the help line along the bottom between Back and the right edge (the strip at 0.8,
+# 0.6 of its length: x 75-345, y 212-228; icon and text placed again in it, as the Quiz's), Back and the tabs full size
+# where the 3DS has them
+uihide sure_fusion_top_l2_b.bl Null_midasi_back
+uinode sure_fusion_top_l2_b.bl Null_0 57 -70 0.75
+uinode sure_fusion_top_l2_b.bl Part_help01 10 36 0.8
+uinode sure_fusion_top_l2_b.bl HorizontalBar_help01_back01 0 80 0.6 1
+uinode sure_fusion_top_l2_b.bl Picture_mokuteki01_icon02 -254 0 1.667 1
+uinode sure_fusion_top_l2_b.bl Text_help01_body 52 -2 1.667 1
+uinode sure_fusion_top_b.bl Part_button_back01 -223.7 9.19 1.6129
+uinode sure_fusion_top_b.bl Part_button_shortcut_set01 -223.7 9.19 1.6129
 
 # Quick saves (F5 saves, F6 picks the slot, F9 loads it; runtime/quicksave.cpp). F5 makes the game's own autosave
 # request, 0x46c3ec(adv) (adv = [0x6fcdf4]): it marks a save as wanted (adv+0xd31c) and the game makes it itself
