@@ -4,6 +4,8 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
 ## Unreleased
 
+## 0.3.0
+
 - **Fix: the game could freeze right after a battle** (most often after the fights near Fortuneteller Baba's). The
   one-screen code kept adjusting the battle's display after the game had freed it; once that memory was reused, the
   game's memory bookkeeping got damaged and the game looped forever. Freed screens are now dropped the moment the game

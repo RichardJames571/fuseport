@@ -54,12 +54,10 @@ game's page. The launcher then handles updates, so the builder's own update chec
 The builder checks for new releases when it starts, updates itself and rebuilds only what changed, keeping your
 tools, game and saves. The full player guide ships in the zip as `README.txt` (`builder/README.txt` here).
 
-### Linux and Steam Deck (less tested)
+### Linux and Steam Deck (very buggy)
 
-The first Linux release comes with the next version (0.3.0 or later); until then this section describes what it will be.
-
-> **The Linux release is newer and LESS TESTED than the Windows one.** If something goes wrong, please
-> [open an issue](https://github.com/RichardJames571/fuseport/issues) with your distribution (or "Steam Deck") and
+> **The Linux release (since 0.3.0) is VERY BUGGY and barely tested, far less than the Windows one.** Expect
+> problems and keep backups of your saves. Please report every issue: [open an issue](https://github.com/RichardJames571/fuseport/issues) with your distribution (or "Steam Deck") and
 > `builder.log` (no game files).
 
 A native build, no Proton or Wine. Linux x86-64 with a Vulkan driver, about 3 GB free; the Steam Deck works
