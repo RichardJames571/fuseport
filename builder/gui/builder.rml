@@ -45,8 +45,9 @@
 					<div class="wicon">!</div>
 					<div class="grow" data-if="!linux"><b>Extremely experimental.</b> Everything in it is temporary: expect bugs,
 					crashes and changes, and keep backups of your saves.</div>
-					<div class="grow" data-if="linux"><b>Extremely experimental, and less tested on Linux.</b> Expect
-					bugs and crashes, keep backups of your saves, and please report problems on GitHub.</div>
+					<div class="grow" data-if="linux"><b>Linux version: very buggy and barely tested.</b> Expect bugs and
+					crashes, keep backups of your saves, and please report every problem you hit on GitHub
+					(github.com/RichardJames571/fuseport/issues).</div>
 				</div>
 			</div>
 			<div class="card main">
@@ -234,8 +235,9 @@
 					<div class="wicon">!</div>
 					<div class="grow" data-if="!linux"><b>Extremely experimental.</b> Everything in it is temporary: expect bugs,
 					crashes and changes, and keep backups of your saves.</div>
-					<div class="grow" data-if="linux"><b>Extremely experimental, and less tested on Linux.</b> Expect
-					bugs and crashes, keep backups of your saves, and please report problems on GitHub.</div>
+					<div class="grow" data-if="linux"><b>Linux version: very buggy and barely tested.</b> Expect bugs and
+					crashes, keep backups of your saves, and please report every problem you hit on GitHub
+					(github.com/RichardJames571/fuseport/issues).</div>
 				</div>
 			</div>
 			<div class="card main">
