@@ -1,0 +1,380 @@
+diff --git a/runtime/menu.cpp b/runtime/menu.cpp
+index fd9a2b0..637762d 100644
+--- a/runtime/menu.cpp
++++ b/runtime/menu.cpp
+@@ -231,6 +231,11 @@ std::vector<Row> rows(Page p) {
+         r.push_back({"Back up now", "", "", nullptr, [] { say(save_backup_now() ? "Backed up" : "Nothing to back up"); }});
+         r.push_back({"Back up at each launch", onoff(s.auto_backup), "Keeps the last 5 automatic copies.",
+                      [&s](int) { s.auto_backup = !s.auto_backup; }});
++        if (quicksave::autosave_configured())
++            r.push_back({"Autosave after battles and talks", onoff(s.autosave),
++                         "The game saves by itself each time you have control again after a battle, a talk or an "
++                         "event (into its own save, not a quick save slot).",
++                         [&s](int) { s.autosave = !s.autosave; }});
+         if (quicksave::configured()) {
+             const int n = quicksave::slot();
+             r.push_back({"Quick save slot", std::to_string(n) + " (" + quicksave::slot_summary(n) + ")",
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index 0b7f068..6ebeacd 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -164,6 +164,23 @@
+ //       up again after a quick load, if the "place" values are what they were (else the game's own spot stands).
+ //       "continue": after a quick load restarts the game, those presses in turn (held 4 frames) every so many frames
+ //       until the condition holds (the title screen and its Continue gone through for the player; 2 minutes at most).
++//   autosave after <condition>
++//   autosave when <condition>
++//   autosave settle <frames>
++//   autosave lasting <frames>
++//   autosave pending <condition>
++//   autosave always <condition>
++//   autosave gap <game frames>
++//       Autosaves (the menu's "Autosave after battles and talks", RECOMP_AUTOSAVE=0/1): the condition holds while an
++//       engagement is going on (a battle, a talk, a cutscene or event; not a menu). Once the player has had control
++//       again ("autosave when", else "quicksave when") for <frames> in a row (default 30) after one, the game's own save is
++//       asked for, as F5 does, but no quick save slot is written: the game saves its one save as by itself. An
++//       engagement that ends while a save is still being written is saved once that one is done. "lasting": the
++//       condition must hold that many frames in a row (default 1) to count, for a menu's first or last few frames
++//       that pass for one. "pending": the game already holds a save request it has not made yet (one asked for
++//       where it would not save at once, or its own); instead of asking again, that save is waited for. "gap": after an
++//       engagement, no save is asked for until this many game frames have passed since the last save (held until
++//       then), unless "always" held at some point since the last ask (a battle: saved at once).
+ //   clearbottom
+ //       Render targets are cleared to transparent after each display transfer (before they are drawn into again):
+ //       for games whose bottom screen's pass reuses the top screen's target under a background, which "set" hides.
+@@ -1766,6 +1783,66 @@ bool parse_line(const std::string &line, std::string &err) {
+         err = "unknown quicksave directive " + t[1];
+         return false;
+     }
++    if (d == "autosave" && t.size() >= 2) {  // (runtime/quicksave.cpp)
++        QuickSave &q = quick_cfg;
++        if (t[1] == "after") {
++            if (t.size() < 3) {
++                err = "expected 'autosave after <condition>'";
++                return false;
++            }
++            return (q.auto_after = parse_cond(t, 2, err)) != -2;
++        }
++        if (t[1] == "settle") {
++            s64 n = 0;
++            if (t.size() != 3 || !num(t[2], n) || n < 1 || n > 600) {
++                err = "expected 'autosave settle <frames (1-600)>'";
++                return false;
++            }
++            q.auto_settle = (int)n;
++            return true;
++        }
++        if (t[1] == "when") {
++            if (t.size() < 3) {
++                err = "expected 'autosave when <condition>'";
++                return false;
++            }
++            return (q.auto_when = parse_cond(t, 2, err)) != -2;
++        }
++        if (t[1] == "lasting") {
++            s64 n = 0;
++            if (t.size() != 3 || !num(t[2], n) || n < 1 || n > 600) {
++                err = "expected 'autosave lasting <frames (1-600)>'";
++                return false;
++            }
++            q.auto_lasting = (int)n;
++            return true;
++        }
++        if (t[1] == "always") {
++            if (t.size() < 3) {
++                err = "expected 'autosave always <condition>'";
++                return false;
++            }
++            return (q.auto_always = parse_cond(t, 2, err)) != -2;
++        }
++        if (t[1] == "gap") {
++            s64 n = 0;
++            if (t.size() != 3 || !num(t[2], n) || n < 0 || n > 60 * 60 * 30) {
++                err = "expected 'autosave gap <game frames (0-108000)>'";
++                return false;
++            }
++            q.auto_gap = (int)n;
++            return true;
++        }
++        if (t[1] == "pending") {
++            if (t.size() < 3) {
++                err = "expected 'autosave pending <condition>'";
++                return false;
++            }
++            return (q.auto_pending = parse_cond(t, 2, err)) != -2;
++        }
++        err = "unknown autosave directive " + t[1];
++        return false;
++    }
+     if (d == "stack" && t.size() >= 2) {
+         Stacks &c = stack_cfg;
+         if (t[1] == "owner") {
+diff --git a/runtime/profile.h b/runtime/profile.h
+index 59aee07..4c336f2 100644
+--- a/runtime/profile.h
++++ b/runtime/profile.h
+@@ -143,6 +143,13 @@ struct QuickSave {
+     std::vector<u32> cont;     // after a quick load, these presses in turn...
+     int cont_every = 0;        // ...every so many frames...
+     int cont_until = -1;       // ...until this holds (the game is back: Continue chosen for the player)
++    int auto_after = -2;       // autosaves: an engagement (a battle, a talk, an event) is going on (-2: no autosaves)
++    int auto_settle = 30;      // ...made once the player has had control ("when") this many frames after one
++    int auto_when = -2;        // the player has control for autosaves (-2: as "when")
++    int auto_lasting = 1;      // an engagement: the condition held this many frames in a row (menus' fleeting frames)
++    int auto_always = -2;      // engagements during which this held (battles) are saved after whatever the gap
++    int auto_gap = 0;          // other engagements: at most one save per this many game frames (held until then)
++    int auto_pending = -2;    // the game already holds a save request (not asked again: waited for) (-2: unknown)
+ };
+ 
+ bool load();              // games/<title id>/profile.txt (or RECOMP_PROFILE); false if the game has none
+diff --git a/runtime/quicksave.cpp b/runtime/quicksave.cpp
+index 7aea5ec..80a8769 100644
+--- a/runtime/quicksave.cpp
++++ b/runtime/quicksave.cpp
+@@ -7,6 +7,16 @@
+ // Continue ("quicksave continue") and, once the player has control again, is put back on the spot if the place is
+ // the same.
+ //
++// Autosaves ("autosave" in the profile): each time the player has control in the field again, for a moment, after
++// an engagement (a battle, a talk, a cutscene or event, as the profile tells them; not a menu), the same request is
++// made, and that is all: the game saves its own save as it does by itself ("Saving...", its box and all), and no
++// quick save slot is touched. Walking or flying about, and menus, never ask for one. One that falls due while a save
++// is still being written (an autosave's, a quick save's, the game's own) waits for it to be done, then is made.
++// The first time the player has control after the field comes up (after the title, a load, a game over) is not
++// one: once the field has been down ("quicksave continue ... until" does not hold) for 10 seconds, longer than a map
++// or a battle takes to load, all of this is forgotten. Off in test
++// runs (RECOMP_DETERMINISTIC) unless RECOMP_AUTOSAVE=1.
++//
+ // Folders are never changed in place: a copy is made into "<folder>.tmp" beside it, checked file by file, and only
+ // then swapped in by renaming (the old one to "<folder>.old", removed afterwards). A slot is whole once its
+ // "complete" file, written last, is there; one without it counts as empty.
+@@ -49,6 +59,9 @@ constexpr u64 kGiveUp = 60 * 30;       // the game never saved: stop waiting
+ constexpr u64 kMaxSaving = 60 * 120;   // the game kept writing this long: stop waiting (the slot is left as it was)
+ constexpr u64 kSettle = 60;            // game frames the player has had control before the spot is put back
+ constexpr u64 kRestoreFor = 60 * 180;  // ...looked for this long after a quick load at most
++constexpr u64 kFieldDown = 60 * 10;    // the field down this long: back at the title (a game over, a quit)
++constexpr u64 kAskedBox = 60 * 2;      // an autosave just asked for: its "Saving..." box never counts as an engagement
++constexpr u64 kEndSaved = 60 * 2;      // a save this close to an engagement's end (or after it) covers it
+ constexpr Uint64 kConfirmMs = 3000;    // F9 again within this long loads
+ constexpr int kKeepBackups = 3;        // " before quick load" backups kept
+ constexpr const char *kComplete = "complete";
+@@ -77,6 +90,23 @@ bool restoring;                   // (m)
+ std::atomic<bool> restore_now;
+ u64 control_since;
+ int loaded_slot;                  // the slot this run was quick-loaded from (0: none)
++std::atomic<u64> any_write;       // the frame the save was last written (by anyone)
++std::atomic<bool> any_wrote;
++// autosaves (UI thread)
++bool auto_seen_control;           // the player has had control in this run (what came before is not an engagement)
++bool auto_engaged;                // an engagement since the player last had control
++bool auto_due;                    // control came back after one: a save is due (held while a save is being written)
++bool auto_asked;                  // asked for; waiting for the game's writes to stop
++u64 auto_control;                 // frames in a row the player has had control
++u64 auto_streak;                  // frames in a row the "after" condition has held
++u64 auto_down;                    // frames in a row the field has been down
++u64 auto_asked_at;
++bool auto_always;                 // the "always" condition held since the last save asked for (a battle)
++bool auto_held;                   // a save due is held by "gap" (logged once)
++u64 auto_after_at;                // the last frame the "after" condition held
++u64 auto_engage_end;              // ...as control came back after the engagement
++std::atomic<bool> auto_wrote;
++std::atomic<u64> auto_last_write;
+ Uint64 f9_at;                     // the last F9 that asked for a second one (0: none)
+ 
+ // paths are UTF-8 strings in the runtime (as Windows' narrow paths are not)
+@@ -299,8 +329,10 @@ void prune_backups() {
+ }
+ 
+ void do_load(int n) {
+-    if (state == ASKED) {
+-        menu::notice("A quick save is being made: try again in a moment", 3000);
++    // (not while a save is being written: the game's own, an autosave's; a request it only holds is no matter)
++    if (state == ASKED || (auto_asked && auto_wrote) || (any_wrote && game_frames - any_write < kQuiet)) {
++        menu::notice(state == ASKED ? "A quick save is being made: try again in a moment"
++                                    : "The game is saving: try again in a moment", 3000);
+         LOG("[quicksave] load refused: a save is pending\n");
+         return;
+     }
+@@ -407,9 +439,118 @@ std::string slot_summary(int n) {
+ 
+ void save_written(const std::string &path) {
+     if (path.find("/savedata/") == std::string::npos) return;
+-    last_write = game_frames.load();
++    const u64 now = game_frames.load();
++    last_write = now;
+     wrote = true;
++    auto_last_write = now;
++    auto_wrote = true;
++    any_write = now;
++    any_wrote = true;
++}
++
++bool autosave_configured() { return configured() && profile::quicksave().auto_after >= 0; }
++
++bool autosave_on() {
++    if (!autosave_configured()) return false;
++    static const char *e = getenv("RECOMP_AUTOSAVE");
++    if (e && *e) return atoi(e) != 0;
++    // (test runs: off unless asked for, so that scripted routes play as they did)
++    static const bool deterministic = getenv("RECOMP_DETERMINISTIC") && atoi(getenv("RECOMP_DETERMINISTIC")) != 0;
++    if (deterministic) return false;
++    return g_settings.autosave;
++}
++
++namespace {
++// all that follows engagements forgotten (the field down: the title, a load, a game over)
++void autosave_forget() {
++    if (auto_seen_control || auto_engaged || auto_due) LOG("[autosave] the field is down: engagements forgotten\n");
++    auto_seen_control = auto_engaged = auto_due = auto_always = auto_held = false;
++    auto_control = auto_streak = 0;
++}
++
++// once per game frame (UI thread): engagements followed, the save asked for once control is back after one
++void autosave_update(const profile::QuickSave &q, u64 now) {
++    // ("quicksave continue ... until": the field is up; it is down for a moment as a map or a battle loads)
++    const bool field = profile::cond(q.cont_until);
++    auto_down = field ? 0 : auto_down + 1;
++    const bool control = field && profile::cond(q.auto_when != -2 ? q.auto_when : q.cond);
++    // (not while a save has just been asked for or is being written: its own box never passes for an engagement;
++    // a request the game holds for longer does not stop engagements from counting)
++    const bool writing = (auto_asked && now - auto_asked_at < kAskedBox) || (any_wrote && now - any_write < kQuiet);
++    const bool after = field && !control && profile::cond(q.auto_after);
++    if (after) auto_after_at = now;
++    auto_streak = after && !writing ? auto_streak + 1 : 0;
++    // (a battle: saved after it however soon after the last save; kept until a save is asked for)
++    if (field && auto_seen_control && q.auto_always >= 0 && profile::cond(q.auto_always)) auto_always = true;
++    if (auto_down >= kFieldDown) {
++        autosave_forget();
++    } else if (!field) {
++        auto_control = 0;  // (a map or a battle loading: what was going on goes on)
++    } else if (!control) {
++        auto_control = 0;
++        if (auto_seen_control && auto_streak >= (u64)q.auto_lasting && !auto_engaged) {
++            auto_engaged = true;
++            auto_due = auto_held = false;  // (the save after this one covers the one still held)
++            LOG("[autosave] an engagement starts (frame %llu)\n", (unsigned long long)now);
++        }
++    } else if (++auto_control == (u64)q.auto_settle) {
++        auto_seen_control = true;
++        if (auto_engaged) {
++            auto_engaged = false;
++            auto_due = autosave_on();
++            if (!auto_due) auto_always = false;  // (nothing to save: a battle with autosaves off is not kept)
++            auto_engage_end = auto_after_at;
++            LOG("[autosave] control is back after an engagement%s\n", auto_due ? ": a save is due" : " (autosaves are off)");
++        }
++    }
++    if (auto_asked) {
++        if (auto_wrote && now - auto_last_write >= kQuiet) {
++            auto_asked = false;
++            LOG("[autosave] saved (frame %llu)\n", (unsigned long long)now);
++        } else if (auto_wrote && now - auto_asked_at >= kMaxSaving) {
++            auto_asked = false;
++            if (state != ASKED) ask = false;  // (a request the game's thread never took: not made later)
++            LOG("[autosave] the game kept writing its save: no longer waited for\n");
++        } else if (!auto_wrote && now - auto_asked_at >= kGiveUp) {
++            auto_asked = false;  // (the game's own request stays set: it saves once it judges it safe)
++            if (state != ASKED) ask = false;
++            LOG("[autosave] the game did not save yet: no longer waited for\n");
++        }
++    }
++    if (!auto_due || !control || auto_control < (u64)q.auto_settle) return;
++    // held while a save is still being written: this one's, a quick save's, or the game's own
++    if (writing || state == ASKED) return;
++    if (!autosave_on()) {  // (turned off meanwhile)
++        auto_due = auto_always = false;
++        return;
++    }
++    // the game saved by itself as the engagement ended or since (its own autosave at an event's end, or a request
++    // still set from an earlier one)
++    if (any_wrote && any_write + kEndSaved >= auto_engage_end) {
++        auto_due = auto_always = auto_held = false;
++        LOG("[autosave] the game saved by itself as the engagement ended: not asked again\n");
++        return;
++    }
++    // after talks and events alone, not more often than every "gap" frames: held until then (a battle never is)
++    if (!auto_always && q.auto_gap > 0 && any_wrote && now - any_write < (u64)q.auto_gap) {
++        if (!auto_held) LOG("[autosave] held: the last save was %llu frames ago\n", (unsigned long long)(now - any_write));
++        auto_held = true;
++        return;
++    }
++    auto_due = auto_always = auto_held = false;
++    auto_asked = true;
++    auto_asked_at = now;
++    auto_wrote = false;
++    // the game still holds a request (an earlier ask made where it would not save yet, or its own): it saves once
++    // it judges it safe, and that save covers this one
++    if (q.auto_pending >= 0 && profile::cond(q.auto_pending)) {
++        LOG("[autosave] the game already means to save: waited for (frame %llu)\n", (unsigned long long)now);
++        return;
++    }
++    ask = true;
++    LOG("[autosave] asked the game to save (frame %llu)\n", (unsigned long long)now);
+ }
++}  // namespace
+ 
+ void update(bool game_ran) {
+     if (!configured()) {
+@@ -441,6 +582,7 @@ void update(bool game_ran) {
+             menu::notice("Saving…", 60000);
+         }
+     }
++    if (game_ran && autosave_configured()) autosave_update(q, now);
+     if (state == ASKED) {
+         if (wrote && now - last_write >= kQuiet) {
+             finish_save();
+diff --git a/runtime/quicksave.h b/runtime/quicksave.h
+index 85cca9f..42b1d9b 100644
+--- a/runtime/quicksave.h
++++ b/runtime/quicksave.h
+@@ -1,6 +1,7 @@
+ // Quick saves for games whose profile describes them ("quicksave" in runtime/profile.cpp): F5 asks the game for its
+ // own save, which it makes once it judges it safe, and the save folder is then copied to a slot (with the player's
+ // spot, where the profile says how to find it); F9 (twice) puts a slot back and restarts the game into it.
++// Autosaves make the same request, without a slot, each time the player has control again after an engagement.
+ #pragma once
+ #include <string>
+ 
+@@ -9,6 +10,8 @@ namespace quicksave {
+ constexpr int kSlots = 3;
+ 
+ bool configured();
++bool autosave_configured();                 // the profile describes autosaves ("autosave after")
++bool autosave_on();                         // ...and they are wanted (the menu's setting; RECOMP_AUTOSAVE=0/1 wins)
+ void init();                                // after the profile is loaded (a quick load's restart: its spot)
+ void save();                                // F5, a live script's QUICKSAVE (any thread)
+ void load(int n);                           // QUICKLOAD, the menu: puts slot n back and restarts the game
+diff --git a/runtime/settings.cpp b/runtime/settings.cpp
+index d4fc0b4..050d9a9 100644
+--- a/runtime/settings.cpp
++++ b/runtime/settings.cpp
+@@ -56,6 +56,7 @@ void settings_load() {
+     num("clock_offset", s.clock_offset);
+     num("auto_backup", s.auto_backup);
+     num("forgive_unsaved", s.forgive_unsaved);
++    num("autosave", s.autosave);
+     num("pip", s.pip);
+     num("pip_corner", s.pip_corner);
+     num("pip_x", s.pip_x);
+@@ -97,7 +98,7 @@ void settings_save() {
+       << "\nwindow=" << s.geom[0] << ',' << s.geom[1] << ',' << s.geom[2] << ',' << s.geom[3]
+       << "\nwindow2=" << s.geom2[0] << ',' << s.geom2[1] << ',' << s.geom2[2] << ',' << s.geom2[3] << "\nspeed=" << s.speed << "\nvolume=" << s.volume
+       << "\nshow_fps=" << s.show_fps << "\nclock_offset=" << s.clock_offset << "\nauto_backup=" << s.auto_backup
+-      << "\nforgive_unsaved=" << s.forgive_unsaved
++      << "\nforgive_unsaved=" << s.forgive_unsaved << "\nautosave=" << s.autosave
+       << "\npip=" << s.pip << "\npip_corner=" << s.pip_corner << "\npip_x=" << s.pip_x << "\npip_y=" << s.pip_y
+       << "\npip_size=" << s.pip_size << "\nauto_focus=" << s.auto_focus << "\nhud=" << s.hud
+       << "\ntex_filter=" << s.tex_filter << "\ntexture_pack=" << s.texture_pack << "\npack_ui=" << s.pack_ui << "\nfps60=" << s.fps60 << "\noutlines=" << s.outlines << "\nitem_stacks=" << s.stack_items << "\naim_speed=" << s.aim_speed << "\nflight_speed=" << s.flight_speed << "\nskip_intro=" << s.skip_intro << "\nswords=" << s.swords
+diff --git a/runtime/settings.h b/runtime/settings.h
+index 60d8061..825a15a 100644
+--- a/runtime/settings.h
++++ b/runtime/settings.h
+@@ -30,6 +30,8 @@ struct Settings {
+     s64 clock_offset = 0;   // seconds added to the Mac's clock for the 3DS clock
+     bool auto_backup = true;  // copy the save into backups/ at each launch (the last 5 are kept)
+     bool forgive_unsaved = true;  // clear the profile's "unsaved" marks at launch (no scolding after a crash)
++    bool autosave = true;     // the game's own save asked for after each battle, talk or event (runtime/quicksave.cpp;
++                              // RECOMP_AUTOSAVE=0/1 wins; off under RECOMP_DETERMINISTIC unless RECOMP_AUTOSAVE=1)
+     // single-screen layouts
+     int pip = 1;              // the other screen in a corner: 0 off, 1 while it changes, 2 always
+     int pip_corner = 0;       // 0 top right, 1 top left, 2 bottom right, 3 bottom left
