@@ -1622,7 +1622,10 @@ value qsparty = u32 0x6fcea0
 # 0x100 indoors (a building, the Time Rift), 0 outside
 value qsindoor = u32 0x6fcb74
 quicksave request 0x46c3ec qsadv on 0x45e788
-quicksave when qsfield != 0 and bptr == 0 and fctl == 1
+# Not on the Special Move learning screens (learn_b, learn02_b, learn_char_sel_b: "learnb", "repl", "lsel"): after
+# the Learning Machine they come up with the field's control state still 1, and a save made there ("Saving..." over
+# the list) leaves the list without its cursor, the screen stuck.
+quicksave when qsfield != 0 and bptr == 0 and fctl == 1 and learnb == 0 and repl == 0 and lsel == 0
 # The player: 0x41a3c0(party, -1), the leader the camera follows; position (x y z) at +0x28, facing (radians) at
 # +0x38. The game's own save keeps only the place outside it last stood on (indoors: the room's entrance), so the
 # spot is kept with the slot and put back after a quick load, outside only (the outside is one map; indoors the
@@ -1632,7 +1635,7 @@ quicksave spot place qsindoor when qsindoor == 0
 # after a quick load: Start and A in turn through the title to Continue, until the field is up
 quicksave continue START,A every 45 until qsfield != 0
 # Autosaves (the menu's "Autosave after battles and talks"; runtime/quicksave.cpp): the same request, made each time
-# the player has had control again for half a second after a battle (bptr), a talk or a cutscene/event (fctl 3).
+# the player has had control again for a second after a battle (bptr), a talk or a cutscene/event (fctl 3).
 # Menus are not engagements: the pause menu and its pages (Team Members, Options...) also set fctl 3, told apart by
 # the menu object at [0x6fd868]+0x478 (0 in the field, in talks and in battles; set during the "Saving..." box too),
 # but for a few frames as a menu opens and closes: an engagement lasts 50 frames in a row. A talk that opens a shop
@@ -1644,8 +1647,10 @@ autosave after qsfield != 0 and bptr != 0 or qsfield != 0 and fctl == 3 and qspa
 # "busy" bytes that 0x46caa0 reads are not mirrored: one of them (field+0x72c) can stay set for minutes in the open,
 # where the game only counts it as busy while a counter beside it is high, and engagements would then never end.
 # A request made where the game will not save yet is held by the game (see "pending" below).
-autosave when qsfield != 0 and bptr == 0 and fctl == 1 and qspause == 0
-autosave settle 30
+autosave when qsfield != 0 and bptr == 0 and fctl == 1 and qspause == 0 and learnb == 0 and repl == 0 and lsel == 0
+# (a second: the Learning Machine closes about half a second before its "Choose a Special Move to learn" screen
+# comes up, the field's control state 1 in between)
+autosave settle 60
 autosave lasting 50
 # Battles are saved after at once; talks and events alone at most every 2 minutes (7200 frames: the runtime counts
 # 60 a second), the save held until then, so that reading signs or chatting does not bring up "Saving..." again and

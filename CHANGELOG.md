@@ -10,6 +10,9 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
   screen's edge still do. Interface pieces by the screen's edges (the battle radar and team lists, the minimap, Back
   and the buttons along a side) sit by the wider picture's edges, as far from them as on the 3DS. Vulkan renderer
   only.
+- Special Move Learning Machine: with autosaves on, the "Choose a Special Move to learn" screen could come up
+  without its cursor and stay stuck (an autosave started just as it opened). No save is made on the move learning
+  screens now; it is made once they close.
 - Title screen: pressing Start no longer flashes the bottom screen ("Press button to start") for a moment
   before the Main Menu; the logo stays up until the menu slides in.
 - Title screen: going back from the Main Menu (B) returns to the "Press Start" screen drawn on one screen, as at
