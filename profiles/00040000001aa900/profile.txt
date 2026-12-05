@@ -143,6 +143,23 @@ value mptitle = runtime uitop114
 value mpmet = runtime uitop117
 focus top when mode == 1 and world != 9 and mproom == 1 or mode == 1 and world != 9 and mplocal == 1
 focus top when mode == 1 and world != 9 and mptitle == 1 or mode == 1 and world != 9 and mpmet == 1
+# Photo Fusions (Main Menu): the Take Photo page (photo_t top: the camera view; photo_b bottom: the START FUSION! orb
+# and Back) on one screen, the orb moved to the top screen (rule at the end of the uitop rules). "photob": 1 while it is.
+value photob = runtime uitop125
+# and its menu page (photo04_t), from its first frame: told by the red F of its title "Photo Fusion" (two points of the
+# F's stem and bar, solid red; white just above the bar), drawn before the bottom screen's backdrop is up and ~25 frames
+# before the menu's list (the system menu, "smenu")
+value pft1 = runtime top_px_87_20
+value pft2 = runtime top_px_91_20
+value pft3 = runtime top_px_91_16
+focus top when mode == 1 and world != 9 and photob == 1 or mode == 1 and world != 9 and pft1 in 0xa00000..0xff3030 and pft2 in 0xa00000..0xff3030 and pft3 in 0xe8e8e8..0xffffff
+# The Multiplayer Room in the game world too (the pause menu's Multiplayer, once unlocked: "Ziku-kan Quest", Local and
+# Online Multiplayer, Change Title): the same layouts as the title's room (uitop rules at the end of the uitop rules),
+# laid out the same way. 1 while its heading (or the Local Multiplayer room's) is up; its Change Title and Players Met
+# pages are the pause menu Profile's (prof2 / prof3).
+value wroom = runtime uitop126
+value wlocal = runtime uitop127
+focus top when world == 9 and wroom == 1 or world == 9 and wlocal == 1
 # front end (menus, character creation): both screens side by side, so the character being made stays in view
 pip 50 side when mode == 1 and world != 9
 focus both when mode == 1 and world != 9
@@ -1434,7 +1451,29 @@ uitop 0x3fd2e4 btl_result02_b.bl 200 120 1 only when world == 9 and bptr != 0
 uitop 0x3fd2e4 learn_char_sel_b.bl 200 120 1 only when world == 9
 uitop 0x3fd2e4 adv_pause_b.bl 305 115 0.672 only when world == 9
 uitop 0x3fd2e4 adv_pause_l2_b.bl 200 120 1 hide when prof1 == 0 and pa !in 0xf0f0f0..0xffffff only when world == 9
-# (the three rules above, 119-121) A battle's results: one screen, drawn by the game on the top screen around the
+# Photo Fusions, the Take Photo page (photo_t top: the camera view, two face outlines over all of it, x ~27-173 and
+# ~227-373; its help band y ~205-226): the bottom screen's START FUSION! orb (photo_b, a 400x240 layout, the orb
+# ~147 across) on the top screen at 0.42, between the two faces (root at 200,120: the orb x ~169-231)
+uitop 0x3fd2e4 photo_b.bl 200 120 0.42 only when world != 9
+# The Multiplayer Room in the game world (values wroom / wlocal; the title's room: rules above, with its card, notice
+# and help-line placing, which reach these loads too): the heading and help line, the Local Multiplayer room's, and
+# the list with Back, on the top screen. The card (profile_card01_t) is kept there by the pause menu Profile's rule.
+uitop 0x3fd2e4 net_top_l2_b.bl 200 120 1 only when world == 9
+uitop 0x3fd2e4 net_top_local_l2_b.bl 200 120 1 only when world == 9
+uitop 0x3fd2e4 net_top_b.bl 200 120 1 only when world == 9
+uinode profile_card01_t.bl Part_profile_card_parts01 -84 4 0.58 when wroom == 1 or wlocal == 1
+uinode profile_card01_t.bl Picture_black01 0 2000 when wroom == 1 or wlocal == 1
+uinode profile_card01_t.bl HorizontalBar_charaname 79 -60 0.9 when wroom == 1 or wlocal == 1
+uinode profile_card01_t.bl Window_status01_window01 -2 32 0.9 1 when wroom == 1 or wlocal == 1
+uinode profile_card01_t.bl Null_model 88.3 0 when wroom == 1 or wlocal == 1
+uinode msg_com01_tb.bl Button_0 195 116.67 1.25 when wroom == 1 or wlocal == 1
+uinode msg_com01_tb.bl Part_cursor02 96 14.7 when wroom == 1 or wlocal == 1
+image ui/back_label.png at 35 217.5 27.6 when wroom == 1 and smsg == 0 or wlocal == 1 and smsg == 0
+# Back (button at -185.5,103 of its part) full size at the top left (x 0-29, y 3-37; the help band covers the bottom
+# left): the part at 0, -203 / 0.42, at 1 / 0.42; "Back" beside it
+uinode photo_b.bl Part_button_back01 0 -483.33 2.3810
+image ui/back_label.png at 35 14.5 27.6 when photob == 1 and smsg == 0
+# (uitop119-121, the btl_result rules above) A battle's results: one screen, drawn by the game on the top screen around the
 # posing team (the town's EXP prize screens, uitop97/98, are the same layouts: their unconditioned rules reach these
 # loads too: the gold disc out of sight, the Results card's placing with "zres"). As on the bottom screen, the red star
 # corner (Part_midasi01, its heading empty) top left with the EXP banner ("Melee EXP 42": btl_result_l2_b's, and

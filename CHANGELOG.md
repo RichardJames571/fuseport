@@ -8,6 +8,10 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
   before the Main Menu; the logo stays up until the menu slides in.
 - Title screen: going back from the Main Menu (B) returns to the "Press Start" screen drawn on one screen, as at
   first start, instead of the game's bottom-screen picture.
+- Photo Fusions on one screen: the Take Photo page shows the START FUSION! button between the two faces and Back in
+  the top left, instead of both screens side by side; opening and leaving its menu no longer flashes both screens.
+- Multiplayer Room in the adventure (pause menu, "Ziku-kan Quest" list) on one screen, laid out as the title
+  screen's room, instead of both screens side by side.
 
 ## 0.3.1
 
