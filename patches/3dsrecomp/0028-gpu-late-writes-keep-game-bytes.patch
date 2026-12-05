@@ -1,0 +1,291 @@
+diff --git a/runtime/gpu/pica.h b/runtime/gpu/pica.h
+--- a/runtime/gpu/pica.h
++++ b/runtime/gpu/pica.h
+@@ -658,6 +658,10 @@
+ // without a second pass over dst.
+ u64 hash_mem(const u8 *p, size_t n);
+ u64 copy_hash(u8 *dst, const u8 *src, size_t n);
++// copy_hash for bytes that land in guest memory late, while the game runs on (a target's write-back, a deferred
++// transfer's output): written only if guest memory still holds all of `was` (as it was checked), else nothing is (the
++// game wrote it since: the memory is the game's). *game_wrote: 0 when written, else how many bytes the game changed.
++u64 copy_hash_guarded(u8 *dst, const u8 *src, const u8 *was, size_t n, size_t *game_wrote);
+ 
+ // timing statistics (GPU_STATS=1)
+ extern bool g_stats, g_trace;
+diff --git a/runtime/gpu/gpu.cpp b/runtime/gpu/gpu.cpp
+--- a/runtime/gpu/gpu.cpp
++++ b/runtime/gpu/gpu.cpp
+@@ -97,6 +97,50 @@
+     return XXH3_64bits_digest(&st);
+ }
+ 
++u64 copy_hash_guarded(u8 *dst, const u8 *src, const u8 *was, size_t n, size_t *game_wrote) {
++    // All or nothing: a game store anywhere in it means the memory is the game's again (a freed block given out anew:
++    // its header's words may hold values the old bytes held too, so no byte-by-byte merge). Checked right before the
++    // copy, and each word again as it is written (the game's threads run on): one found changed then, the words
++    // written so far are put back, unless the game wrote them meanwhile too.
++    size_t game = 0;
++    if (memcmp(dst, was, n))  // (as hash_mem reads guest memory)
++        for (size_t i = 0; i < n; i++) game += dst[i] != was[i];
++    if (!game) {
++        size_t i = 0;
++        auto put = [&](size_t k, size_t len, const u8 *from, const u8 *to) {  // (one word or byte: false if it moved)
++            if (len == 8) {
++                u64 f, t;
++                memcpy(&f, from + k, 8);
++                memcpy(&t, to + k, 8);
++                if (__atomic_load_n((u64 *)(dst + k), __ATOMIC_RELAXED) != f) return false;
++                __atomic_store_n((u64 *)(dst + k), t, __ATOMIC_RELAXED);
++                return true;
++            }
++            if (__atomic_load_n(dst + k, __ATOMIC_RELAXED) != from[k]) return false;
++            __atomic_store_n(dst + k, to[k], __ATOMIC_RELAXED);
++            return true;
++        };
++        auto len_at = [&](size_t k) -> size_t { return !((uintptr_t)(dst + k) & 7) && k + 8 <= n ? 8 : 1; };
++        while (i < n) {
++            const size_t len = len_at(i);
++            if (!put(i, len, was, src)) break;
++            i += len;
++        }
++        if (i == n) {
++            if (game_wrote) *game_wrote = 0;
++            return hash_mem(src, n);  // (what was written)
++        }
++        game = 1;
++        for (size_t k = 0; k < i;) {  // (back as it was: the bytes are the game's)
++            const size_t len = len_at(k);
++            put(k, len, src, was);
++            k += len;
++        }
++    }
++    if (game_wrote) *game_wrote = game;
++    return hash_mem(dst, n);
++}
++
+ static inline u32 c5to8(u32 v) { return (v << 3) | (v >> 2); }
+ static inline u32 c6to8(u32 v) { return (v << 2) | (v >> 4); }
+ static inline u32 c4to8(u32 v) { return (v << 4) | v; }
+diff --git a/runtime/gpu/hwshared.h b/runtime/gpu/hwshared.h
+--- a/runtime/gpu/hwshared.h
++++ b/runtime/gpu/hwshared.h
+@@ -93,8 +93,15 @@
+ 
+ // Before writing a target back: the guest memory must still hold what it held when the GPU copy took over. A game
+ // that freed a target and reused its memory has written it since, and on the 3DS those later CPU writes land on top
+-// of what the GPU drew: the guest's bytes win, the GPU copy is dropped. (backend: the log's name for it)
+-bool guest_kept(TargetState &r, const char *backend);
++// of what the GPU drew: the guest's bytes win, the GPU copy is dropped. (backend: the log's name for it; was: given,
++// the guest memory checked is copied there, for copy_hash_guarded: the write-back lands once the GPU made its bytes,
++// and the game's threads may write the memory meanwhile, a block of its heap freed and given out again)
++bool guest_kept(TargetState &r, const char *backend, std::vector<u8> *was = nullptr);
++// A late write (copy_hash_guarded) found guest memory written by the game since it was checked: nothing written, the
++// game's bytes stay. Logged (backend: the log's name; what: "colour target", "transfer output"...).
++void note_game_wrote(const char *backend, const char *what, u32 addr, u32 size, size_t game_bytes);
++// (tests: RECOMP_TEST_WB_DELAY_US=<us> waits that long before each late write lands, as a slow GPU would)
++void test_late_write_delay();
+ 
+ // the GPU copy of an image at addr with this width and format (the tallest; null: none); any: also one that no
+ // longer matches guest memory (synced again from it before it is drawn into)
+diff --git a/runtime/gpu/hwshared.cpp b/runtime/gpu/hwshared.cpp
+--- a/runtime/gpu/hwshared.cpp
++++ b/runtime/gpu/hwshared.cpp
+@@ -4,6 +4,9 @@
+ #include "loader.h"
+ 
+ #include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <thread>
+ #include <filesystem>
+ #include <unordered_map>
+ #include <unordered_set>
+@@ -151,8 +154,13 @@
+     return la;
+ }
+ 
+-bool guest_kept(TargetState &r, const char *backend) {
+-    if (hash_mem(pptr(r.addr), rt_bytes(r)) == r.hash) return true;
++bool guest_kept(TargetState &r, const char *backend, std::vector<u8> *was) {
++    const u8 *p = pptr(r.addr);
++    if (was) {  // (the copy is what is checked: the game's threads may write the memory meanwhile)
++        was->assign(p, p + rt_bytes(r));
++        p = was->data();
++    }
++    if (hash_mem(p, rt_bytes(r)) == r.hash) return true;
+     static int logged;
+     if (logged < 8 || g_stats) {
+         logged++;
+@@ -164,6 +172,18 @@
+     return false;
+ }
+ 
++void note_game_wrote(const char *backend, const char *what, u32 addr, u32 size, size_t game_bytes) {
++    static std::atomic<int> logged;
++    if (logged.fetch_add(1, std::memory_order_relaxed) < 16 || g_stats)
++        LOG("gpu %s: %s %08x+%x: %zu bytes written by the game while its GPU bytes were on their way; the game's kept\n",
++            backend, what, addr, size, game_bytes);
++}
++
++void test_late_write_delay() {
++    static const long us = getenv("RECOMP_TEST_WB_DELAY_US") ? atol(getenv("RECOMP_TEST_WB_DELAY_US")) : 0;
++    if (us > 0) std::this_thread::sleep_for(std::chrono::microseconds(us));
++}
++
+ void GpuOutputs::note(u32 addr, u32 size) {
+     if (!pptr(addr) || !pptr(addr + size - 1)) return;
+     for (auto it = outs.begin(); it != outs.end(); ++it)
+diff --git a/runtime/gpu/vulkan.cpp b/runtime/gpu/vulkan.cpp
+--- a/runtime/gpu/vulkan.cpp
++++ b/runtime/gpu/vulkan.cpp
+@@ -873,26 +873,44 @@
+ void drain_touching(u32 paddr, u32 size, const GRT *keep, const PendingXfer *skip);
+ 
+ 
++// A write-back's bytes land in guest memory (copy_hash_guarded: not if the game wrote it since `was`, the memory
++// guest_kept checked). The game's threads run on while the GPU makes them: a target in a block of the game's heap
++// that the game frees meanwhile, given out again, holds the heap's new block headers by then, and the GPU's bytes
++// over one left the heap's next free walking it for ever (the freeze on a results screen, 0x157160).
++void land_write_back(GRT &r, const u8 *bytes, const std::vector<u8> &was) {
++    test_late_write_delay();
++    size_t game = 0;
++    const u64 h = copy_hash_guarded(pptr(r.addr), bytes, was.data(), rt_bytes(r), &game);
++    r.checked = g_frame.load(std::memory_order_relaxed);
++    r.gpu_newer = false;
++    if (game) {  // (the game's now: read from guest memory when next drawn into)
++        note_game_wrote("vulkan", r.depth ? "depth target" : "colour target", r.addr, rt_bytes(r), game);
++        r.synced = false;
++        return;
++    }
++    r.hash = h;
++    r.synced = true;
++}
++
+ // write a colour target's GPU contents back to guest memory (box-filtered to 1x)
+ void write_back_color(GRT &r) {
+     drain_touching(r.addr, rt_bytes(r), nullptr, nullptr);  // (earlier write-backs of this memory land first)
+-    if (!guest_kept(r, "vulkan")) return;
++    thread_local std::vector<u8> was;
++    if (!guest_kept(r, "vulkan", &was)) return;
+     ensure_buffer(stage_color, rt_bytes(r));
+     VkCommandBuffer cb = new_cb();
+     barrier(cb);
+     encode_guest_color(cb, r, *stage_color);
+     wait_value(submit(), "colour write-back", r.addr);
+     stage_color->invalidate();
+-    r.hash = copy_hash(pptr(r.addr), stage_color->p, rt_bytes(r));
+-    r.checked = g_frame.load(std::memory_order_relaxed);
+-    r.synced = true;
+-    r.gpu_newer = false;
++    land_write_back(r, stage_color->p, was);
+ }
+ 
+ // write a depth target's GPU contents back to guest memory (top-left sample of each pixel)
+ void write_back_depth(GRT &r) {
+     drain_touching(r.addr, rt_bytes(r), nullptr, nullptr);
+-    if (!guest_kept(r, "vulkan")) return;
++    thread_local std::vector<u8> was;
++    if (!guest_kept(r, "vulkan", &was)) return;
+     const u32 W = r.w * S, H = r.h * S;
+     ensure_buffer(stage_depth, (size_t)W * H * 4, Mem::Device);
+     ensure_buffer(stage_stencil, (size_t)W * H, Mem::Device);
+@@ -904,18 +922,14 @@
+     const VkBufferImageCopy cs = buf_copy(0, W, H, VK_IMAGE_ASPECT_STENCIL_BIT);
+     vkCmdCopyImageToBuffer(cb, r.tex->img, VK_IMAGE_LAYOUT_GENERAL, stage_stencil->b, 1, &cs);
+     // into guest memory's format (unchanged where a format has no stencil or fewer depth bytes)
+-    u8 *p = pptr(r.addr);
+-    memcpy(stage_dbytes->p, p, rt_bytes(r));
++    memcpy(stage_dbytes->p, was.data(), rt_bytes(r));
+     stage_dbytes->flush();
+     barrier(cb);
+     const u32 prm[4] = {r.w, r.h, S, r.fmt};
+     dispatch(cb, K_ENC_DEPTH, {kb(0, *stage_depth), kb(1, *stage_stencil), kb(2, *stage_dbytes)}, prm, nullptr, r.w, r.h);
+     wait_value(submit(), "depth write-back", r.addr);
+     stage_dbytes->invalidate();
+-    r.gpu_newer = false;
+-    r.hash = copy_hash(p, stage_dbytes->p, rt_bytes(r));
+-    r.checked = g_frame.load(std::memory_order_relaxed);
+-    r.synced = true;
++    land_write_back(r, stage_dbytes->p, was);
+ }
+ 
+ // ---------------------------------------------------------------- textures and samplers
+@@ -1674,6 +1688,7 @@
+ struct PendingXfer {
+     u64 tl = 0;
+     BufP gbytes, obytes, disp;
++    std::vector<u8> owas;  // guest memory at the output as the transfer was queued (its bytes land over it later)
+     GRT *rt = nullptr;
+     bool rt_writeback = true;
+     u32 in_paddr = 0, out_paddr = 0, in_dims = 0, out_dims = 0, flags = 0, out_size = 0;
+@@ -1684,6 +1699,7 @@
+ };
+ std::deque<std::unique_ptr<PendingXfer>> pending;
+ std::vector<BufP> xbuf_free;     // GX thread only
++std::vector<std::vector<u8>> owas_free;  // GX thread only (PendingXfer::owas, kept for the next ones)
+ std::vector<BufP> disp_free;     // under disp_mtx
+ std::vector<Buf *> disp_reading;  // under disp_mtx: images the UI reads outside the lock (not reused meanwhile)
+ bool recyclable(const BufP &b) {
+@@ -1702,28 +1718,49 @@
+ }
+ 
+ 
++void drop_displays(u32 paddr, u32 size, bool definite);
++
+ void finalize(PendingXfer &op) {
+     wait_value(op.tl, op.depth_wb ? "depth write-back" : "display transfer", op.depth_wb ? op.rt->addr : op.out_paddr);
+     GRT &r = *op.rt;
+     const u32 nb = rt_bytes(r);
+-    if (op.rt_writeback && guest_kept(r, "vulkan")) {
++    thread_local std::vector<u8> was;
++    if (op.rt_writeback && guest_kept(r, "vulkan", &was)) {
+         op.gbytes->invalidate();
+-        r.hash = copy_hash(pptr(r.addr), op.gbytes->p, nb);
++        test_late_write_delay();
++        size_t game = 0;
++        const u64 h = copy_hash_guarded(pptr(r.addr), op.gbytes->p, was.data(), nb, &game);
+         r.checked = g_frame.load(std::memory_order_relaxed);
++        if (game) {  // (as guest_kept finds it: the game's now, nothing written)
++            note_game_wrote("vulkan", r.depth ? "depth target" : "colour target", r.addr, nb, game);
++            r.gpu_newer = false;
++            r.synced = false;
++        } else {
++            r.hash = h;
++        }
+         for (GRT *g : op.restored)  // (made from these bytes before they were in guest memory)
+-            if (g->synced) g->hash = hash_mem(pptr(g->addr), rt_bytes(*g));
++            if (game) g->synced = false;
++            else if (g->synced) g->hash = hash_mem(pptr(g->addr), rt_bytes(*g));
+     }
+     if (op.depth_wb) {  // (colour targets restored from its bytes may still be in a command buffer being recorded)
+         retire([b = std::move(op.gbytes)] {});
+         return;
+     }
+     op.obytes->invalidate();
+-    const u64 out_hash = copy_hash(pptr(op.out_paddr), op.obytes->p, op.out_size);
++    // (the game was told the transfer was done when it was queued: what it wrote at the output since is its own)
++    test_late_write_delay();
++    size_t game = 0;
++    const u64 out_hash = copy_hash_guarded(pptr(op.out_paddr), op.obytes->p, op.owas.data(), op.out_size, &game);
++    if (game) {
++        note_game_wrote("vulkan", "transfer output", op.out_paddr, op.out_size, game);
++        drop_displays(op.out_paddr, op.out_size, true);  // (not the picture any more)
++    }
+     texcache_invalidate(op.out_paddr, op.out_size);
+     rts_overwritten(rts, op.out_paddr, op.out_size);
+     if (tf_mode || texpack::active() || texpack::dumping()) gpu_outs.note(op.out_paddr, op.out_size);
+     xbuf_free.push_back(std::move(op.gbytes));
+     xbuf_free.push_back(std::move(op.obytes));
++    if (owas_free.size() < 8) owas_free.push_back(std::move(op.owas));
+     std::lock_guard<std::mutex> lk(disp_mtx);
+     auto it = displays.by_addr.find(op.out_paddr);
+     if (it != displays.by_addr.end() && it->second.tl == op.tl && it->second.buf == op.disp) {
+@@ -3095,6 +3132,8 @@
+     if (src->clear_next) clear_now(*src);
+     op->gbytes = take_buffer(xbuf_free, rt_bytes(*src));
+     op->obytes = take_buffer(xbuf_free, out_size);
++    if (!owas_free.empty()) op->owas = std::move(owas_free.back()), owas_free.pop_back();
++    op->owas.assign(pptr(out_paddr), pptr(out_paddr) + out_size);
+     {
+         std::lock_guard<std::mutex> lk(disp_mtx);
+         op->disp = take_buffer(disp_free, (size_t)TW * rows * 4);

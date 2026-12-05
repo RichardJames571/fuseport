@@ -4,6 +4,18 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
 ## Unreleased
 
+- **Fix: a freeze after battle results** (seen after World Tournament fights). With the Vulkan renderer, a finished
+  picture could be written into memory the game had already reused. Late writes now only land if the game has not
+  touched that memory.
+- **Fix: "Skip intro" did nothing on some graphics cards**: the opening played in full.
+- **Fix: short frame drops** introduced in 0.3.0 by the freeze guard (it took a lock hundreds of times a frame).
+- **The mouse pointer hides** while you play with a keyboard or controller and comes back when you move the mouse.
+- One screen, drawn by the game itself instead of copied pictures (no more brief flash of two screens): the pause
+  menu, battle results, and the second page of Special Move learning.
+- Battle: the Teams view (hold C / LB) no longer overlaps the radar; the radar and the Teams prompt stand aside
+  during attack scenes.
+- A Main or Sub event's "successfully cleared!" notice shows beside the player, not over the event card.
+
 ## 0.3.0
 
 - **Fix: the game could freeze right after a battle** (most often after the fights near Fortuneteller Baba's). The

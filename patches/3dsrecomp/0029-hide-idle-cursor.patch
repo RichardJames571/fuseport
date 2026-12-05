@@ -1,0 +1,130 @@
+--- a/runtime/frontend.cpp	2026-12-04 20:32:03.128531401 +0000
++++ b/runtime/frontend.cpp	2026-12-05 01:37:33.358270351 +0000
+@@ -66,6 +66,73 @@
+ // kept with the flag wherever it is set
+ static int pad_last_used = -1;
+ static void set_gamepad_flag(int v) { profile::set_runtime("gamepad", pad_last_used = v); }
++// the mouse pointer: hidden over the windows once the mouse has been still for 2 s, or when the keyboard or a gamepad
++// is used while the mouse is not (nothing for 1 s); back once the mouse clicks or moves a few pixels. Fingers' and
++// pens' made-up mouse events and the port's injected ones (scripts, RECOMP_LIVE) leave it as it is, and it never hides
++// while a mouse button is held (a touch-screen press or drag, moving the corner screen)
++static constexpr Uint32 kInjected = 0x52435049;  // in an injected event's common.reserved (SDL_PushEvent keeps it;
++                                                 // `which` cannot tell: Windows' real mouse is 0 too)
++static bool cursor_hidden;
++static Uint64 cursor_used_at;  // SDL_GetTicks of the last real mouse use
++static float cursor_travel;    // how far the mouse has moved since it was hidden
++static void cursor_show(bool show, const char *why) {
++    if (show != cursor_hidden) return;
++    cursor_hidden = !show;
++    cursor_travel = 0;
++    if (show) SDL_ShowCursor();
++    else SDL_HideCursor();
++    if (!kernel::deterministic()) LOG("frontend: mouse pointer %s (%s)\n", show ? "shown" : "hidden", why);
++}
++static bool cursor_button_held() { return SDL_GetMouseState(nullptr, nullptr) != 0; }
++static void cursor_hide_for_keys() {
++    if (!cursor_hidden && SDL_GetTicks() - cursor_used_at >= 1000 && !cursor_button_held()) cursor_show(false, "keys");
++}
++// each event; captured: the mouse aims (relative mode, SDL hides the pointer itself)
++static void cursor_event(const SDL_Event &ev, bool captured) {
++    if (captured || ev.common.reserved == kInjected) return;
++    auto real = [](SDL_MouseID w) { return w != SDL_TOUCH_MOUSEID && w != SDL_PEN_MOUSEID; };
++    switch (ev.type) {
++    case SDL_EVENT_MOUSE_MOTION:
++        if (!real(ev.motion.which)) return;
++        if (cursor_hidden) {  // (a nudged desk is not the mouse being used)
++            cursor_travel += std::fabs(ev.motion.xrel) + std::fabs(ev.motion.yrel);
++            if (cursor_travel < 4) return;
++        }
++        break;
++    case SDL_EVENT_MOUSE_BUTTON_DOWN:
++    case SDL_EVENT_MOUSE_BUTTON_UP:
++        if (!real(ev.button.which)) return;
++        break;
++    case SDL_EVENT_MOUSE_WHEEL:
++        if (!real(ev.wheel.which)) return;
++        break;
++    case SDL_EVENT_KEY_DOWN:
++        if (!ev.key.repeat) cursor_hide_for_keys();
++        return;
++    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
++        cursor_hide_for_keys();
++        return;
++    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
++        if (std::abs((int)ev.gaxis.value) > 16000) cursor_hide_for_keys();
++        return;
++    default:
++        return;
++    }
++    cursor_used_at = SDL_GetTicks();
++    cursor_show(true, "mouse");
++}
++// once a frame: the idle timeout, not while something the mouse may be pointing at is up (the port's menu, the
++// game's keyboard, the one-screen overlays); opening the menu shows the pointer
++static void cursor_idle(bool menu_open, bool overlay_open, bool captured) {
++    static bool was_open;
++    if (menu_open && !was_open && !captured) {
++        cursor_used_at = SDL_GetTicks();
++        cursor_show(true, "menu");
++    }
++    was_open = menu_open;
++    if (captured || cursor_hidden || menu_open || overlay_open || cursor_button_held()) return;
++    if (SDL_GetTicks() - cursor_used_at >= 2000) cursor_show(false, "idle");
++}
+ static void pad_changed() {
+     std::string kind;
+     if (pad) {
+@@ -1037,7 +1104,7 @@
+     pip_grip = {r.x + (r.w - gw) / 2, below ? r.y + r.h : r.y - gh, gw, gh};
+     pip_handle = {left ? r.x - gh : r.x + r.w, below ? r.y + r.h : r.y - gh, gh, gh};
+     float mx, my, lx = -1, ly = -1;
+-    if (SDL_GetMouseFocus() == window) {
++    if (SDL_GetMouseFocus() == window && !cursor_hidden) {  // (a hidden pointer shows nothing)
+         SDL_GetMouseState(&mx, &my);
+         SDL_RenderCoordinatesFromWindow(renderer, mx, my, &lx, &ly);
+     }
+@@ -1948,6 +2015,7 @@
+                 ke.type = SDL_EVENT_KEY_DOWN;
+                 ke.key.scancode = SDL_GetScancodeFromName(n.c_str());
+                 ke.key.down = true;
++                ke.common.reserved = kInjected;
+                 SDL_PushEvent(&ke);
+             }
+             live_keys.clear();
+@@ -1985,6 +2053,7 @@
+                     me.button.x = wx;
+                     me.button.y = wy;
+                 }
++                me.common.reserved = kInjected;
+                 SDL_PushEvent(&me);
+             } else if (k.frame == frame_count && !k.text.empty() && !typing && !menu::keyboard_open()) {
+                 type_text(k.text);  // a test knows the game's own keyboard is up, with or without a "keyboard" rule
+@@ -1993,16 +2062,19 @@
+                 te.type = SDL_EVENT_TEXT_INPUT;
+                 te.text.windowID = SDL_GetWindowID(window);
+                 te.text.text = k.text.c_str();
++                te.common.reserved = kInjected;
+                 SDL_PushEvent(&te);
+             } else if (k.frame == frame_count) {
+                 SDL_Event ke{};
+                 ke.type = SDL_EVENT_KEY_DOWN;
+                 ke.key.scancode = k.key;
+                 ke.key.down = true;
++                ke.common.reserved = kInjected;
+                 SDL_PushEvent(&ke);
+             }
+         SDL_Event ev;
+         while (SDL_PollEvent(&ev)) {
++            cursor_event(ev, aiming && SDL_GetWindowRelativeMouseMode(window));
+             if (ev.type == SDL_EVENT_QUIT) frontend_quit();
+             if (ev.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+                 if (window2 && ev.window.windowID == SDL_GetWindowID(window2)) {  // back to one window
+@@ -2146,6 +2218,8 @@
+                 if (ev.key.mod & SDL_KMOD_SHIFT) kernel::gsp_request_dump();
+             }
+         }
++        cursor_idle(menu::is_open(), menu::keyboard_open() || onescreen::overlay_open(),
++                    aiming && SDL_GetWindowRelativeMouseMode(window));
+         if (touch::take_menu()) menu::toggle();
+         if (touch::take_swap()) swap_screens();
+         update_auto_scale();

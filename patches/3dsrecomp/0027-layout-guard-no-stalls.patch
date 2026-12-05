@@ -1,0 +1,553 @@
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -290,6 +290,9 @@
+ #include <algorithm>
+ #include <atomic>
+ #include <cctype>
++#include <chrono>
++#include <cstdarg>
++#include <thread>
+ #include <cmath>
+ #include <fstream>
+ #include <array>
+@@ -431,11 +434,67 @@
+ // +0x1a4, "uinode" positions at +0x68..+0x7c) once other objects and block headers were there: a header's size
+ // overwritten with 0.0 left the game's next free walking that block for ever (the hang after a battle, 0x157160).
+ // A root seen in such a block when it was first followed (see UiTopRoot::heap) is followed only while it is.
++//
++// The checks of a layout's tree (guest_readable on each node, its drawable, its heap block) are answered from the spans
++// of guest memory seen while a ReadScope is open (kernel::guest_span: one kmutex lock per span, not one per check: the
++// layouts' walks under ui_top_roots_m took hundreds a frame, each contended with the game's threads). A scope lasts
++// one locked step, so a span is never older than that step.
++struct ReadSpans {
++    static constexpr int kMax = 16;
++    u32 lo[kMax];
++    u64 hi[kMax];
++    bool ok[kMax];
++    int n = 0;
++};
++static thread_local ReadSpans *read_spans;
++struct ReadScope {
++    ReadSpans spans;
++    ReadSpans *prev;
++    ReadScope() : prev(read_spans) { read_spans = &spans; }
++    ~ReadScope() { read_spans = prev; }
++    ReadScope(const ReadScope &) = delete;
++    ReadScope &operator=(const ReadScope &) = delete;
++};
++static bool readable(u32 a, u32 size) {  // kernel::guest_readable, from the open scope's spans
++    ReadSpans *c = read_spans;
++    if (!c) return kernel::guest_readable(a, size);
++    int i = 0;
++    while (i < c->n && (a < c->lo[i] || a >= c->hi[i])) i++;
++    if (i == c->n) {
++        u32 lo;
++        u64 hi;
++        const bool ok = kernel::guest_span(a, &lo, &hi);
++        if (c->n == ReadSpans::kMax) c->n--;  // (full: the last one makes way)
++        c->lo[c->n] = lo, c->hi[c->n] = hi, c->ok[c->n] = ok;
++        i = c->n++;
++    }
++    if (!c->ok[i]) return false;
++    return (u64)a + size <= c->hi[i] || kernel::guest_readable(a, size);  // (past the span: as guest_readable says)
++}
+ static bool heap_live(u32 p) {
+-    if (p < 0x28 || (p & 3) || !kernel::guest_readable(p - 8, 8)) return false;
++    if (p < 0x28 || (p & 3) || !readable(p - 8, 8)) return false;
+     const u32 h = r32(p - 8);
+-    return h <= p - 0x20 && p - h <= 0x20 + 0x1000 && kernel::guest_readable(h, 0x20) && r16(h) == 0x4444;
++    return h <= p - 0x20 && p - h <= 0x20 + 0x1000 && readable(h, 0x20) && r16(h) == 0x4444;
+ }
++// log lines kept while a lock is held, written once it is released (rt_log flushes each line: a lock the other
++// thread waits for is not held across that); declared before the lock_guard, so it is destroyed after it
++struct DeferLog {
++    std::vector<std::string> lines;
++    __attribute__((format(printf, 2, 3))) void add(const char *fmt, ...) {
++        char buf[512];
++        va_list ap;
++        va_start(ap, fmt);
++        vsnprintf(buf, sizeof buf, fmt, ap);
++        va_end(ap);
++        lines.emplace_back(buf);
++    }
++    DeferLog() = default;
++    DeferLog(const DeferLog &) = delete;
++    DeferLog &operator=(const DeferLog &) = delete;
++    ~DeferLog() {
++        for (const std::string &l : lines) LOG("%s", l.c_str());
++    }
++};
+ 
+ static u32 text_fn, text_vt, pic_vt;  // "uitext <text update function> <text vtable> [<picture vtable>]"
+ static bool texts_dirty;
+@@ -444,12 +503,12 @@
+ // list with the same two functions as a text's drawable (virtuals +0xc, +0x10), 0 otherwise
+ static u32 node_drawable(u32 node) {
+     const u32 tvt = text_drawable_vt;  // (the text drawable's class, read from the first text seen)
+-    if (!text_vt || !tvt || !kernel::guest_readable(node, 0x1f4)) return 0;
++    if (!text_vt || !tvt || !readable(node, 0x1f4)) return 0;
+     for (const u32 at : {0x1b0u, 0x1f0u}) {  // (texts, pictures: +0x1b0; the bar and window kinds: +0x1f0)
+         const u32 d = r32(node + at);
+-        if (!d || !kernel::guest_readable(d, 0x24)) continue;
++        if (!d || !readable(d, 0x24)) continue;
+         const u32 vt = r32(d);
+-        if (kernel::guest_readable(vt, 0x14) && r32(vt + 0xc) == r32(tvt + 0xc) && r32(vt + 0x10) == r32(tvt + 0x10)) return d;
++        if (readable(vt, 0x14) && r32(vt + 0xc) == r32(tvt + 0xc) && r32(vt + 0x10) == r32(tvt + 0x10)) return d;
+     }
+     return 0;
+ }
+@@ -474,11 +533,13 @@
+             d = 0;  // (gone or reused)
+         const u32 vt = d ? r32(node) : 0;
+         flag = 0, bit = 0;
+-        if (vt == text_vt && kernel::guest_readable(node, 0x7b8)) flag = node + 0x7b5, bit = 1;
+-        else if (vt && vt == pic_vt && kernel::guest_readable(node, 0x270)) flag = node + 0x26c, bit = 4;
++        if (vt == text_vt && readable(node, 0x7b8)) flag = node + 0x7b5, bit = 1;
++        else if (vt && vt == pic_vt && readable(node, 0x270)) flag = node + 0x26c, bit = 4;
+         return d;
+     };
+     {
++        DeferLog dl;
++        ReadScope rs;
+         std::lock_guard<std::mutex> lock(texts_m);
+         if (!texts_dirty) return;
+         texts_dirty = false;
+@@ -487,7 +548,7 @@
+             const u32 node = *it, d = drawable(node);
+             if (!d) {
+                 if (const auto id = text_ids.find(node); id != text_ids.end()) {
+-                    LOG("[profile] uitext: %08x dropped (its layout is gone)\n", node);
++                    dl.add("[profile] uitext: %08x dropped (its layout is gone)\n", node);
+                     texts_dead[node] = id->second.root;
+                 }
+                 texts_hid.erase(node), text_ids.erase(node), it = texts_off.erase(it);
+@@ -511,6 +572,7 @@
+     }
+     for (const Call &k : calls) {
+         {
++            ReadScope rs;
+             std::lock_guard<std::mutex> lock(texts_m);
+             // (still wanted, and still what it was: a layout freed meanwhile was forgotten, its nodes with it)
+             if (k.off ? !texts_off.count(k.node) || !text_ids.count(k.node) : texts_off.count(k.node) > 0) continue;
+@@ -521,8 +583,12 @@
+         rt_guest_call(c, r32(r32(k.d) + k.slot), k.d);
+         if (k.flag) w8(k.flag, (u8)(k.off ? g_mem[k.flag] & ~k.bit : g_mem[k.flag] | k.bit));
+         if (k.off) {
+-            std::lock_guard<std::mutex> lock(texts_m);
+-            if (texts_hid.insert(k.node).second) LOG("[profile] uitext: %08x (%08x) hidden\n", k.node, r32(k.node));
++            bool noted;
++            {
++                std::lock_guard<std::mutex> lock(texts_m);
++                noted = texts_hid.insert(k.node).second;
++            }
++            if (noted) LOG("[profile] uitext: %08x (%08x) hidden\n", k.node, r32(k.node));
+         } else {
+             LOG("[profile] uitext: %08x shown\n", k.node);
+         }
+@@ -532,7 +598,7 @@
+ struct UiTopRoot { u32 root, vt; size_t rule; bool hidden = false; bool own = true; bool heap = false; };  // (own: a kept layout's own flag to give back; heap: see heap_live)
+ // the noted nodes of layouts no longer followed (gone, or a new layout loaded where they were) forgotten, untouched
+ // (called with ui_top_roots_m held: that lock, then texts_m, as ui_top_show takes them)
+-static void forget_texts(const std::vector<UiTopRoot> &live) {
++static void forget_texts(const std::vector<UiTopRoot> &live, DeferLog &dl) {
+     std::lock_guard<std::mutex> lock(texts_m);
+     std::map<u32, int> gone;  // (per root, for the log)
+     for (auto it = text_ids.begin(); it != text_ids.end();) {
+@@ -544,7 +610,7 @@
+     std::erase_if(texts_dead, [&](const auto &e) {
+         return std::none_of(live.begin(), live.end(), [&](const UiTopRoot &u) { return u.root == e.second; });
+     });
+-    for (auto &[root, n] : gone) LOG("[profile] uitext: %d noted pieces of layout %08x forgotten (it is gone)\n", n, root);
++    for (auto &[root, n] : gone) dl.add("[profile] uitext: %d noted pieces of layout %08x forgotten (it is gone)\n", n, root);
+ }
+ struct UiNode { std::string file, node; float x, y, scale; bool hide = false; int cond = -1; float scale_y = 0; };  // (scale_y: 0 = scale)
+ // "uinode ... when <condition>": a node placed there while the condition holds, back where it was otherwise
+@@ -560,66 +626,128 @@
+ // so dispatched) is hooked, and the layout stops being followed as the game starts freeing it, on the game thread,
+ // under ui_top_roots_m, which the frontend's update holds from its checks to its writes (heap_live is the second
+ // guard, for a layout freed another way). Every pane of that class goes through the hook: the followed roots are also
+-// kept in a small lock-free list (a sequence lock: written under ui_top_roots_m, read by the hook), so that the
+-// others go on without the lock.
+-constexpr int kFollowedMax = 64;
++// kept in a lock-free list (a sequence lock: written under ui_top_roots_m, read by the hook), so that the others go
++// on without the lock. (Only the game thread adds roots, so a hook never misses one it added itself; the frontend
++// only takes roots out, and a hook reading the list as that happens takes the lock for nothing at worst.)
++constexpr int kFollowedMax = 256;
+ static std::atomic<u32> followed[kFollowedMax];
+ static std::atomic<int> followed_n;     // (-1: more than fit, every pane takes the lock)
+ static std::atomic<u32> followed_seq;   // (odd while being written)
+ static std::vector<u32> root_dtors;  // (hooked; under ui_top_roots_m)
+-static void roots_changed() {  // (ui_top_roots_m held) the list made again: ui_top_roots' and ui_live's roots
+-    followed_seq.fetch_add(1, std::memory_order_acq_rel);
++// for the [stats] lines (frontend.cpp): the hooks' waits for ui_top_roots_m, how long the frontend's update held it
++// at a time and waited for it, how often the followed roots did not fit
++static std::atomic<u64> guard_locks, guard_waits, guard_wait_ns, guard_wait_max_ns, guard_hold_max_ns, guard_upd_wait_max_ns,
++    guard_over;
++static u64 guard_now_ns() {
++    return (u64)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
++}
++static void guard_note_max(std::atomic<u64> &m, u64 v) {
++    u64 c = m.load(std::memory_order_relaxed);
++    while (v > c && !m.compare_exchange_weak(c, v, std::memory_order_relaxed)) {}
++}
++// ui_top_roots_m taken by the frontend's update, with how long it waited and held it noted
++struct UpdateLock {
++    std::unique_lock<std::mutex> lock;
++    u64 t;
++    UpdateLock() : lock(ui_top_roots_m, std::try_to_lock) {
++        if (!lock.owns_lock()) {
++            const u64 t0 = guard_now_ns();
++            lock.lock();
++            t = guard_now_ns();
++            guard_note_max(guard_upd_wait_max_ns, t - t0);
++        } else {
++            t = guard_now_ns();
++        }
++    }
++    ~UpdateLock() { guard_note_max(guard_hold_max_ns, guard_now_ns() - t); }
++};
++static void roots_changed() {  // (ui_top_roots_m held) the list made again, if its roots changed: ui_top_roots' and ui_live's
++    u32 now[kFollowedMax];
+     int n = 0;
+     bool over = false;
+     auto add = [&](u32 r) {
+         for (int i = 0; i < n; i++)
+-            if (followed[i].load(std::memory_order_relaxed) == r) return;
++            if (now[i] == r) return;
+         if (n == kFollowedMax) over = true;
+-        else followed[n++].store(r, std::memory_order_relaxed);
++        else now[n++] = r;
+     };
+     for (const UiTopRoot &u : ui_top_roots) add(u.root);
+     for (const UiLive &l : ui_live) add(l.root);
+-    followed_n.store(over ? -1 : n, std::memory_order_relaxed);
+-    followed_seq.fetch_add(1, std::memory_order_acq_rel);
++    const int nn = over ? -1 : n, cur = followed_n.load(std::memory_order_relaxed);  // (only written under the lock)
++    if (nn == cur) {
++        bool same = true;
++        for (int i = 0; i < n && same; i++) same = followed[i].load(std::memory_order_relaxed) == now[i];
++        if (same) return;
++    }
++    if (over && cur >= 0) guard_over.fetch_add(1, std::memory_order_relaxed);  // (logged by log_guard_stats, the first time)
++    const u32 seq = followed_seq.load(std::memory_order_relaxed);
++    followed_seq.store(seq + 1, std::memory_order_relaxed);
++    std::atomic_thread_fence(std::memory_order_release);
++    for (int i = 0; i < n; i++) followed[i].store(now[i], std::memory_order_relaxed);
++    followed_n.store(nn, std::memory_order_relaxed);
++    followed_seq.store(seq + 2, std::memory_order_release);
++}
++static inline void cpu_relax() {
++#if defined(__x86_64__) || defined(__i386__)
++    __builtin_ia32_pause();
++#elif defined(__aarch64__) || defined(__arm__)
++    __asm__ __volatile__("yield");
++#endif
+ }
+ static bool maybe_followed(u32 p) {
+-    for (;;) {
++    for (int spins = 0;; spins++) {
+         const u32 seq = followed_seq.load(std::memory_order_acquire);
+-        if (seq & 1) continue;
+-        const int n = followed_n.load(std::memory_order_relaxed);
+-        bool hit = n < 0;
+-        for (int i = 0; i < n && !hit; i++) hit = followed[i].load(std::memory_order_relaxed) == p;
+-        std::atomic_thread_fence(std::memory_order_acquire);
+-        if (followed_seq.load(std::memory_order_relaxed) == seq) return hit;
++        if (!(seq & 1)) {
++            const int n = followed_n.load(std::memory_order_relaxed);
++            bool hit = n < 0;
++            for (int i = 0; i < n && i < kFollowedMax && !hit; i++) hit = followed[i].load(std::memory_order_relaxed) == p;
++            std::atomic_thread_fence(std::memory_order_acquire);
++            if (followed_seq.load(std::memory_order_relaxed) == seq) return hit;
++        }
++        if (spins < 64) cpu_relax();
++        else spins = 64, std::this_thread::yield();
+     }
+ }
+ static void root_free_hook(CPU *c) {
+     const u32 p = c->r[0];
+     if (!maybe_followed(p)) return;
+-    std::lock_guard<std::mutex> lock(ui_top_roots_m);
++    DeferLog dl;  // (written once the lock is released)
++    std::unique_lock<std::mutex> lock(ui_top_roots_m, std::try_to_lock);
++    if (!lock.owns_lock()) {  // (the frontend's update in its checks and writes: waited for, noted)
++        const u64 t0 = guard_now_ns();
++        lock.lock();
++        const u64 w = guard_now_ns() - t0;
++        guard_waits.fetch_add(1, std::memory_order_relaxed);
++        guard_wait_ns.fetch_add(w, std::memory_order_relaxed);
++        guard_note_max(guard_wait_max_ns, w);
++    }
++    guard_locks.fetch_add(1, std::memory_order_relaxed);
++    const size_t roots = ui_top_roots.size();
+     std::erase_if(ui_top_roots, [&](const UiTopRoot &u) {
+         if (u.root != p) return false;
+-        LOG("[profile] uitop: %s at %08x freed by the game, no longer followed\n", ui_tops[u.rule].file.c_str(), p);
++        dl.add("[profile] uitop: %s at %08x freed by the game, no longer followed\n", ui_tops[u.rule].file.c_str(), p);
+         return true;
+     });
+-    // (its "uinode ... when" entries and noted texts too, whether or not the root itself was still followed)
++    // (its "uinode ... when" entries too, whether or not the root itself was still followed; its noted texts, all
++    // under ui_top_roots' roots, as it goes from there)
++    const size_t lives = ui_live.size();
+     std::erase_if(ui_live, [&](const UiLive &l) { return l.root == p; });
+-    forget_texts(ui_top_roots);
+-    roots_changed();
++    if (ui_top_roots.size() != roots) forget_texts(ui_top_roots, dl);
++    if (ui_top_roots.size() != roots || ui_live.size() != lives) roots_changed();
+ }
+ // (lock held) the root's class's deleting destructor hooked, once per class
+-static void hook_root_dtor(u32 root) {
++static void hook_root_dtor(u32 root, DeferLog &dl) {
+     const u32 vt = r32(root);
+     if (!kernel::guest_readable(vt + 4, 4)) return;
+     const u32 dtor = r32(vt + 4) & ~1u;
+     if (!dtor || std::find(root_dtors.begin(), root_dtors.end(), dtor) != root_dtors.end()) return;
+     if (root_dtors.size() >= 2 || !rt_try_add_dispatch_hook(dtor, root_free_hook)) {
+-        LOG("[profile] uitop: no hook left for %08x (layout roots of vtable %08x followed by their heap block alone)\n", dtor, vt);
++        dl.add("[profile] uitop: no hook left for %08x (layout roots of vtable %08x followed by their heap block alone)\n", dtor, vt);
+         root_dtors.push_back(dtor);  // (not tried again)
+         return;
+     }
+     root_dtors.push_back(dtor);
+-    LOG("[profile] uitop: layout roots' destructor %08x hooked (vtable %08x)\n", dtor, vt);
++    dl.add("[profile] uitop: layout roots' destructor %08x hooked (vtable %08x)\n", dtor, vt);
+ }
+ std::vector<ScaleRule> scale_rules;  // (fixed once the profile is loaded: the game's threads read them)
+ std::vector<Bind> bind_list;
+@@ -1982,15 +2110,16 @@
+             LOG("[profile] uitop: %s placed at %g,%g, %g of its size\n", r.file.c_str(), r.x, r.y, r.scale);
+         }
+         if (root && kernel::guest_readable(root, 0x1a8)) {  // (followed: "hide when", and the "uitop<n>" value)
++            DeferLog dl;
+             std::lock_guard<std::mutex> lock(ui_top_roots_m);
+             // (a new layout where an old one was: the old one's entries go, so none of them acts on the new one)
+             std::erase_if(ui_top_roots, [&](const UiTopRoot &u) { return u.root == root; });
+             std::erase_if(ui_live, [&](const UiLive &l) { return l.root == root; });
+-            forget_texts(ui_top_roots);  // (before the new one is followed: nothing noted under this root is its)
++            forget_texts(ui_top_roots, dl);  // (before the new one is followed: nothing noted under this root is its)
+             ui_top_roots.push_back({root, r32(root), (size_t)(&r - ui_tops.data())});
+             ui_top_roots.back().heap = heap_live(root);
+-            if (!ui_top_roots.back().heap) LOG("[profile] uitop: %s at %08x is not in a heap block (followed by its vtable alone)\n", r.file.c_str(), root);
+-            hook_root_dtor(root);
++            if (!ui_top_roots.back().heap) dl.add("[profile] uitop: %s at %08x is not in a heap block (followed by its vtable alone)\n", r.file.c_str(), root);
++            hook_root_dtor(root, dl);
+             roots_changed();
+         }
+         for (const UiNode *n : nodes) {
+@@ -2028,9 +2157,11 @@
+             l.heap = heap_live(root), l.at_heap = heap_live(at);
+             memcpy(&l.x, g_mem + at + 0x68, 4), memcpy(&l.y, g_mem + at + 0x6c, 4);
+             memcpy(&l.sx, g_mem + at + 0x78, 4), memcpy(&l.sy, g_mem + at + 0x7c, 4);
+-            std::lock_guard<std::mutex> lock(ui_top_roots_m);
+-            ui_live.push_back(l);
+-            roots_changed();
++            {
++                std::lock_guard<std::mutex> lock(ui_top_roots_m);
++                ui_live.push_back(l);
++                roots_changed();
++            }
+             LOG("[profile] uinode: %s at %g,%g when its condition holds\n", n->node.c_str(), n->x, n->y);
+         }
+         c->r[0] = result;
+@@ -2045,10 +2176,11 @@
+         const u32 result = rt_guest_call(c, pc, c->r[0], c->r[1], c->r[2], c->r[3]);
+         inside = false;
+         if (const u32 root = kernel::guest_readable(layout + 0x1c, 4) ? r32(layout + 0x1c) : 0) {
++            DeferLog dl;
+             std::lock_guard<std::mutex> lock(ui_top_roots_m);
+             std::erase_if(ui_top_roots, [&](const UiTopRoot &u) { return u.root == root; });
+             std::erase_if(ui_live, [&](const UiLive &l) { return l.root == root; });
+-            forget_texts(ui_top_roots);
++            forget_texts(ui_top_roots, dl);
+             roots_changed();
+         }
+         c->r[0] = result;
+@@ -2265,6 +2397,21 @@
+ }
+ 
+ bool loaded() { return is_loaded; }
++void log_guard_stats() {
++    if (!is_loaded || ui_tops.empty()) return;
++    static bool over_logged;
++    if (!over_logged && guard_over.load(std::memory_order_relaxed)) {
++        over_logged = true;
++        LOG("[profile] uitop: more than %d layout roots followed (every pane's destructor took the lock while so)\n", kFollowedMax);
++    }
++    const u64 locks = guard_locks.exchange(0, std::memory_order_relaxed), waits = guard_waits.exchange(0, std::memory_order_relaxed);
++    const u64 wait = guard_wait_ns.exchange(0, std::memory_order_relaxed), wait_max = guard_wait_max_ns.exchange(0, std::memory_order_relaxed);
++    const u64 hold = guard_hold_max_ns.exchange(0, std::memory_order_relaxed), upd_wait = guard_upd_wait_max_ns.exchange(0, std::memory_order_relaxed);
++    LOG("[stats] layouts: %llu frees took the lock, %llu waited %.2f ms in all (max %.2f), update held it max %.2f ms "
++        "(waited max %.2f), %d roots followed, %llu times more than %d\n",
++        (unsigned long long)locks, (unsigned long long)waits, wait / 1e6, wait_max / 1e6, hold / 1e6, upd_wait / 1e6,
++        followed_n.load(std::memory_order_relaxed), (unsigned long long)guard_over.load(std::memory_order_relaxed), kFollowedMax);
++}
+ const std::vector<Image> &images() { return image_rules; }
+ bool has_focus_rules() { return !focus_rules.empty(); }
+ const std::vector<UnsavedMark> &unsaved_marks() { return marks; }
+@@ -2279,7 +2426,7 @@
+     for (int count = 0; !todo.empty() && count < 4096; count++) {
+         const Item it = todo.back();
+         todo.pop_back();
+-        if (!kernel::guest_readable(it.node, 0x1a8)) continue;
++        if (!readable(it.node, 0x1a8)) continue;
+         if (it.node == root) {  // the root's own flag too, for while the game is still updating the layout
+             const u8 own = g_mem[root + 0x170];
+             const bool want = show && root_own;
+@@ -2349,9 +2496,10 @@
+     if (!ui_tops.empty()) {  // "uitop ... hide when", and the value "runtime uitop<n>": 1 while rule n's layout is drawn
+         std::vector<s64> shown(ui_tops.size(), 0);
+         {
+-            std::lock_guard<std::mutex> lock(ui_top_roots_m);
++            ReadScope rs;
++            UpdateLock lock;
+             for (const UiTopRoot &u : ui_top_roots)
+-                if (kernel::guest_readable(u.root, 0x1a8) && r32(u.root) == u.vt && (!u.heap || heap_live(u.root)) &&
++                if (readable(u.root, 0x1a8) && r32(u.root) == u.vt && (!u.heap || heap_live(u.root)) &&
+                     (g_mem[u.root + 0x1a4] & 1))
+                     shown[u.rule] = 1;
+         }
+@@ -2366,19 +2514,27 @@
+         // its parent's) and draws by that. The root's own flag is cleared (for while the game still updates the
+         // layout, as under a choice), and since it stops updating the field's layouts in dialogue and menus the drawn
+         // flag is set here for the whole tree too: clear while hidden, worked out again as it is shown.
+-        std::lock_guard<std::mutex> lock(ui_top_roots_m);
+-        for (size_t i = 0; i < ui_top_roots.size();) {
+-            UiTopRoot &u = ui_top_roots[i];
+-            if (!kernel::guest_readable(u.root, 0x1a8) || r32(u.root) != u.vt || (u.heap && !heap_live(u.root))) {  // (gone with its layout)
+-                ui_top_roots.erase(ui_top_roots.begin() + i);
+-                forget_texts(ui_top_roots);
++        // (the lock taken for one layout at a time, from its checks to its writes, so that a layout the game frees
++        // waits for one layout's walk at most; the list as it is then, not as it was)
++        std::vector<u32> roots;
++        {
++            UpdateLock lock;
++            for (const UiTopRoot &u : ui_top_roots) roots.push_back(u.root);
++        }
++        for (const u32 root : roots) {
++            DeferLog dl;
++            ReadScope rs;
++            UpdateLock lock;
++            const auto it = std::find_if(ui_top_roots.begin(), ui_top_roots.end(), [&](const UiTopRoot &u) { return u.root == root; });
++            if (it == ui_top_roots.end()) continue;  // (gone meanwhile: freed, or another layout loaded there)
++            UiTopRoot &u = *it;
++            if (!readable(u.root, 0x1a8) || r32(u.root) != u.vt || (u.heap && !heap_live(u.root))) {  // (gone with its layout)
++                ui_top_roots.erase(it);
++                forget_texts(ui_top_roots, dl);
+                 roots_changed();
+                 continue;
+             }
+-            if (ui_tops[u.rule].hide < 0) {
+-                i++;
+-                continue;
+-            }
++            if (ui_tops[u.rule].hide < 0) continue;
+             const bool hide = cond(ui_tops[u.rule].hide);
+             if (ui_tops[u.rule].keep && hide) {
+                 // (a kept layout is shown and hidden by the game too, by its root's own flag: what it was as the rule
+@@ -2388,13 +2544,14 @@
+             }
+             if (hide || u.hidden) ui_top_show(u.root, !hide, !ui_tops[u.rule].keep || u.own);
+             u.hidden = hide;
+-            i++;
+         }
+     }
+     if (!ui_live.empty()) {  // "uinode ... when": each node where the last rule whose condition holds puts it
+         // (the position and size as the game's own setters (virtual 0x44, 0x4c) store them; it works out where its
+         // nodes are drawn from these as it updates the layout)
+-        std::lock_guard<std::mutex> lock(ui_top_roots_m);
++        ReadScope rs;
++        UpdateLock lock;
++        const size_t lives = ui_live.size();
+         // (in a "keep" layout the game moves its own nodes, as in a slide-in: the node is put back once when no rule
+         // holds any more, then left to the game)
+         static std::set<u32> moved;
+@@ -2404,8 +2561,8 @@
+             const UiLive &l = ui_live[i];
+             // (every layout has the same vtable, so a freed layout's memory can hold another one: the node must
+             // still carry its name too, or nothing is written there)
+-            if (!kernel::guest_readable(l.root, 0x1a8) || r32(l.root) != l.vt || (l.heap && !heap_live(l.root)) || (l.at_heap && !heap_live(l.at)) ||
+-                !kernel::guest_readable(l.at, 0x1a8) ||
++            if (!readable(l.root, 0x1a8) || r32(l.root) != l.vt || (l.heap && !heap_live(l.root)) || (l.at_heap && !heap_live(l.at)) ||
++                !readable(l.at, 0x1a8) ||
+                 strncmp((const char *)(g_mem + l.at + 0x18), l.rule->node.c_str(), l.rule->node.size() + 1)) {
+                 ui_live.erase(ui_live.begin() + i);  // (gone with its layout)
+                 continue;
+@@ -2419,6 +2576,7 @@
+             }
+             i++;
+         }
++        if (ui_live.size() != lives) roots_changed();  // (the hooks no longer stop for those roots)
+         for (const auto &[at, v] : want) {
+             if (keep_nodes.count(at) && !held.count(at)) {
+                 if (!moved.erase(at)) continue;
+diff --git a/runtime/profile.h b/runtime/profile.h
+--- a/runtime/profile.h
++++ b/runtime/profile.h
+@@ -150,6 +150,7 @@
+ bool has_focus_rules();
+ bool has_hud();
+ void update();            // once per frame (UI thread): evaluates every value and condition
++void log_guard_stats();   // a [stats] line: the followed layouts' lock (waits, holds), since the last one
+ Focus focus();            // the first focus rule that holds (FOCUS_NONE: none does)
+ bool hud_visible();
+ const std::vector<Element> &elements();
+diff --git a/runtime/kernel.cpp b/runtime/kernel.cpp
+--- a/runtime/kernel.cpp
++++ b/runtime/kernel.cpp
+@@ -548,6 +548,30 @@
+     return r && (r->perm & 1) && a + size <= r->base + r->size;
+ }
+ 
++bool guest_span(u32 a, u32 *lo, u64 *hi) {
++    const u32 s0 = g_game.text_addr;
++    const u64 s1 = (u64)g_game.data_addr + g_game.data_size + g_game.bss_size;
++    if (a >= s0 && a < s1) {
++        *lo = s0, *hi = s1;
++        return true;
++    }
++    Lock lk(kmutex);
++    auto it = regions.upper_bound(a);
++    u64 l = 0, h = it == regions.end() ? 1ull << 32 : it->first;
++    bool ok = false;
++    if (it != regions.begin()) {
++        const Region &r = std::prev(it)->second;
++        if ((u64)a < (u64)r.base + r.size) l = r.base, h = (u64)r.base + r.size, ok = r.perm & 1;
++        else l = (u64)r.base + r.size;
++    }
++    if (!ok) {  // (not readable but by the image's own range: kept out of the span, on a's side of it)
++        if (s0 >= a && s0 < h) h = s0;
++        if (s1 <= a && s1 > l) l = s1;
++    }
++    *lo = (u32)l, *hi = h;
++    return ok;
++}
++
+ // linear heap allocator: first fit over free ranges
+ static std::map<u32, u32> linear_free;  // base -> size
+ 
+diff --git a/runtime/kernel.h b/runtime/kernel.h
+--- a/runtime/kernel.h
++++ b/runtime/kernel.h
+@@ -194,6 +194,9 @@
+ void dump_threads();
+ void dump_memory(const char *prefix);  // RECOMP_MEMDUMP
+ bool guest_readable(u32 addr, u32 size);  // mapped and readable (host-side reads of game state)
++// the span [*lo, *hi) around addr that guest_readable answers alike for: true if readable (a range inside it is), false
++// if not (no range starting in it is); for answering many guest_readable calls from one kmutex lock
++bool guest_span(u32 addr, u32 *lo, u64 *hi);
+ bool guest_busy();  // a guest thread is running (not all waiting)
+ 
+ struct BootInfo {
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -2286,6 +2286,7 @@
+                             u.get / u.frames, u.get_max, u.present / u.frames, u.present_max, u.vsynced, u.frames);
+                         ui_times = {};
+                     }
++                    profile::log_guard_stats();
+                     {
+                         const std::string th = platform::thread_cpu_report(span);
+                         if (!th.empty()) LOG("[stats] CPU ms/s: %s\n", th.c_str());

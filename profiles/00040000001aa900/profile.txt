@@ -64,6 +64,13 @@ value rexp = runtime uitop97
 value rexpc = runtime uitop98
 value zres = runtime uitop25
 focus top when world == 9 and rexp == 1 or world == 9 and rexpc == 1
+# a battle's results (rules with their uitop rules, at the end of the uitop rules): 1 while its banner / bonus rows /
+# EXP cards are up
+value rbl2 = runtime uitop119   # RESULTS-NATIVE
+value rbb = runtime uitop120   # RESULTS-NATIVE
+value rb02 = runtime uitop121   # RESULTS-NATIVE
+# (the battle object, as "bptr" below: the results' flags count only in a battle, so a stale one never holds the field)
+value rbat = u32 0x6fbcdc   # RESULTS-NATIVE
 focus top when world == 9 and tips == 1
 # the Special Move Learning Machine (rules with its uitop rules), also while its result is up
 focus top when world == 9 and gasha == 1 or world == 9 and gres == 1
@@ -144,11 +151,12 @@ focus both when mode == 1 and world != 9
 # focus panel when mode == 10 and bdark >= 60
 # the field: the game's own radar map (bottom screen) as a round minimap in the corner, without the hint bar and the
 # Help button. fctl is 1 while the player has control (walking, flying; also in battles, told apart by the Help
-# button) and 3 in dialogue, choices ("Go outside?"), cutscenes and menus: the minimap is hidden then.
+# button) and 3 in dialogue, choices ("Go outside?"), cutscenes and menus: the minimap is hidden then (and while a battle's
+# results are up in a battle, "rbl2" / "rbb" / "rb02": fctl is 1 then, and the bottom screen dark for a moment before the Results card).
 # (Drawing the map layout on the top screen itself works, "uitop 0x3fd2e4 adv_map* 318 62 0.4 hide when fctl != 1"
 # with its backdrop cleared, but it is a rectangle with the map's dark unexplored areas; the round one was asked for.)
 value fctl = u8 0x6fe58b
-minimap 160 106 106 below 25 when world == 9 and fctl == 1 and helpbtn == 0 and choice == 0
+minimap 160 106 106 below 25 when world == 9 and fctl == 1 and helpbtn == 0 and choice == 0 and rbat == 0 or world == 9 and fctl == 1 and helpbtn == 0 and choice == 0 and rbl2 == 0 and rbb == 0 and rb02 == 0
 # Select (Backspace or right Shift; a gamepad's Back / View / Select / Share / minus): the full-screen map, while the
 # minimap is up (in the field with control; elsewhere Select is the game's own). The bottom screen's map, the part
 # above its hint bar and Help button (y 0-204), large and centred over the dimmed field (the minimap not drawn meanwhile);
@@ -157,26 +165,19 @@ minimap 160 106 106 below 25 when world == 9 and fctl == 1 and helpbtn == 0 and 
 # (The game's whole-area map page is the pause menu's Warp, a list of warp points to pick from and locked early on;
 # the field's own map is the one shown.)
 bind back map
-map 0 0 320 204 tap 160 100 when world == 9 and fctl == 1 and helpbtn == 0 and choice == 0
+map 0 0 320 204 tap 160 100 when world == 9 and fctl == 1 and helpbtn == 0 and choice == 0 and rbat == 0 or world == 9 and fctl == 1 and helpbtn == 0 and choice == 0 and rbl2 == 0 and rbb == 0 and rb02 == 0
 
-# The pause menu (told by its title, "Pause Menu": the red P and M and two white letters, there from the first frame
-# it slides in; it used to be told by a locked "???" slot, gone once every entry is unlocked, then by the white hint
-# line, which only comes in at the end of the slide, so both screens flickered in turn as it opened): its backdrop (the stars and bands,
-# shared with the top screen's pause panel) hidden, what is left of the old picture behind it (the green map) keyed
-# out, and its buttons and hint line floated over the right of the top screen, beside the game's own pause panel.
-# The two white points sit inside the letters' strokes ("u" and the last "u"): points on the letters' edges or in the
-# gaps between them changed once the backdrop was hidden, so the rules turned off and on every other frame (a flicker).
-value ptitle = runtime bottom_px_100_20
-value pp = runtime bottom_px_12_20
+# The pause menu: drawn by the game itself on the top screen. Its bottom-screen layouts, the buttons (adv_pause_b)
+# and the hint line under them (adv_pause_l2_b), are loaded for the top screen (uitop rules at the end of the uitop
+# rules) and float over its right side, beside the game's own pause panel (area name, mission, energy, Dragon Balls);
+# the bottom screen's title, yellow disc and backdrop stay there, out of sight. "pmenu" is 1 while the buttons are up
+# (from the frame they load, before the menu slides in), so the menu is told by its layout, not its pixels.
+# PAUSE-NATIVE
+value pmenu = runtime uitop123   # PAUSE-NATIVE
+# (two points of the bottom screen's title: pa white in "Pause Menu" (the hint line's rule), both yellow once Options'
+# title is there (Options' rules))
 value pa = runtime bottom_px_38_22
 value ps = runtime bottom_px_144_22
-hidetex 33B6DC20F61185AA when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0
-hidetex 3E9FA7DB60CEEC43 when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0
-hidetex 4858DC9A59117B44 when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0
-hidetex 5A8E09436DBA7BAF when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0
-hidetex 6C3B585309793DA9 when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0
-hidetex 65C53D25825F42DA when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0
-hidetex 3504970E0F6613D3 when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0
 # the game's own battle state: bptr (and bf4) are set from the "Want to fight?" intro until back in the field
 # (bf1-bf3 stay set once a fight has happened); battle rules ask for it so field screens never pass for one
 value bf1 = u32 0x6fc14c
@@ -199,19 +200,22 @@ value bphase = u32 0x6fbef4 > 0x62c
 value bobj = u32 0x6fbef4 > 0x628
 value amenu = runtime uitop3
 value smove = runtime uitop5
-keygreen when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0
-piece 33 44 256 130 at 222 64 172 when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0
-piece 18 189 302 20 at 216 154 184 when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0
 
 # battles: the game draws its own battle HUD on the top screen. Its two bottom-screen layouts (the radar, and the
 # mission banner with the Ultra Gauges and both teams' lists) are loaded for the top screen instead, then their parts
 # are moved so they frame the fight: the gauges and the banner small along the top, the radar in the
 # top right corner, your team in the bottom left corner and the other team in the bottom right, nothing in the middle.
 # They stand aside before the fight starts (phases 0-2), for special moves (7) and fusions (10-13), the results (20)
-# and the pause menu (which keeps its card, so the battle's own screen is not "focus top" then). The radar (and the
+# and the pause menu (drawn by the game on the top screen, rules with its uitop rules). The radar (and the
 # team key's prompt under it) also stands aside during an attack's own scenes (14-15: the dash and the hit ring, 18: the
 # close-up, where the game puts the target's health bar in the top right corner).
-focus both when world == 9 and ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0
+# the pause menu, drawn by the game on the top screen (rules above and with its uitop rules): the top screen alone
+focus top when world == 9 and pmenu == 1
+# and the field map without its hint bar and Help button (the map as the pause menu or another menu opens over it,
+# and again as one closes, until the bar is back): the top screen alone, so neither the corner's plain map picture
+# nor the menu sliding in over it on the bottom screen shows meanwhile (a new layout holds 12 frames before it shows:
+# without this, the corner showed the menu's bands as it opened and the bare map for a third of a second as it closed)
+focus top when world == 9 and bptr == 0 and bgreen >= 90 and helpbtn != 0
 # Options (pause menu): drawn by the game on the top screen, over the pause panel: the top screen alone
 focus top when world == 9 and opt == 1 and fctl == 1 and pa in 0xf0a000..0xffff60 and ps in 0xf0a000..0xffff60
 focus top when world == 9 and bptr != 0 and bphase != 20
@@ -220,15 +224,20 @@ focus top when world == 9 and bptr != 0 and bphase != 20
 uipatch 0x3fa738 0x430 0x10 Picture_map_back01@btl_map_icon 0x78 0xb0000000
 uinode btl_map_b.bl Picture_map_back01 0 2000 0.01
 uinode btl_map_b.bl Picture_map_back01 -409.5 252 2.4 2.45 when teamkey == 1
-uitop 0x3fd2e4 btl_map_b.bl 372 14 0.42 hide when bobj >= 0x14000000 and bphase < 3 or bobj >= 0x14000000 and bphase == 14 or bobj >= 0x14000000 and bphase == 15 or bobj >= 0x14000000 and bphase == 18 or bobj >= 0x14000000 and bphase == 7 or bobj >= 0x14000000 and bphase == 10 or bobj >= 0x14000000 and bphase == 11 or bobj >= 0x14000000 and bphase == 12 or bobj >= 0x14000000 and bphase == 13 or bobj >= 0x14000000 and bphase == 20 or ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0 or bobj < 0x14000000 and amenu == 0 and smove == 0 and teamkey == 0
+# (and the radar itself, its disc and its icons, at 0.7 of its size, tucked into the corner (x 363-398, y 2-37), so
+# that the enemies' list fits under it)
+uinode btl_map_b.bl Picture_map 20.7 15.1 0.56 when teamkey == 1
+uinode btl_map_b.bl Null_icon 20.7 15.1 0.7 when teamkey == 1
+uitop 0x3fd2e4 btl_map_b.bl 372 14 0.42 hide when bobj >= 0x14000000 and bphase < 3 or bobj >= 0x14000000 and bphase == 14 or bobj >= 0x14000000 and bphase == 15 or bobj >= 0x14000000 and bphase == 18 or bobj >= 0x14000000 and bphase == 7 or bobj >= 0x14000000 and bphase == 10 or bobj >= 0x14000000 and bphase == 11 or bobj >= 0x14000000 and bphase == 12 or bobj >= 0x14000000 and bphase == 13 or bobj >= 0x14000000 and bphase == 20 or pmenu == 1 or bobj < 0x14000000 and amenu == 0 and smove == 0 and teamkey == 0
 uihide btl_map_b.bl Null_map_shadow   # the radar's corner shading: square, so it showed as a dark box beside the round radar
-uitop 0x3fd2e4 btl_order_b.bl 200 120 1 hide when bobj >= 0x14000000 and bphase < 3 or bobj >= 0x14000000 and bphase == 7 or bobj >= 0x14000000 and bphase == 10 or bobj >= 0x14000000 and bphase == 11 or bobj >= 0x14000000 and bphase == 12 or bobj >= 0x14000000 and bphase == 13 or bobj >= 0x14000000 and bphase == 20 or ptitle >= 0xc00000 and ptitle <= 0xd81818 and pp >= 0xd00000 and pp <= 0xe02020 and pa >= 0xf0f0f0 and ps >= 0xf0f0f0 or bobj < 0x14000000 and amenu == 0 and smove == 0 and teamkey == 0
-# both teams' lists: out of sight below the screen, shown big at the sides (y 48-194, above the turn-order bar)
-# while the team key is held (C, or a gamepad's left shoulder: LB / L1; ZL on Nintendo pads)
+uitop 0x3fd2e4 btl_order_b.bl 200 120 1 hide when bobj >= 0x14000000 and bphase < 3 or bobj >= 0x14000000 and bphase == 7 or bobj >= 0x14000000 and bphase == 10 or bobj >= 0x14000000 and bphase == 11 or bobj >= 0x14000000 and bphase == 12 or bobj >= 0x14000000 and bphase == 13 or bobj >= 0x14000000 and bphase == 20 or pmenu == 1 or bobj < 0x14000000 and amenu == 0 and smove == 0 and teamkey == 0
+# both teams' lists: out of sight below the screen, shown big at the sides while the team key is held (C, or a
+# gamepad's left shoulder: LB / L1; ZL on Nintendo pads): five rows each from y 38 to 167, under the radar (made
+# smaller then) and above the turn-order bar's character bubbles (from y 170), their outer edges at x 20 and 380
 uinode btl_order_b.bl Null_status 0 600 0.85
-uinode btl_order_b.bl List_status_player01 -172 0
-uinode btl_order_b.bl List_status_enemy01 172 0
-uinode btl_order_b.bl Null_status 0 5 0.85 when teamkey == 1
+uinode btl_order_b.bl List_status_player01 -203 0
+uinode btl_order_b.bl List_status_enemy01 203 0
+uinode btl_order_b.bl Null_status 0 -15 0.74 when teamkey == 1
 # (also kept out of sight every frame while the key is up: in some areas the game slides the lists in itself on the
 # enemies' turns, which would leave their numbers on screen)
 uinode btl_order_b.bl Null_status 0 600 0.85 when teamkey == 0
@@ -827,6 +836,10 @@ focus top when world == 9 and learnb == 1
 # the move-replace page (rules with uitop100, after the last uitop rule): the top screen alone
 value repl = runtime uitop100
 focus top when world == 9 and repl == 1
+# the Teachable Characters page (a move picked on that list: learn_char_sel_b bottom, the character's card zukan_t top;
+# rules with uitop122, after the last uitop rule): the top screen alone. "lsel": 1 while its cards are up.
+value lsel = runtime uitop122   # LEARN-NATIVE
+focus top when world == 9 and lsel == 1
 # Dragon Quiz (Giru, by the statue in the plaza): one screen. The genre list (quiz_l2_b + quiz_b, bottom) on the top
 # screen, laid out as the Event List: its title ("Choose quiz genre!", the red star corner) top left where the bottom
 # screen has it, the list on the right, the high score line under the list, Back bottom right (the dialogue box,
@@ -892,26 +905,19 @@ focus top when world == 9 and qsvc == 1 and fsvc >= 0x64
 focus top when world == 9 and fsvc == 0x70 and bptr == 0
 value rcorner = runtime bottom_px_10_10
 value tcorner = runtime top_px_10_10
-value ccard = runtime bottom_px_30_100
-focus both when world == 9 and bptr != 0 and bphase == 20 and rcorner >= 0xc00000 and rcorner < 0xff3000 and tcorner < 0xc00000
-piece 22 10 232 34 at 6 6 190 when world == 9 and bptr != 0 and bphase == 20 and rcorner >= 0xc00000 and rcorner < 0xff3000 and tcorner < 0xc00000
-piece 22 48 268 118 at 250 126 148 when world == 9 and bptr != 0 and bphase == 20 and rcorner >= 0xc00000 and rcorner < 0xff3000 and tcorner < 0xc00000 and ccard < 0xe00000
-# (before the cards: the bonus rows, such as "Ring Out", instead of the gold backdrop)
-piece 50 60 196 22 at 250 132 148 when world == 9 and bptr != 0 and bphase == 20 and rcorner >= 0xc00000 and rcorner < 0xff3000 and tcorner < 0xc00000 and ccard >= 0xe00000
-piece 232 220 88 20 at 334 6 66 when world == 9 and bptr != 0 and bphase == 20 and rcorner >= 0xc00000 and rcorner < 0xff3000 and tcorner < 0xc00000
-value rpill = runtime bottom_px_150_25
-value rbar = runtime bottom_px_262_196
-# then the Results card of one member (top: stats, LT / RT for the others) over the team's EXP cards (bottom, already
-# shown over the victory pose): the card alone, full size, with the bottom screen's "Next" tab in its bottom right
-# corner. Told by the red star corners of both screens, the bottom's black "EXP" pill and red reserve bar.
-focus both when world == 9 and bptr != 0 and bphase == 20 and rcorner >= 0xc00000 and rcorner < 0xff3000 and tcorner >= 0xc00000 and tcorner < 0xff3000 and rpill < 0x101010 and rbar >= 0xb00000 and rbar < 0xf02020
-piece 232 220 88 20 at 334 220 66 when world == 9 and bptr != 0 and bphase == 20 and rcorner >= 0xc00000 and rcorner < 0xff3000 and tcorner >= 0xc00000 and tcorner < 0xff3000 and rpill < 0x101010 and rbar >= 0xb00000 and rbar < 0xf02020
-# the same Results card in town, after an EXP prize (Adventure Bonus): same tells, no battle
-focus both when world == 9 and bptr == 0 and rcorner >= 0xc00000 and rcorner < 0xff3000 and tcorner >= 0xc00000 and tcorner < 0xff3000 and rpill < 0x101010 and rbar >= 0xb00000 and rbar < 0xf02020
-piece 232 220 88 20 at 334 220 66 when world == 9 and bptr == 0 and rcorner >= 0xc00000 and rcorner < 0xff3000 and tcorner >= 0xc00000 and tcorner < 0xff3000 and rpill < 0x101010 and rbar >= 0xb00000 and rbar < 0xf02020
+# A battle's results (EXP banner, bonus rows, the team's EXP cards, then the member Results card; bphase 20): drawn
+# by the game on the top screen around the posing team (rules with their uitop rules, at the end of the uitop rules;
+# "rbl2" / "rbb" / "rb02", above): the top screen alone while one is up (through the Results card, until the
+# loading card's own rule below takes over), so both screens never flash up side by side; other pages after a battle
+# fall through to their own rules
+focus top when world == 9 and bptr != 0 and rbl2 == 1 or world == 9 and bptr != 0 and rbb == 1 or world == 9 and bptr != 0 and rb02 == 1
 # after a battle: the "DRAGON BALL" loading card shows on both screens; the top one alone (told by the blue corner)
 value lcorner = runtime bottom_px_10_10
 focus top when world == 9 and bptr != 0 and bgreen < 20 and lcorner >= 0x006000 and lcorner < 0x300000
+# Special Move learning: after "<move> learned!" (the character's card, zukan_t, still loaded: "zres") the game fades
+# both screens to the plain blue backdrop before "Choose a Special Move to learn" comes back; the top one alone then,
+# so two screens never flash up. Told by the blue top left corners of both screens (~0x0099ee, 0x1899e6).
+focus top when world == 9 and bptr == 0 and zres == 1 and tcorner >= 0x007000 and tcorner < 0x300000 and lcorner >= 0x007000 and lcorner < 0x300000
 # the field map still up while the player has no control (a dialogue or cutscene starting): the minimap is off then,
 # and the plain corner picture of the map would show as a box; the top screen alone
 focus top when world == 9 and bptr == 0 and fctl != 1 and bgreen >= 45 and helpbtn == 0
@@ -950,14 +956,9 @@ value fav = runtime uitop91
 value ffu = runtime uitop92
 value fund = runtime uitop94
 value sfu = runtime uitop96
-# Profile: the top screen, with the bottom screen's help line ("Change title shown on profile.", a white strip at
-# y 189-209 of it, text from x ~22) as a piece along the bottom, between "Back" and the buttons (x 68-258, y 211-227;
-# pieces show only with "focus both", the corner picture itself then not drawn)
-# (once the bottom screen shows the page: its red title corner at 10,10; until then the top screen alone, so the old
-# page's help line never shows)
-focus both when world == 9 and prof1 == 1 and rcorner in 0xc00000..0xff3030
-pip 30 tr when world == 9 and prof1 == 1 and rcorner in 0xc00000..0xff3030
-piece 18 189 240 20 at 68 211 190 when world == 9 and prof1 == 1 and rcorner in 0xc00000..0xff3030
+# Profile: the top screen alone; its help line ("Change title shown on profile.") is the pause menu's (adv_pause_l2_b),
+# drawn by the game on the top screen along the bottom, between "Back" and the buttons (rules with the pause menu's
+# uitop rules)
 focus top when world == 9 and prof1 == 1 or world == 9 and prof2 == 1 or world == 9 and prof3 == 1
 focus top when world == 9 and arena02 == 1 or world == 9 and atnm == 1 or world == 9 and abtl == 1
 focus top when world == 9 and fav == 1 or world == 9 and ffu == 1 or world == 9 and fund == 1 or world == 9 and sfu == 1
@@ -984,10 +985,8 @@ focus top when world == 9 and wishl == 1 or world == 9 and wish == 1
 value bar = runtime uitop109
 focus top when world == 9 and bar == 1
 
-# (the EXP and Results screens above: the bottom screen "in the corner", so only their pieces show)
-# menus on the bottom screen (special move learning; not the pause menu, floated above): both screens side by side
-pip 30 tr when world == 9 and bptr != 0 and bphase == 20 and rcorner >= 0xc00000 and rcorner < 0xff3000 and tcorner < 0xc00000 or world == 9 and bptr != 0 and bphase == 20 and rcorner >= 0xc00000 and rcorner < 0xff3000 and tcorner >= 0xc00000 and tcorner < 0xff3000 and rpill < 0x101010 and rbar >= 0xb00000 and rbar < 0xf02020 or world == 9 and bptr == 0 and rcorner >= 0xc00000 and rcorner < 0xff3000 and tcorner >= 0xc00000 and tcorner < 0xff3000 and rpill < 0x101010 and rbar >= 0xb00000 and rbar < 0xf02020
-pip 50 side when world == 9 and bgreen < 45 and ptitle < 0xc00000 or world == 9 and bgreen < 45 and ptitle > 0xd81818 or world == 9 and bgreen < 45 and pp < 0xd00000 or world == 9 and bgreen < 45 and pp > 0xe02020 or world == 9 and bgreen < 45 and pa < 0xf0f0f0 or world == 9 and bgreen < 45 and ps < 0xf0f0f0
+# menus on the bottom screen (special move learning; not the pause menu, drawn on the top screen): both screens side by side
+pip 50 side when world == 9 and bgreen < 45 and pmenu == 0
 # character creation and the other new-game pages before the world loads
 pip 50 side when mode == 10 and world != 9
 focus both when mode == 10 or world == 9
@@ -1224,7 +1223,7 @@ uinode sure_fusion_top_b.bl Part_button_shortcut_set01 -223.7 9.19 1.6129
 # Prize screens in town ("EXP earned" / "You've acquired EXP!" after an Adventure Bonus EXP card, and the other
 # rewards that come with the team's EXP cards): one screen. 97/98: the bottom screen's EXP pill and Skip
 # (btl_result_l2_b) / the team's EXP cards (btl_result02_b), drawn on the top screen under the message ("You've
-# acquired EXP!", y ~113-129), centred. Only in the game world outside battles (a battle's results keep their pieces).
+# acquired EXP!", y ~113-129), centred. Only in the game world outside battles (a battle's results: uitop119-121).
 # The pill ("Melee EXP 2", 226x26) at 0.75 above the message, centred at 200,95 (x 115-285, y 85-105); the cards
 # (List_char01: up to five 50x72 cards at x -131..131, their EXP gauges above them: y -72..46) at 0.7 under it, list
 # at 0,67.4 (x 108-292, y 137-220), clear of the message's red disc (x 0-65) and its next mark (x 375-395); the
@@ -1233,7 +1232,7 @@ uinode sure_fusion_top_b.bl Part_button_shortcut_set01 -223.7 9.19 1.6129
 # sight) and its empty heading are not drawn.
 uitop 0x3fd2e4 btl_result_l2_b.bl 200 120 1 only when world == 9 and bptr == 0
 uitop 0x3fd2e4 btl_result02_b.bl 200 120 1 only when world == 9 and bptr == 0
-uihide btl_result_l2_b.bl Part_midasi01
+uinode btl_result_l2_b.bl Part_midasi01 0 2000
 uinode btl_result_l2_b.bl Part_window_dra01 2000 2000
 uinode btl_result_l2_b.bl HorizontalBar_obi02 0 -25 0.75
 uinode btl_result02_b.bl List_char01 0 67.4 0.7
@@ -1425,6 +1424,38 @@ uitop 0x3fd2e4 profile02_l2_b.bl 200 120 1 only when mode == 1 and world != 9
 uitop 0x3fd2e4 profile_card02_t.bl keep only when mode == 1 and world != 9
 uitop 0x3fd2e4 profile03_b.bl 200 120 1 only when mode == 1 and world != 9
 uitop 0x3fd2e4 profile03_l2_b.bl 200 120 1 only when mode == 1 and world != 9
+uitop 0x3fd2e4 btl_result_l2_b.bl 200 120 1 only when world == 9 and bptr != 0
+uitop 0x3fd2e4 btl_result_b.bl 200 120 1 only when world == 9 and bptr != 0
+uitop 0x3fd2e4 btl_result02_b.bl 200 120 1 only when world == 9 and bptr != 0
+uitop 0x3fd2e4 learn_char_sel_b.bl 200 120 1 only when world == 9
+uitop 0x3fd2e4 adv_pause_b.bl 305 115 0.672 only when world == 9
+uitop 0x3fd2e4 adv_pause_l2_b.bl 200 120 1 hide when prof1 == 0 and pa !in 0xf0f0f0..0xffffff only when world == 9
+# (the three rules above, 119-121) A battle's results: one screen, drawn by the game on the top screen around the
+# posing team (the town's EXP prize screens, uitop97/98, are the same layouts: their unconditioned rules reach these
+# loads too: the gold disc out of sight, the Results card's placing with "zres"). As on the bottom screen, the red star
+# corner (Part_midasi01, its heading empty) top left with the EXP banner ("Melee EXP 42": btl_result_l2_b's, and
+# btl_result_b's own copy; 226x26 at -63,-92) full size over it (x 24-250, y 15-41), above the team (heads from y
+# ~60); the bonus rows ("Gonna take more than that! 1.01": btl_result_b's List_0, rows 196x18 at y -54.5..53.5 of it)
+# at 0.75 at 116,61 (x 243-390, first row at y ~140; its scroll bar, there with more than five rows, from 114 to 104
+# of the list: x 389-399, on the screen); then, in the same corner, the team's EXP cards with their
+# gauges and "LEVEL UP!" (btl_result02_b's List_char01: five 50x72 cards at x -131..131, y -72..46 with the gauges)
+# at 0.7 at 105,70 (x ~213-397, y ~140-222) and the "Reserve Character EXP" bar (227x20 at 0,75) at 0.7 under them
+# (x 226-384, y ~224-238): right of and below the faces; the A button ("Next" / "Skip", 88x32 at 156,112 of its part,
+# both layouts' copies) at 0.75 in the top right corner (x 333-399, y 4-28). Then the member Results card (zukan_t up,
+# "zres"): the town's rules (heading, banner, cards and bar out of sight, the button in the card's bottom right corner),
+# btl_result_b's parts out of sight.
+uinode btl_result_l2_b.bl Part_midasi01 0 0 when bptr != 0 and zres == 0
+uinode btl_result_l2_b.bl HorizontalBar_obi02 -63 -92 1 when bptr != 0 and zres == 0
+uinode btl_result_b.bl HorizontalBar_obi02 -63 -92 1
+uinode btl_result_b.bl List_0 116 61 0.75
+uinode btl_result_b.bl Part_scrollbar01 104 0
+uinode btl_result_b.bl Part_button_shortcut_a01 49 -188 0.75
+uinode btl_result_b.bl HorizontalBar_obi02 -63 2000 1 when zres == 1
+uinode btl_result_b.bl List_0 116 2000 0.75 when zres == 1
+uinode btl_result_b.bl Part_button_shortcut_a01 49 2000 0.75 when zres == 1
+uinode btl_result02_b.bl List_char01 105 70 0.7 when bptr != 0 and zres == 0
+uinode btl_result02_b.bl Null_exp_member01 105 58.5 0.7 when bptr != 0 and zres == 0
+uinode btl_result02_b.bl Part_button_shortcut_a01 49 -188 0.75 when bptr != 0 and zres == 0
 uinode profile_card01_t.bl Part_profile_card_parts01 -84 4 0.58 when mproom == 1 or mplocal == 1 or mptitle == 1
 uinode profile_card01_t.bl Picture_black01 0 2000 when mproom == 1 or mplocal == 1 or mptitle == 1
 uinode profile_card01_t.bl HorizontalBar_charaname 79 -60 0.9 when mproom == 1 or mplocal == 1 or mptitle == 1
@@ -1456,6 +1487,61 @@ value evsub = runtime uitop15
 uinode msg_com01_tb.bl Button_0 195 116.67 1.25 when evmain == 1 and ngpart == 0 or evsub == 1 and ngpart == 0
 uinode msg_com01_tb.bl Part_cursor02 96 14.7 when evmain == 1 and ngpart == 0 or evsub == 1 and ngpart == 0
 image ui/back_label.png at 35 217.5 27.6 when mproom == 1 and smsg == 0 or mplocal == 1 and smsg == 0 or mptitle == 1 and smsg == 0 or mpmet == 1 and smsg == 0
+# Special Move learning, the Teachable Characters page (a move picked on "Choose a Special Move to learn", or one
+# bought at the Learning Machine: learn_char_sel_b bottom, the hovered character's card zukan_t top): one screen, laid
+# out as the move-replace page. The card's title and name band stay where they are, the character's model on the
+# right (face x ~290-350, y ~30-105); the card's move panel (its LT / RT tab, the current moves and their Power) on
+# the left under the name band, the Teachable Characters under the face, the new move's card ("Special Move to
+# Learn") along the bottom right of Back. "lsel" (uitop122): 1 while learn_char_sel_b is up.
+# The move panel (zukan_t Null_status, at -72,43: from the tab row at -90 to the panel's bottom at +78, the red tab
+# from x -128, the Power column to +266) at 0.6, at -123,10 (screen 77,130): x 0-236, y 76-177.
+uinode zukan_t.bl Null_status -123 10 0.6 when lsel == 1
+# The new move's card (Part_waza01 at 0,-47: heading from -142,-62, the yellow arc 350 x 0.88 wide, the stat row to
+# +172, the band to +42) at 0.7, at -30,90 (screen 170,210): arc x 62-278, y 180-239, the heading from x ~71, y ~167;
+# right of Back and "Back" (x 0-63). The band's black backing and its two full-width lines not drawn.
+uinode learn_char_sel_b.bl Part_waza01 -30 90 0.7
+uihide learn_char_sel_b.bl midasi02_Picture_black01 midasi02_Picture_line_top01 midasi02_Picture_line_bottom01
+# Teachable Characters right of the move panel, under the face: the cards (list_nakama01: 50x72 at 0.8, 42 apart, the
+# first at -126 of it) at 0.7 (0.78 of their 0.9), the first centred at 258,152 (cards 28x40, y 132-172, 29 apart,
+# rightwards over the body); the heading (Text_midasi02; drawn from 35 right of its place, ~175 wide, 14 under it, at
+# 0.6) above them, x ~238-343, y ~118-126.
+uinode learn_char_sel_b.bl list_nakama01 146 32 0.7
+uinode learn_char_sel_b.bl Text_midasi02 3 -16 0.6
+# Sort (the Y tab, or X: 88x38) at 0.75, centred at 313,14 (x 280-346, y 0-28): right of the title (to x ~270),
+# left of the card's type icon (x 365-397)
+uinode learn_char_sel_b.bl Part_button_shortcut_y01 113 -106 0.75
+uinode learn_char_sel_b.bl Part_button_shortcut_x01 113 -106 0.75
+image ui/back_label.png at 35 217.5 27.6 when lsel == 1 and smsg == 0
+
+# The pause menu (its two uitop rules, PAUSE-NATIVE, are the last ones: the buttons and the hint line; "pmenu" with
+# the field's focus rules): drawn by the game on the top screen, over the right of its own pause panel (the area name
+# along the top, the mission bar under it, the energy list down the left, x 12-210 from y 115, the Dragon Balls in
+# the bottom right, from y 190).
+# The buttons (List_0 at 0,-10: 120x30 each, columns at x -65 and 65, rows at y -48, -16, 16, 48; the cursor's glow
+# 152x60) at 0.672, root at 305,115: buttons x 221-389, y 66-151 (glow x 210-400, from y 56), under the mission
+# bar and right of the energy list. Back is moved out of sight, as on the one-screen menu before (the pause panel has
+# no room for it; B closes the menu as on the 3DS: the button is still there for it, a hidden one no longer is).
+uinode adv_pause_b.bl Part_button_back01 0 2000
+# The hint line is drawn only while the bottom screen's "Pause Menu" title is up (pa: white inside its "a", there
+# from the first frame the menu slides in; ps, the old rules' second point, is grey here with the backdrop drawn) or the Profile page is: the game keeps it loaded as Profile opens
+# from the menu, so it stood alone over the field for half a second after the buttons and the panel had slid away.
+# The hint line ("Check current team.": Part_help01, a 560x48 strip at 0,80 of it, its "?" at -162 and its text, 337
+# wide, left aligned, at 18.5,-2 of the strip) under the buttons, at 0.64, as the Quiz's high score line: the part at
+# 112.6,-7.2 (strip centre 312.6,164; art y ~156-172), the strip 0.55 of its length (560 x 0.55 x 0.64 = 197: x
+# 214-411, from the left column's edge to past the screen's), its icon and text placed again in it at 0.64: icon
+# centre x 312.6 + 0.352 x -257.4 = 222, text from 312.6 + 0.352 x 77.3 - 0.64 x 168.5 = 232.
+uinode adv_pause_l2_b.bl Part_help01 112.6 -7.2 0.64
+uinode adv_pause_l2_b.bl HorizontalBar_help01_back01 0 80 0.55 1
+uinode adv_pause_l2_b.bl Picture_mokuteki01_icon02 -257.4 0 1.818 1
+uinode adv_pause_l2_b.bl Text_help01_body 77.3 -2 1.818 1
+# The same hint line is the Profile page's help line ("Change title shown on profile."; that page loads it with its
+# own layouts): there along the bottom of the top screen, between "Back" (x 35-63) and the buttons (from x 262), at
+# 0.79: the part at -36,35.8 (strip centre 164,219; art y ~211-227), the strip 0.434 of its length (192: x 68-260),
+# icon centre x 164 + 0.343 x -252.2 = 77.5, text from 164 + 0.343 x 158.9 - 0.79 x 168.5 = 85.4.
+uinode adv_pause_l2_b.bl Part_help01 -36 35.8 0.79 when prof1 == 1
+uinode adv_pause_l2_b.bl HorizontalBar_help01_back01 0 80 0.434 1 when prof1 == 1
+uinode adv_pause_l2_b.bl Picture_mokuteki01_icon02 -252.2 0 2.304 1 when prof1 == 1
+uinode adv_pause_l2_b.bl Text_help01_body 158.9 -2 2.304 1 when prof1 == 1
 
 # Quick saves (F5 saves, F6 picks the slot, F9 loads it; runtime/quicksave.cpp). F5 makes the game's own autosave
 # request, 0x46c3ec(adv) (adv = [0x6fcdf4]): it marks a save as wanted (adv+0xd31c) and the game makes it itself
