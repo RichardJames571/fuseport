@@ -1,0 +1,53 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index baeca6b..a6ce1a1 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -336,7 +336,7 @@ static int shown_layout() { return window2 ? 1 : layout; }
+ static int scale_mode = -1;
+ constexpr int kMaxAutoScale = 4;
+ 
+-// Widescreen (the "Top screen only" layout, in a window at least 16:9 wide): that layout's canvas made 16:9, and the GPU told to squeeze the top screen's draws by as much (gpu::wide_k). RECOMP_WIDE=<aspect x 1000>
++// Widescreen (the "Top screen only" layout, in a window at least 16:9 wide): that layout's canvas made as wide as the window (16:9 to 1.82:1), and the GPU told to squeeze the top screen's draws by as much (gpu::wide_k). RECOMP_WIDE=<aspect x 1000>
+ // (tests): that shape whatever the window's and the setting.
+ static float wide_k = 1;  // 400 / the top screen's width on the canvas
+ static void apply_layout();
+@@ -347,9 +347,11 @@ static void update_wide() {
+     if (!window2 && layout == 1 && gpu::wide_ok.load(std::memory_order_relaxed)) {
+         int ww = 0, wh = 0;
+         if (we) aspect = atoi(we) / 1000.0f;
+-        // (16:9 or not at all: the profile's "wide" placements are made for that shape)
++        // (from 16:9 on, the window's own shape, so that a maximized window on a 16:9 screen with a slim title bar, a
++        // little wider than the screen, is filled too; up to 1.82:1 only: at 1.9:1 some layouts' pieces by the edges
++        // go wrong (the strip is twice 16:9's); a narrower window keeps the 5:3 picture)
+         else if (g_settings.widescreen && SDL_GetWindowSizeInPixels(window, &ww, &wh) && wh > 0 && ww * 100 >= wh * 176)
+-            aspect = 16 / 9.0f;
++            aspect = std::clamp((float)ww / wh, 16 / 9.0f, 1.82f);
+     }
+     const int w = std::max(400, (int)lroundf(240 * aspect));
+     wide_k = 400.0f / w;
+diff --git a/runtime/menu.cpp b/runtime/menu.cpp
+index eb32adc..9a74b3c 100644
+--- a/runtime/menu.cpp
++++ b/runtime/menu.cpp
+@@ -351,7 +351,7 @@ std::vector<Row> rows(Page p) {
+                          frontend_set_layout(s.layout);
+                      }});
+         if (s.layout == 1 && !s.split && !touch::enabled())
+-            r.push_back({"Widescreen", onoff(s.widescreen), "Experimental: a 16:9 picture in a window or screen at least that wide, "
++            r.push_back({"Widescreen", onoff(s.widescreen), "Experimental: a wide picture (16:9, a little wider in a maximized window) in a window or screen at least 16:9 wide, "
+                          "showing more of the world at the sides. Some screens may look off.",
+                          [&s](int) { s.widescreen = !s.widescreen; }});
+         {
+diff --git a/runtime/settings.h b/runtime/settings.h
+index 1c510e2..26eeb8f 100644
+--- a/runtime/settings.h
++++ b/runtime/settings.h
+@@ -23,7 +23,7 @@ struct Settings {
+     bool outlines = true;   // the game's outline pass (the profile's "outlines" flag: "skippost when ...")
+     bool fps60 = false;     // the game at 60 frames a second, for games whose profile can (its "fps60" flag)
+     bool show_fps = false;  // frame rate counter in the corner
+-    bool widescreen = false; // the top screen alone, 16:9 in a window at least that wide, with a wider 3D view
++    bool widescreen = false; // the top screen alone, 16:9 to 1.82:1 in a window at least 16:9 wide, with a wider 3D view
+     bool skip_intro = false; // the game's opening logos and movie skipped (games whose profile reads "skipintro")
+     bool swords = true;      // a game's original version of what a release changed (games whose profile reads "swords")
+     int flight_speed = 100; // percent: how fast the player flies (games whose profile reads the "flight" flag: 0 = 100, 1 = 150, 2 = 200)

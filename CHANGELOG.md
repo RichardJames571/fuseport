@@ -5,7 +5,8 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 ## Unreleased
 
 - **Widescreen** (experimental, off by default; in-game menu, Graphics page: "Widescreen"). In a window or screen at
-  least 16:9 wide the picture fills 16:9 instead of the 3DS's 5:3 with bars at the sides: the 3D view shows more of
+  least 16:9 wide the picture fills 16:9 (or a maximized window a little wider than that) instead of the 3DS's 5:3
+  with bars at the sides: the 3D view shows more of
   the world at the left and right, text, icons and menus keep their shape, and bars and backdrops that ran to the
   screen's edge still do. Interface pieces by the screen's edges (the battle radar and team lists, the minimap, Back
   and the buttons along a side) sit by the wider picture's edges, as far from them as on the 3DS. Vulkan renderer
