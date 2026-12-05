@@ -14,6 +14,10 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 - Special Move Learning Machine: with autosaves on, the "Choose a Special Move to learn" screen could come up
   without its cursor and stay stuck (an autosave started just as it opened). No save is made on the move learning
   screens now; it is made once they close.
+- Dragon Quiz: with autosaves on, an autosave could start while the genre list or a question was up (a save
+  held back by the 2 minute gap came due there) and leave the answers dead, the game stuck. No autosave or quick
+  save is made any more while a town service runs (the Quiz, the Learning Machine, shops, Team Edit, the Changing
+  Room...) or a talk box or choice list is open; the save is made once you are walking again.
 - Title screen: pressing Start no longer flashes the bottom screen ("Press button to start") for a moment
   before the Main Menu; the logo stays up until the menu slides in.
 - Title screen: going back from the Main Menu (B) returns to the "Press Start" screen drawn on one screen, as at

@@ -932,6 +932,12 @@ image ui/back_label.png at 360.5 217.5 27.6 when quizb == 1 and smsg == 0
 # +0x10b4, 0x64 and up while a service runs)
 value qsvc = u8 0x6fced8 > 0x10a1
 value fsvc = u32 0x6fced8 > 0x10b4
+# (the service flags as three words, services 0-11: one is set from the request itself, before the state leaves 0,
+# and all are 0 again, with the state, once the service is over and the player walks; seen for Team Edit, the
+# Learning Machine, the Changing Room, the Quiz, the Clothing Shop, Location, the Login Bonus and the Tips list)
+value fsf0 = u32 0x6fced8 > 0x109c
+value fsf1 = u32 0x6fced8 > 0x10a0
+value fsf2 = u32 0x6fced8 > 0x10a4
 uitop 0x3fd2e4 midasi02_tb.bl 200 48 1 only when world == 9 and qsvc == 1 and fsvc >= 0x64
 # The right / wrong marks (quiz02_b: two pictures the game sizes and shows after an answer, centred on the bottom
 # screen; NOT SEEN) over the answers (msg_button_select02_b at 260,119 at 0.62: its list centred near 330,97), at 0.62.
@@ -1625,7 +1631,14 @@ quicksave request 0x46c3ec qsadv on 0x45e788
 # Not on the Special Move learning screens (learn_b, learn02_b, learn_char_sel_b: "learnb", "repl", "lsel"): after
 # the Learning Machine they come up with the field's control state still 1, and a save made there ("Saving..." over
 # the list) leaves the list without its cursor, the screen stuck.
-quicksave when qsfield != 0 and bptr == 0 and fctl == 1 and learnb == 0 and repl == 0 and lsel == 0
+# The same goes for anything else that is open while the control state is 1 (the Dragon Quiz's genre list and its
+# questions: a save made there left the answers dead): not while a field service runs (its flag "fsf0"-"fsf2" set
+# from the moment an NPC's service is asked for, its state "fsvc" from the talk on, both 0 again once the player is
+# back: the Quiz, the Learning Machine, the shops, Team Edit, the Changing Room, the Adventure Bonus...), nor while
+# the system message box ("smsg": "Save current adventure progress?", "Saving..."), its answers ("smenu") or a
+# talk's choice list ("choice") is drawn. (A save asked for in the open a few frames before a service starts is
+# still the game's to make when it sees fit: not covered here.)
+quicksave when qsfield != 0 and bptr == 0 and fctl == 1 and fsf0 == 0 and fsf1 == 0 and fsf2 == 0 and fsvc == 0 and smsg == 0 and smenu == 0 and choice == 0 and learnb == 0 and repl == 0 and lsel == 0
 # The player: 0x41a3c0(party, -1), the leader the camera follows; position (x y z) at +0x28, facing (radians) at
 # +0x38. The game's own save keeps only the place outside it last stood on (indoors: the room's entrance), so the
 # spot is kept with the slot and put back after a quick load, outside only (the outside is one map; indoors the
@@ -1647,7 +1660,9 @@ autosave after qsfield != 0 and bptr != 0 or qsfield != 0 and fctl == 3 and qspa
 # "busy" bytes that 0x46caa0 reads are not mirrored: one of them (field+0x72c) can stay set for minutes in the open,
 # where the game only counts it as busy while a counter beside it is high, and engagements would then never end.
 # A request made where the game will not save yet is held by the game (see "pending" below).
-autosave when qsfield != 0 and bptr == 0 and fctl == 1 and qspause == 0 and learnb == 0 and repl == 0 and lsel == 0
+# No field service, message box, answers or choice list either (see the quick saves' rule above): a save held back by
+# the 2 minute gap below came due in the middle of a Quiz question, the control state 1 all through the Quiz.
+autosave when qsfield != 0 and bptr == 0 and fctl == 1 and qspause == 0 and fsf0 == 0 and fsf1 == 0 and fsf2 == 0 and fsvc == 0 and smsg == 0 and smenu == 0 and choice == 0 and learnb == 0 and repl == 0 and lsel == 0
 # (a second: the Learning Machine closes about half a second before its "Choose a Special Move to learn" screen
 # comes up, the field's control state 1 in between)
 autosave settle 60
