@@ -2,7 +2,7 @@
 
 Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
-## Unreleased
+## 0.3.1
 
 - **Autosave** (on by default; in-game menu, Saves page: "Autosave after battles and talks"). The game makes its own
   save, "Saving..." box and all, each time you have control again after a battle; after talks and events at most
