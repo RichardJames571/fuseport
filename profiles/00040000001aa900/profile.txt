@@ -240,6 +240,30 @@ focus top when world == 9 and bptr == 0 and bgreen >= 90 and helpbtn != 0
 # Options (pause menu): drawn by the game on the top screen, over the pause panel: the top screen alone
 focus top when world == 9 and opt == 1 and fctl == 1 and pa in 0xf0a000..0xffff60 and ps in 0xf0a000..0xffff60
 focus top when world == 9 and bptr != 0 and bphase != 20
+# Widescreen: the functions that place a layout's node on the screen (the five a node's update calls through its
+# +0x164). With them the pieces of the top screen's layouts that lie by an edge (the radar, the teams' lists, Back,
+# the buttons along a side) are moved out to the wider picture's edge, so their gap to it is the 5:3 picture's.
+# "uiwide <layout> <node> left|right|middle" lines below say so for the pieces the runtime's own sorting gets wrong.
+uiwide transforms 0x539c38 0x53a5fc 0x53b7ec 0x53a7e0 0x53aee8
+# (the radar's layout sits by the right edge, but its backdrop is the dim backing over the whole screen while the team
+# key is held)
+uiwide btl_map_b.bl Picture_map_back01 middle
+# (marks that follow characters and places of the 3D picture: they belong where those are, also by an edge)
+uiwide adventure_t.bl Null_search middle
+uiwide adventure_t.bl Null_look01 middle
+uiwide btl_order_b.bl Null_energy_efc middle
+uiwide adventure_t.bl Null_search02 middle
+uiwide adventure_t.bl Null_look02 middle
+# (the team lists: always by their edges, also while the header between them is up)
+uiwide btl_order_b.bl List_status_player01 left
+uiwide btl_order_b.bl List_status_enemy01 right
+# (the two Ultra Gauges of the header in the middle)
+uiwide btl_order_b.bl Part_btl_order_gauge_maxfusion01_player0 middle
+uiwide btl_order_b.bl Part_btl_order_gauge_maxfusion01_player01 middle
+uiwide btl_order_b.bl Part_btl_order_gauge_maxfusion01_enemy01 middle
+# (Dragon Ball History's list: its scroll bar lies in the last few units before the edge, and moved past the
+# screen's 400 the game does not draw it at all)
+uiwide location_b.bl List_0 middle
 # (the radar's own backdrop picture made a see-through black instead, and kept out of sight: while the team key is
 # held it is stretched over the whole screen, as a dim backing behind both teams' lists)
 uipatch 0x3fa738 0x430 0x10 Picture_map_back01@btl_map_icon 0x78 0xb0000000

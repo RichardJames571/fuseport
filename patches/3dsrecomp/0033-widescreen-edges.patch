@@ -1,0 +1,663 @@
+diff --git a/runtime/core.cpp b/runtime/core.cpp
+index 7a82c32..af5c685 100644
+--- a/runtime/core.cpp
++++ b/runtime/core.cpp
+@@ -279,7 +279,7 @@ static void trace(CPU *c, const char *why) {
+     }
+ }
+ 
+-constexpr int kHooks = 8;
++constexpr int kHooks = 24;
+ static struct {
+     u32 addr;
+     void (*fn)(CPU *);
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index 29543ae..baeca6b 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -354,6 +354,7 @@ static void update_wide() {
+     const int w = std::max(400, (int)lroundf(240 * aspect));
+     wide_k = 400.0f / w;
+     gpu::wide_k.store(wide_k, std::memory_order_relaxed);
++    gpu::wide_out.store(profile::set_wide(wide_k < 1 ? 200 / wide_k - 200 : 0), std::memory_order_relaxed);  // (the strip on each side, in the screen's 400)
+     profile::set_runtime("wide", wide_k < 1);  // (for the profile: pieces put back at the screen's edges)
+     if (layouts[1].w == w) return;
+     layouts[1].w = w;
+@@ -703,21 +704,28 @@ static void write_ppm(const char *path, const u32 *px, int w, int h) {
+ // Single points' colours of a screen's picture for profiles: "bottom_px_<x>_<y>" (320x240 coordinates) and
+ // "top_px_<x>_<y>" (400x240), as 0xRRGGBB, or 0x1000000 where the picture is transparent there
+ static void sample_points(int screen, const u32 *img, int w, int h, int pitch) {
+-    struct Px { std::string flag; int x, y; };
++    struct Px { std::string flag; int x, y, side; };
+     static std::vector<Px> px[2];
+     static bool init[2];
+-    const char *prefix = screen ? "bottom_px_" : "top_px_";
+     const int W = screen ? 320 : 400;
+     if (!init[screen]) {
+         init[screen] = true;
+-        for (const std::string &f : profile::runtime_used(prefix)) {
+-            int x, y;
+-            if (sscanf(f.c_str() + strlen(prefix), "%d_%d", &x, &y) == 2 && x >= 0 && x < W && y >= 0 && y < 240) px[screen].push_back({f, x, y});
++        // ("top_pxl_" / "top_pxr_": a point of a piece that sits by the left / right edge, see below)
++        static const char *const prefixes[2][3] = {{"top_px_", "top_pxl_", "top_pxr_"}, {"bottom_px_", nullptr, nullptr}};
++        for (int k = 0; k < 3; k++) {
++            const char *prefix = prefixes[screen][k];
++            if (!prefix) continue;
++            for (const std::string &f : profile::runtime_used(prefix)) {
++                int x, y;
++                if (sscanf(f.c_str() + strlen(prefix), "%d_%d", &x, &y) == 2 && x >= 0 && x < W && y >= 0 && y < 240)
++                    px[screen].push_back({f, x, y, k == 1 ? -1 : k == 2 ? 1 : 0});
++            }
+         }
+     }
+     for (const Px &q : px[screen]) {
+-        // (widescreen: the top screen's picture is squeezed toward its middle)
+-        const int x = screen == 0 && wide_k < 1 ? (int)lroundf(200 + (q.x - 200) * wide_k) : q.x;
++        // (widescreen: the top screen's picture is squeezed toward its middle, and the pieces by its edges are
++        // moved out by the strip's width before that: a point of such a piece is where the piece is)
++        const int x = screen == 0 && wide_k < 1 ? std::clamp((int)lroundf(200 + (q.x + q.side * (200 / wide_k - 200) - 200) * wide_k), 0, 399) : q.x;
+         const u32 c = img[(size_t)(q.y * h / 240) * pitch + x * w / W];
+         profile::set_runtime(q.flag, (c >> 24) > 32 || (c >> 24) == 1 ? (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255) : 0x1000000);  // (transparent)
+     }
+@@ -1408,7 +1416,8 @@ static void present() {
+             for (const profile::Piece &pc : profile::pieces()) {
+                 if (!pc.on) continue;
+                 const float dw = pc.dw * k, dh = dw * pc.sh / pc.sw;
+-                const SDL_FRect dst{tp.x + pc.dx * k, tp.y + pc.dy * k, dw, dh};
++                // (widescreen: a piece by an edge moves out with the game's own, see profile::wide_shift)
++                const SDL_FRect dst{tp.x + (pc.dx + profile::wide_shift((float)pc.dx, (float)(pc.dx + pc.dw))) * k, tp.y + pc.dy * k, dw, dh};
+                 if (pc.round) {
+                     const float rad = dw / 2, cx = dst.x + rad, cy = dst.y + rad, ring = std::max(1.5f, rad * 0.035f);
+                     const int kSeg = 72;
+diff --git a/runtime/gpu/gpu.cpp b/runtime/gpu/gpu.cpp
+index d8d6ac8..84a5489 100644
+--- a/runtime/gpu/gpu.cpp
++++ b/runtime/gpu/gpu.cpp
+@@ -19,6 +19,7 @@ std::atomic<bool> skip_post{false};
+ std::atomic<bool> key_green{false};
+ std::atomic<bool> key_green_strict{false};
+ std::atomic<float> wide_k{1.0f};
++std::atomic<float> wide_out{0};
+ std::atomic<bool> wide_ok{false};
+ std::atomic<bool> key_black{false};
+ void vblank() { g_frame.fetch_add(1, std::memory_order_relaxed); }
+diff --git a/runtime/gpu/hwshared.cpp b/runtime/gpu/hwshared.cpp
+index 5427b9a..c4cd528 100644
+--- a/runtime/gpu/hwshared.cpp
++++ b/runtime/gpu/hwshared.cpp
+@@ -18,9 +18,26 @@ float wide_squeeze(const DrawState &ds) {
+     return k < 0.999f && ds.vp_hw == 120 && ds.vp_hh == 200 && ds.vp_x == 0 && ds.vp_y == 0 ? k : 1.0f;
+ }
+ 
+-// (edges within 3 pixels of the screen's stay, as the vertex shader's do; scale: the result in scaled pixels)
+-s32 wide_edge(s32 y, float k, u32 scale) {
+-    return y <= 3 || y >= 397 ? y * (s32)scale : (s32)lroundf((200 + (y - 200) * k) * scale);
++// (as the vertex shader does: a rectangle across the whole screen, within 3 pixels of both its edges ("span"), stays;
++// of another one, an edge at the screen's own, within a pixel, stays; scale: the result in scaled pixels)
++s32 wide_edge(s32 y, float k, u32 scale, bool span) {
++    const s32 e = span ? 3 : 1;
++    return y <= e || y >= 400 - e ? y * (s32)scale : (s32)lroundf((200 + (y - 200) * k) * scale);
++}
++
++// Both edges of a scissor rectangle. One that lies by one edge of the screen may be that of a piece the profile
++// moved out by the strip (wide_out, in the screen's 400; a list with its scroll bar): the game's scissor does not
++// follow that step, so its outer edge is put the strip further out, and it holds the piece where it is drawn.
++static void wide_edges(s32 &y1, s32 &y2, float k, u32 scale) {
++    const bool span = y1 <= 3 && y2 >= 397;
++    const float out = wide_out.load(std::memory_order_relaxed);
++    s32 a = wide_edge(y1, k, scale, span), b = wide_edge(y2, k, scale, span);
++    if (!span && out > 0) {
++        const s32 d = (s32)lroundf(out * k * scale);
++        if (y1 > 200 && y2 > 330) b = std::min<s32>(b + d, 400 * (s32)scale);
++        else if (y2 < 200 && y1 < 70) a = std::max<s32>(a - d, 0);
++    }
++    y1 = a, y2 = b;
+ }
+ 
+ void fill_uniforms(Uni &u, const DrawState &ds, const RTConfig &rt, u32 scale) {
+@@ -34,9 +51,11 @@ void fill_uniforms(Uni &u, const DrawState &ds, const RTConfig &rt, u32 scale) {
+     u.depth[2] = ds.depth_bits == 16 ? 1.0f / 65536.0f : 1.0f / 16777216.0f;
+     u.scissor[0] = ds.sc_x1;
+     const float wk = wide_squeeze(ds);
+-    u.scissor[1] = wk < 1 ? wide_edge(ds.sc_y1, wk) : ds.sc_y1;
++    s32 wy1 = ds.sc_y1, wy2 = ds.sc_y2;
++    if (wk < 1) wide_edges(wy1, wy2, wk, 1);
++    u.scissor[1] = wy1;
+     u.scissor[2] = ds.sc_x2;
+-    u.scissor[3] = wk < 1 ? wide_edge(ds.sc_y2, wk) : ds.sc_y2;
++    u.scissor[3] = wy2;
+     for (int k = 0; k < 6; k++) u.konst[k] = ds.tev[k].konst;
+     u.tevc[0] = ds.tev_init_out;
+     u.tevc[1] = ds.tev_init_buf;
+@@ -82,8 +101,13 @@ bool scissor_rect(const DrawState &ds, const RTConfig &rt, u32 scale, u32 out[4]
+     const s32 y1 = std::clamp<s32>(ds.sc_y1, 0, rt.h), y2 = std::clamp<s32>(ds.sc_y2, 0, rt.h);
+     if (x2 <= x1 || y2 <= y1) return false;
+     // (widescreen: the edges move with the squeezed picture, rounded in scaled pixels)
+-    const s32 sy1 = wk < 1 ? std::clamp<s32>(wide_edge(y1, wk, scale), 0, rt.h * scale) : y1 * (s32)scale;
+-    const s32 sy2 = wk < 1 ? std::clamp<s32>(wide_edge(y2, wk, scale), 0, rt.h * scale) : y2 * (s32)scale;
++    s32 sy1 = y1, sy2 = y2;
++    if (wk < 1) {
++        wide_edges(sy1, sy2, wk, scale);
++        sy1 = std::clamp<s32>(sy1, 0, rt.h * scale), sy2 = std::clamp<s32>(sy2, 0, rt.h * scale);
++    } else {
++        sy1 *= (s32)scale, sy2 *= (s32)scale;
++    }
+     if (sy2 <= sy1) return false;
+     out[0] = (u32)x1 * scale;
+     out[1] = rt.h * scale - (u32)sy2;  // (PICA coordinates have y up)
+diff --git a/runtime/gpu/hwshared.h b/runtime/gpu/hwshared.h
+index 9cc38c4..98275c7 100644
+--- a/runtime/gpu/hwshared.h
++++ b/runtime/gpu/hwshared.h
+@@ -41,7 +41,7 @@ bool scissor_rect(const DrawState &ds, const RTConfig &rt, u32 scale, u32 out[4]
+ // squeezed; only draws whose viewport is the whole top screen are), and where a scissor edge goes then (edges at
+ // the screen's own edges stay there)
+ float wide_squeeze(const DrawState &ds);
+-s32 wide_edge(s32 y, float k, u32 scale = 1);
++s32 wide_edge(s32 y, float k, u32 scale = 1, bool span = false);
+ 
+ // Bytes of a flush's uniform buffer: a block per draw, each distinct LUT snapshot once (allocations aligned to
+ // kUniformAlign)
+diff --git a/runtime/gpu/vk_shaders.h b/runtime/gpu/vk_shaders.h
+index 2375028..2bb47df 100644
+--- a/runtime/gpu/vk_shaders.h
++++ b/runtime/gpu/vk_shaders.h
+@@ -62,8 +62,11 @@ void main() {
+         // (t: -1 and 1 at its edges). What is past an edge moves in by the strip the squeeze leaves there (1 - k),
+         // so that a backdrop of tiles or a panel running well off the screen still covers it, in its own shape.
+         // A triangle that spans the screen (a fade, a full-screen picture) stays as it is. One that ends at an edge
+-        // or just past it cannot cover the strip: if it is 60 pixels wide or more (a bar or panel made to reach
+-        // the edge) its vertices there stay, so it is a little longer; a smaller one (an icon) only keeps its shape.
++        // cannot cover the strip: if it is 60 pixels wide or more (a bar or panel made to reach the edge) its
++        // vertices at the very edge (within a pixel) stay, so it is a little longer; a smaller one (an icon) only
++        // keeps its shape. Only at the very edge: the layouts' pieces by an edge are moved out by the strip's width
++        // before this (profile.cpp: wide_classify), so a vertex anywhere else near or just past the edge is one of
++        // theirs, on its way to where the squeeze puts it; and a panel sliding across the edge does not jump.
+         const float k = uintBitsToFloat(D.flags.y);
+         const uint f0 = vid - vid % 3u;
+         const uint i0 = idx[f0], i1 = idx[f0 + 1u], i2 = idx[f0 + 2u];
+@@ -78,13 +81,11 @@ void main() {
+             const float far = max(hi, -lo), tv = y / w;
+             if (lo <= -e && hi >= e) {
+                 s = 1.0;
+-            } else if (abs(tv) >= e) {
+-                if (far <= 1.0 + (1.0 - k)) {
+-                    if (hi - lo >= 0.3) s = 1.0;
+-                } else if (abs(tv) > 1.0) {
+-                    s = 1.0;
+-                    shift = tv > 0.0 ? k - 1.0 : 1.0 - k;
+-                }
++            } else if (far <= 1.0 / k + (1.0 - k)) {  // (1 / k: where a piece moved out to the edge ends)
++                if (abs(abs(tv) - 1.0) <= 0.005 && hi - lo >= 0.3) s = 1.0;
++            } else if (abs(tv) > 1.0) {
++                s = 1.0;
++                shift = tv > 0.0 ? k - 1.0 : 1.0 - k;
+             }
+         }
+         const float mid = ((D.vp.w + D.vp.y) / D.rt.y * 2.0 - 1.0) * w;
+diff --git a/runtime/gpu_iface.h b/runtime/gpu_iface.h
+index 8994000..b20e6ad 100644
+--- a/runtime/gpu_iface.h
++++ b/runtime/gpu_iface.h
+@@ -15,6 +15,8 @@ extern std::atomic<bool> key_green_strict;  // ("keygreen strict": only a flat b
+ // Widescreen: draws to the top screen are squeezed sideways by this factor (1: off), around the screen's middle; the
+ // frontend shows the top screen's picture wider by as much, so shapes stay as they were and the 3D view is wider.
+ extern std::atomic<float> wide_k;
++// how far the profile moves the pieces by the top screen's side edges out, in its 400 (0: it does not; the frontend's)
++extern std::atomic<float> wide_out;
+ extern std::atomic<bool> wide_ok;  // the backend in use can do it (Vulkan)
+ extern std::atomic<bool> skip_post;  // the profile's "skippost" holds: full-screen self-filter passes are left out
+ void process_command_list(u32 paddr, u32 size_bytes);
+diff --git a/runtime/hud.cpp b/runtime/hud.cpp
+index 0014cc5..e16f8f5 100644
+--- a/runtime/hud.cpp
++++ b/runtime/hud.cpp
+@@ -325,7 +325,9 @@ void draw_images(SDL_Renderer *r, const SDL_FRect &top, const SDL_FRect &bottom)
+         }
+         const Tex &t = it->second;
+         if (!t.t || t.w <= 0) continue;
+-        const SDL_FRect d{scr.x + im.x * k, scr.y + im.y * k, im.w * k, im.w * t.h / t.w * k};
++        // (widescreen: a picture by an edge of the top screen moves out with the game's own pieces there)
++        const float ax = im.bottom ? 0 : profile::wide_shift(im.x, im.x + im.w);
++        const SDL_FRect d{scr.x + (im.x + ax) * k, scr.y + im.y * k, im.w * k, im.w * t.h / t.w * k};
+         SDL_RenderTexture(r, t.t, nullptr, &d);
+     }
+ }
+@@ -381,7 +383,8 @@ void draw(SDL_Renderer *r, const SDL_FRect &top) {
+             break;
+         }
+         if (parts.empty()) continue;
+-        const float x = e.x >= 0 ? e.x : 400 + e.x - w, y = e.y >= 0 ? e.y : 240 + e.y - h;
++        const float x0 = e.x >= 0 ? e.x : 400 + e.x - w, y = e.y >= 0 ? e.y : 240 + e.y - h;
++        const float x = x0 + profile::wide_shift(x0, x0 + w);  // (widescreen: by an edge, out with the game's pieces)
+         for (auto &[t, dx] : parts) put(*t, x + dx, y + (h - t->h) / 2);
+     }
+ }
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index c8ef4df..84f4abd 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -33,7 +33,7 @@
+ //   value <name> = runtime <flag>
+ //       A number the runtime sets: "single" is 1 while one screen is shown (the single-screen layouts),
+ //       "bottom_dark" the share (percent) of the bottom screen's picture that is dark and opaque, "bottom_black"
+-//       the share that is black (an empty screen; a dark picture such as a map is not), "bottom_green" the share that is clearly green, "bottom_px_<x>_<y>" (and "top_px_<x>_<y>", 400x240) the
++//       the share that is black (an empty screen; a dark picture such as a map is not), "bottom_green" the share that is clearly green, "bottom_px_<x>_<y>" (and "top_px_<x>_<y>", 400x240; "top_pxl_<x>_<y>" / "top_pxr_<x>_<y>": the same point, of a piece that the widescreen picture moves out to the left / right edge with "uiwide", read where the piece is then) the
+ //       colour (0xRRGGBB) of the bottom screen's picture at that point of its 320x240, 0x1000000 where it is
+ //       transparent (a screen told by a button
+ //       or a bar it alone has), "fps60" is 1
+@@ -58,7 +58,7 @@
+ //       As a thread dispatches to <function> (an indirect call, such as a virtual method), the <count> floats at
+ //       <register> (r0 to r12) + <offset> are multiplied by <percent> / 100, while the condition holds: e.g. the
+ //       distance a game moves its characters each frame, halved while it runs at twice its frame rate. Up to
+-//       eight dispatch hooks in all (rt_add_dispatch_hook).
++//       24 dispatch hooks in all (rt_add_dispatch_hook).
+ //   focus top|bottom|both|panel [after <frames>] [when <condition>]
+ //       Which screen matters (first rule that holds wins; none: the user's own layout). "top" / "bottom": that one
+ //       alone (no corner screen, even with the corner set to always show; a hover or Tab still shows it). "both": the top
+@@ -217,6 +217,14 @@
+ //   uihide <layout file> <node>...
+ //       Those nodes of a layout a "uitop" rule moved are not drawn (their own visibility cleared once loaded; every
+ //       node of each name).
++//   uiwide transforms <function>...
++//       Widescreen: the game's functions that work out where a layout's node is on the screen (a node's update calls
++//       one through the pointer at its +0x164; r0 the node, the result's x at +0x174). Without it nothing below is done.
++//   uiwide <layout file> <node> left|right|middle
++//       Widescreen: the top screen's 400 units are shown in the middle of a wider picture, and the pieces of a
++//       top-screen layout that lie by an edge are moved out to the wider picture's edge by themselves (see
++//       wide_classify). This rule says where that node (the first of that name) and its children belong instead:
++//       by the left or right edge, or in the middle. Any layout the "uitop" loader loads for the top screen.
+ //   uipatch <function> <names> <index> <object> <offset> <value>
+ //       A change to the game's own 2D layout data as it builds a layout object: on entering <function> (the
+ //       game's object builder: r0 the layout, r1 the object's data), when the object's name (string number
+@@ -319,6 +327,7 @@
+ #include <set>
+ #include <mutex>
+ #include <sstream>
++#include <unordered_map>
+ 
+ #include "gpu_iface.h"
+ #include "kernel.h"
+@@ -639,6 +648,18 @@ std::vector<UiLive> ui_live;  // (game thread adds, the frontend's update moves;
+ std::vector<Image> image_rules;
+ std::string profile_dir;  // (the loaded profile.txt's folder, for "image")
+ std::vector<UiNode> ui_nodes;
++struct UiWide { std::string file, node; int side; };  // "uiwide": -1 left, 0 middle, 1 right
++std::vector<UiWide> ui_wides;
++std::vector<u32> wide_fns;  // "uiwide transforms"
++bool wide_hooked;           // they are hooked (set once, as the profile is loaded)
++// widescreen: the side a piece from lo to hi (the top screen's 400) belongs to: -1 / 1 if it lies left / right of the
++// middle with its near edge within 70 of the screen's, else 0 (was: the side it was on before, which it keeps
++// a little longer)
++int side_of(float lo, float hi, int was = 0) {
++    if (hi < (was < 0 ? 205 : 199.75f) && lo < (was < 0 ? 85 : 70)) return -1;
++    if (lo > (was > 0 ? 195 : 200.25f) && hi > (was > 0 ? 315 : 330)) return 1;
++    return 0;
++}
+ std::vector<UiTopRoot> ui_top_roots;  // placed roots (game thread adds, the frontend's update reads)
+ std::mutex ui_top_roots_m;
+ std::vector<UiTop> ui_tops;  // (fixed once the profile is loaded)
+@@ -1345,6 +1366,26 @@ bool parse_line(const std::string &line, std::string &err) {
+         for (size_t i = 2; i < t.size(); i++) ui_nodes.push_back({t[1], t[i], 0, 0, 0, true});
+         return true;
+     }
++    if (d == "uiwide" && t.size() >= 3 && t[1] == "transforms") {  // the functions that place a layout's node
++        for (size_t i = 2; i < t.size(); i++) {
++            s64 fn;
++            if (!num(t[i], fn)) {
++                err = "expected 'uiwide transforms <function>...'";
++                return false;
++            }
++            wide_fns.push_back((u32)fn & ~1u);
++        }
++        return true;
++    }
++    if (d == "uiwide") {  // widescreen: which side a node of a top-screen layout belongs to
++        const int side = t.size() == 4 ? (t[3] == "left" ? -1 : t[3] == "right" ? 1 : t[3] == "middle" ? 0 : 2) : 2;
++        if (side == 2) {
++            err = "expected 'uiwide <layout file> <node> left|right|middle'";
++            return false;
++        }
++        ui_wides.push_back({t[1], t[2], side});
++        return true;
++    }
+     if (d == "uipatch") {
+         s64 fn, names, index, off, value;
+         if (t.size() != 7 || !num(t[1], fn) || !num(t[2], names) || !num(t[3], index) || !num(t[5], off) ||
+@@ -2132,10 +2173,262 @@ u32 ui_find_node(u32 root, const std::string &name) {
+     return f.empty() ? 0 : f[0];
+ }
+ 
++// ---------------------------------------------------------------- widescreen: the pieces at the screen's edges
++// The widescreen picture squeezes the top screen's 400 units into the middle of a wider canvas, so a piece made to
++// sit by an edge (a radar in a corner, a list along a side, a Back button) would sit that much further in. While
++// the picture is wide, each top-screen layout's tree is sorted into pieces as the game updates it (wide_classify, as
++// its root is placed: every frame, from where the game and the "uinode" rules have its nodes then), and the game's
++// own transform of a node that is a piece by an edge (the functions a node's update calls through its +0x164, which
++// leave its place on the screen at +0x174; "uiwide transforms") is followed by a step outward of the strip's width,
++// so its gap to the edge is the 5:3 picture's. The node's own position is never changed, so the game's slide-ins
++// and the "uinode" rules go on as they were; its children follow, as the game places them from their parent's.
++// A node is a piece if what it and its children draw (pictures, windows, bars by their sizes; texts and models as
++// points) lies by an edge (side_of), or if it lies around the middle and draws something itself; a node around the
++// middle that only holds others is looked into. Pieces that overlap are taken together (a panel and what lies on
++// it), and those that lie by an edge together are moved; what lies around the middle stays. Pictures across the
++// whole screen (backdrops, fades) are left out and never moved. A piece that was by an edge stays so a little
++// longer than it takes to become one (so one that pulses or sways at the limit does not hop). "uiwide" rules name
++// a node's side instead.
++// A node that the game moves about the screen (a marker over a character, a number flying to a gauge) passes in and
++// out of the edges' reach: its step is then taken a little at a time (an eighth of the strip a frame), so it never
++// hops. A node seen for the first time, or one that was put somewhere else at once (more than 30 away: a window kept
++// off the screen until it shows, a "uinode ... when" rule), is where it belongs at once.
++struct WideTag {
++    u32 parent;
++    float x;    // where it was on the screen when last sorted (before any step)
++    float now;  // how many strips its transform is moved by at present, on top of its parents' (negative: to the left)
++    float step; // how many it is to be moved by: "now" follows it (see wide_classify)
++    float net;  // how far it ends up moved, its parents' steps counted
++    s8 side;    // the side it was found on as a piece (0: a "uiwide" node, or one that only makes up for its parents')
++};
++static std::mutex wide_m;
++static std::unordered_map<u32, WideTag> wide_tags;         // by node
++static std::unordered_map<u32, std::string> wide_files;   // a layout's file by its root (for the "uiwide" rules)
++static std::atomic<float> wide_units{0};                   // how far a piece moves, in the screen's 400 (0: not wide)
++
++static u32 ui_parent(u32 n) {
++    const u32 p = r32(n + 4);
++    return p ? p - 4 : r32(n + 0x5c);
++}
++
++// (on a game thread, as a layout's root is placed; wide_m held)
++static void wide_classify(u32 root, float units) {
++    struct N {
++        u32 at;
++        int parent;
++        float x, sx;      // where its middle is on the screen (400), and its scale there
++        float y, sy;
++        float lo, hi;     // what it and its children draw, from x to x (lo > hi: nothing)
++        float ylo, yhi;   // and from y to y
++        bool own, span;   // it draws something itself; a picture across the whole screen is in there
++        bool hid;         // it or a node above it is switched off (+0x170): it draws nothing
++        s8 forced;        // a "uiwide" rule's side (2: none)
++        s8 was;           // the side it was on as a piece
++        float step;
++        int kid, next;    // its first child and next sibling (-1: none)
++    };
++    static thread_local std::vector<N> ns;
++    static thread_local std::vector<std::pair<u32, int>> todo;
++    static thread_local std::vector<int> pieces, group;
++    static thread_local std::vector<float> net;
++    static thread_local std::vector<const UiWide *> rules;
++    ns.clear(), todo.clear(), pieces.clear(), rules.clear();
++    ReadScope rs;
++    if (!readable(root, 0x1a8)) return;
++    float rsize;
++    memcpy(&rsize, g_mem + root + 0x70, 4);
++    const bool top = fabsf(rsize - 400) < 0.5f;  // (a bottom-screen layout: only what its nodes' memory held before goes)
++    const auto file = wide_files.find(root);
++    if (top && file != wide_files.end())
++        for (const UiWide &u : ui_wides)
++            if (u.file == file->second) rules.push_back(&u);
++    todo.push_back({root, -1});
++    while (!todo.empty() && ns.size() < 4096) {
++        const auto [n, par] = todo.back();
++        todo.pop_back();
++        if (!n || !readable(n, 0x1a8)) continue;
++        float f[6];
++        memcpy(f, g_mem + n + 0x68, 16), memcpy(f + 4, g_mem + n + 0x78, 8);
++        N e{n, par, 0, 1, 0, 1, 1e9f, -1e9f, 1e9f, -1e9f, false, false, false, 2, 0, 0, -1, -1};
++        e.hid = !g_mem[n + 0x170] || (par >= 0 && ns[par].hid);
++        e.x = par < 0 ? f[0] : ns[par].x + f[0] * ns[par].sx;
++        e.sx = par < 0 ? f[4] : ns[par].sx * f[4];
++        e.y = par < 0 ? f[1] : ns[par].y + f[1] * ns[par].sy;
++        e.sy = par < 0 ? f[5] : ns[par].sy * f[5];
++        for (const UiWide *u : rules)
++            if (!strncmp((const char *)(g_mem + n + 0x18), u->node.c_str(), u->node.size() + 1)) e.forced = (s8)u->side;
++        if (const auto t = wide_tags.find(n); t != wide_tags.end() && t->second.parent == ui_parent(n)) e.was = t->second.side;
++        else if (t != wide_tags.end()) wide_tags.erase(t);  // (another node where a freed one was)
++        // (by class: Picture 0x..4b4 / 5e4, Window 680, bars 9d4 / bd0 / c6c / dc4 by their sizes; Text 178 by its box
++        // if it has one; Model 210 as a point. A node scaled to nothing is one put away.)
++        const u32 vt = r32(n) & 0xfff;
++        const bool sized = vt == 0x4b4 || vt == 0x5e4 || vt == 0x680 || vt == 0x9d4 || vt == 0xbd0 || vt == 0xc6c || vt == 0xdc4;
++        if (top && !e.hid && (sized || vt == 0x178 || vt == 0x210) && fabsf(e.sx) >= 0.05f && std::isfinite(e.x) && std::isfinite(e.y) &&
++            std::isfinite(f[2]) && std::isfinite(f[3])) {
++            const bool box = sized || vt == 0x178;
++            const float half = box ? fabsf(f[2] * e.sx) / 2 : 0, yhalf = box ? fabsf(f[3] * e.sy) / 2 : 0;
++            if (e.x - half <= 30 && e.x + half >= 370) {
++                e.span = true;
++            } else {
++                e.lo = e.x - half, e.hi = e.x + half;
++                e.ylo = e.y - yhalf, e.yhi = e.y + yhalf;
++                e.own = true;
++            }
++        }
++        const int me = (int)ns.size();
++        if (par >= 0) e.next = ns[par].kid, ns[par].kid = me;
++        ns.push_back(e);
++        if (const u32 next = r32(n + 0xc); next && n != root) todo.push_back({next - 4, par});
++        if (const u32 child = r32(n + 8)) todo.push_back({child - 4, me});
++    }
++    // (children come after their parents: a "uiwide" node's own is left out of what its parents draw)
++    for (int i = (int)ns.size() - 1; i > 0; i--) {
++        const N &e = ns[i];
++        if (e.forced != 2) continue;
++        N &p = ns[e.parent];
++        p.lo = std::min(p.lo, e.lo), p.hi = std::max(p.hi, e.hi);
++        p.ylo = std::min(p.ylo, e.ylo), p.yhi = std::max(p.yhi, e.yhi);
++        p.span |= e.span;
++    }
++    // the pieces: a node that lies by an edge, or one around the middle that draws something (with what is on it);
++    // a node that only holds others around the middle, or a picture across the screen, is looked into instead
++    auto collect = [&](auto &&self, int i) -> void {
++        const N &e = ns[i];
++        if (e.forced != 2 || e.lo > e.hi) return;
++        if (!e.span && (e.own || side_of(e.lo, e.hi, e.was))) return pieces.push_back(i);
++        for (int k = e.kid; k >= 0; k = ns[k].next) self(self, k);
++    };
++    if (top && !ns.empty()) collect(collect, 0);
++    if (pieces.size() > 600) pieces.clear();  // (never seen: too many to pair up every frame)
++    // (pieces that overlap or touch are one: a panel and what lies on it, a bar made of several pictures)
++    const size_t np = pieces.size();
++    group.resize(np);
++    for (size_t p = 0; p < np; p++) group[p] = (int)p;
++    auto find = [&](int p) {
++        while (group[p] != p) p = group[p] = group[group[p]];
++        return p;
++    };
++    for (size_t p = 0; p < np; p++) {
++        const N &a = ns[pieces[p]];
++        for (size_t q = p + 1; q < np; q++) {
++            const N &b = ns[pieces[q]];
++            if (a.lo < b.hi + 0.5f && b.lo < a.hi + 0.5f && a.ylo < b.yhi + 0.5f && b.ylo < a.yhi + 0.5f) group[find((int)q)] = find((int)p);
++        }
++    }
++    for (size_t p = 0; p < np; p++) {
++        if (find((int)p) != (int)p) continue;
++        float lo = 1e9f, hi = -1e9f;
++        int was = ns[pieces[p]].was;
++        for (size_t q = 0; q < np; q++) {
++            if (find((int)q) != (int)p) continue;
++            const N &b = ns[pieces[q]];
++            lo = std::min(lo, b.lo), hi = std::max(hi, b.hi);
++            if (b.was != was) was = 0;
++        }
++        const int side = side_of(lo, hi, was);
++        float step = (float)side;
++        // (one around the middle that runs a little past one edge, by less than the strip: the squeeze would pull
++        // its end in from the wider picture's edge, so it is moved by what is missing)
++        if (!side && units > 0) {
++            const float left = -lo, right = hi - 400;
++            if (right > 1 && right < units && left < 1) step = (units - right) / units;
++            else if (left > 1 && left < units && right < 1) step = -(units - left) / units;
++        }
++        for (size_t q = 0; q < np; q++)
++            if (find((int)q) == (int)p) ns[pieces[q]].step = step, ns[pieces[q]].was = (s8)side;
++    }
++    static const int logging = getenv("RECOMP_WIDELOG") ? atoi(getenv("RECOMP_WIDELOG")) : 0;
++    net.assign(ns.size(), 0);  // (how far each node ends up moved, its parents' steps counted)
++    if (wide_tags.size() > 60000) wide_tags.clear();  // (what layouts long gone left)
++    for (size_t i = 0; i < ns.size(); i++) {
++        N &e = ns[i];
++        const float above = e.parent < 0 ? 0 : net[e.parent];
++        if (e.forced != 2) e.step = e.forced - above, e.was = 0;
++        net[i] = above + e.step;
++        const auto t = wide_tags.find(e.at);
++        if (logging && !e.hid && e.step != (t == wide_tags.end() ? 0 : t->second.step))
++            LOG("[wide] %s: %.40s %s%s %g (%g..%g)\n", file == wide_files.end() ? "?" : file->second.c_str(), (const char *)(g_mem + e.at + 0x18),
++                net[i] < 0 ? "left" : net[i] > 0 ? "right" : "middle", e.forced != 2 ? " (uiwide)" : "", e.step, e.lo, e.hi);
++        // (a node that is switched off is seen anew when it shows again: it is where it belongs at once)
++        if (!top || e.hid) {
++            if (t != wide_tags.end()) wide_tags.erase(t);
++            continue;
++        }
++        float now = e.step;
++        if (t != wide_tags.end() && fabsf(e.x - t->second.x) <= 30) {
++            now = t->second.now;
++            now = now < e.step ? std::min(e.step, now + 0.125f) : std::max(e.step, now - 0.125f);
++        }
++        wide_tags[e.at] = {ui_parent(e.at), e.x, now, e.step, net[i], e.was};
++    }
++    if (logging > 1) {
++        static thread_local std::unordered_map<u32, int> dumped;  // (each layout's tree once, a second after it came)
++        if (dumped.size() > 4096) dumped.clear();
++        if (++dumped[root] == 30) {
++            std::vector<int> depth(ns.size(), 0);
++            for (size_t i = 0; i < ns.size(); i++) {
++                if (ns[i].parent >= 0) depth[i] = depth[ns[i].parent] + 1;
++                LOG("[widetree] %s:%*s %.40s x %g scale %g, %g..%g%s%s%s\n", file == wide_files.end() ? "?" : file->second.c_str(), depth[i] * 2, "",
++                    (const char *)(g_mem + ns[i].at + 0x18), ns[i].x, ns[i].sx, ns[i].lo, ns[i].hi, ns[i].own ? " own" : "",
++                    ns[i].span ? " span" : "", ns[i].step < 0 ? " LEFT" : ns[i].step > 0 ? " RIGHT" : "");
++            }
++        }
++    }
++}
++
++// (on a game thread: a node's transform; r0 the node)
++static void wide_node_hook(CPU *c) {
++    const float units = wide_units.load(std::memory_order_relaxed);
++    if (units == 0) return;
++    const u32 n = c->r[0];
++    float dx;
++    {
++        std::lock_guard<std::mutex> lock(wide_m);
++        const u32 parent = ui_parent(n);
++        if (!parent) wide_classify(n, units);
++        const auto it = wide_tags.find(n);
++        if (it == wide_tags.end()) return;
++        // (a freed layout's memory can hold another one's node: it must still be that parent's)
++        if (parent != it->second.parent) {
++            wide_tags.erase(it);
++            return;
++        }
++        if (it->second.now == 0) return;
++        dx = it->second.now * units;
++    }
++    const u32 lr = c->r[14];
++    const u32 result = rt_guest_call(c, c->pc & ~1u, n, c->r[1], c->r[2], c->r[3]);
++    float x;
++    memcpy(&x, g_mem + n + 0x174, 4);
++    x += dx;
++    memcpy(g_mem + n + 0x174, &x, 4);
++    c->r[0] = result;
++    c->pc = lr;
++}
++
++// (on a game thread, once a top-screen layout is loaded: its file, for the "uiwide" rules)
++static void wide_note(u32 root, const std::string &file) {
++    if (!root || !wide_hooked) return;
++    std::lock_guard<std::mutex> lock(wide_m);
++    if (wide_files.size() > 8192) wide_files.clear();  // (roots long gone)
++    wide_files[root] = file;
++}
++
+ void ui_top_hook(CPU *c) {
+     const u32 pc = c->pc & ~1u;
+     static thread_local bool inside;
+     bool skipped = false;  // (a rule's "only when" not holding for this load)
++    // (widescreen: a load no rule works on is still run from here, to sort the layout's pieces once it is built)
++    auto plain = [&]() {
++        if (!wide_hooked || inside || (c->r[3] & 0x01000000u) || !kernel::guest_readable(c->r[2], 1)) return;
++        const std::string file = (const char *)(g_mem + c->r[2]);
++        const u32 layout = c->r[0];
++        // ("inside" is not set: a layout loaded from within this one meets its rules as it always did)
++        const u32 result = rt_guest_call(c, pc, c->r[0], c->r[1], c->r[2], c->r[3]);
++        wide_note(kernel::guest_readable(layout + 0x1c, 4) ? r32(layout + 0x1c) : 0, file);
++        c->r[0] = result;
++        c->pc = c->r[14];
++    };
+     for (const UiTop &r : ui_tops) {
+         if (r.fn != pc) continue;
+         const u32 name = c->r[2];
+@@ -2165,7 +2458,8 @@ void ui_top_hook(CPU *c) {
+         for (const UiNode &n : ui_nodes)
+             if (!strcmp(n.file.c_str(), (const char *)(g_mem + name))) nodes.push_back(&n);
+         static const bool dump = getenv("RECOMP_UITREE") != nullptr;
+-        if ((!r.place && r.hide < 0 && nodes.empty() && !dump) || inside) return;
++        if ((!r.place && r.hide < 0 && nodes.empty() && !dump) || inside) return plain();
++        const std::string file = (const char *)(g_mem + name);
+         inside = true;
+         const u32 layout = c->r[0];
+         const u32 result = rt_guest_call(c, pc, c->r[0], c->r[1], c->r[2], c->r[3]);
+@@ -2253,17 +2547,22 @@ void ui_top_hook(CPU *c) {
+             }
+             LOG("[profile] uinode: %s at %g,%g when its condition holds\n", n->node.c_str(), n->x, n->y);
+         }
++        wide_note(root, file);
+         c->r[0] = result;
+         c->pc = c->r[14];
+         return;
+     }
++    if (!skipped) return plain();
+     if (skipped && !inside) {
+         // ("only when" not holding: the game's own load, then what an earlier moved layout left at the same root goes,
+         // so that its "hide when", "uinode ... when" and "uitop<n>" do not act on this one)
+         inside = true;
+         const u32 layout = c->r[0];
++        const bool top = !(c->r[3] & 0x01000000u) && kernel::guest_readable(c->r[2], 1);
++        const std::string file = top ? (const char *)(g_mem + c->r[2]) : "";
+         const u32 result = rt_guest_call(c, pc, c->r[0], c->r[1], c->r[2], c->r[3]);
+         inside = false;
++        if (top) wide_note(kernel::guest_readable(layout + 0x1c, 4) ? r32(layout + 0x1c) : 0, file);
+         if (const u32 root = kernel::guest_readable(layout + 0x1c, 4) ? r32(layout + 0x1c) : 0) {
+             DeferLog dl;
+             std::lock_guard<std::mutex> lock(ui_top_roots_m);
+@@ -2473,6 +2772,11 @@ bool load() {
+             }
+         if (text_fn && std::find(hooked.begin(), hooked.end(), text_fn) == hooked.end())
+             rt_add_dispatch_hook(text_fn, text_hook), hooked.push_back(text_fn);
++        // (widescreen: the transforms of the layouts' nodes, the game's 2.2.0's; only with the layouts' loader known)
++        if (!ui_tops.empty())
++            for (const u32 fn : wide_fns)
++                if (std::find(hooked.begin(), hooked.end(), fn) == hooked.end())
++                    rt_add_dispatch_hook(fn, wide_node_hook), hooked.push_back(fn), wide_hooked = true;
+         for (const UiPatch &r : ui_patches)
+             if (std::find(hooked.begin(), hooked.end(), r.fn) == hooked.end()) {
+                 hooked.push_back(r.fn);
+@@ -2805,6 +3109,12 @@ bool value(int i, s64 &v) {
+     return true;
+ }
+ void set_runtime(const std::string &flag, s64 v) { runtime_flags[flag] = v; }
++float set_wide(float units) {
++    if (!wide_hooked) units = 0;
++    wide_units.store(units, std::memory_order_relaxed);
++    return units;
++}
++float wide_shift(float lo, float hi) { return side_of(lo, hi) * wide_units.load(std::memory_order_relaxed); }
+ std::vector<std::string> runtime_used(const std::string &prefix) {
+     std::vector<std::string> out;
+     for (const Value &v : values)
+diff --git a/runtime/profile.h b/runtime/profile.h
+index 0ac8083..f8ea06d 100644
+--- a/runtime/profile.h
++++ b/runtime/profile.h
+@@ -174,6 +174,11 @@ bool key(const std::string &k, int &x, int &y);  // where a character or named k
+ const std::vector<UnsavedMark> &unsaved_marks();
+ bool uses_runtime(const std::string &flag);        // the profile has a value reading that flag
+ void set_runtime(const std::string &flag, s64 v);
++// Widescreen: how far (in the top screen's 400 units; 0: not wide) the pieces by its edges are moved outward, so
++// that they sit by the wider picture's edges ("uiwide"); and how far a piece of the runtime's own that covers lo..hi
++// of the 400 is to move with them (negative: to the left).
++float set_wide(float units);  // (what is used: 0 without the "uiwide transforms")
++float wide_shift(float lo, float hi);
+ std::vector<std::string> runtime_used(const std::string &prefix);  // the runtime flags the profile reads that start so  // a "value <name> = runtime <flag>" (read at the next update)
+ bool onescreen();         // "onescreen": no corner screen in the single-screen layouts
+ const std::vector<Bind> &binds();
