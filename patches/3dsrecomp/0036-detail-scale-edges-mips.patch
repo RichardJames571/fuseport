@@ -1,0 +1,254 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index a6ce1a1..fee52bd 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -334,7 +334,7 @@ static float bottom_cover = 1, bottom_opaque = 1;  // fractions of samples with
+ static int shown_layout() { return window2 ? 1 : layout; }
+ // Metal internal resolution: 0 auto (from the window size), 1-4 fixed; F3 cycles; -1 without Metal
+ static int scale_mode = -1;
+-constexpr int kMaxAutoScale = 4;
++constexpr int kMaxAutoScale = 6;  // (higher ones, where the device takes them, are the player's choice)
+ 
+ // Widescreen (the "Top screen only" layout, in a window at least 16:9 wide): that layout's canvas made as wide as the window (16:9 to 1.82:1), and the GPU told to squeeze the top screen's draws by as much (gpu::wide_k). RECOMP_WIDE=<aspect x 1000>
+ // (tests): that shape whatever the window's and the setting.
+@@ -484,6 +484,7 @@ void frontend_init() {
+     if (const char *s = getenv("RECOMP_SPEED")) g_settings.speed = std::clamp(atoi(s), 25, 2000);
+     audio::init();
+     if (gpu::scale()) scale_mode = gpu::scale_is_auto() ? 0 : gpu::scale();
++    if (gpu::scale()) g_settings.scale = std::min(g_settings.scale, gpu::max_scale());
+     if (scale_mode == 0 && g_settings.scale) frontend_set_scale_mode(g_settings.scale);
+     if (g_settings.tex_filter && !getenv("GPU_TEX_FILTER")) gpu::set_texture_filter(g_settings.tex_filter);
+     if (!g_settings.texture_pack && !getenv("RECOMP_TEXPACK")) texpack::set_enabled(false);
+@@ -625,7 +626,7 @@ static void update_auto_scale() {
+         }
+     }
+     if (frame_count % 60 == 0) frames_before = game_frames;
+-    const int want = std::min(load_cap, std::clamp((int)std::ceil(present_factor() - 0.05f), 1, kMaxAutoScale));
++    const int want = std::min(load_cap, std::clamp((int)std::ceil(present_factor() - 0.05f), 1, std::min(kMaxAutoScale, gpu::max_scale())));
+     if (want == gpu::scale()) {
+         stable = 0;
+         return;
+@@ -637,7 +638,7 @@ static void update_auto_scale() {
+ 
+ static void cycle_scale() {
+     if (scale_mode < 0) return;
+-    scale_mode = (scale_mode + 1) % 5;
++    scale_mode = (scale_mode + 1) % (gpu::max_scale() + 1);  // auto, 1x ... the device's highest
+     if (scale_mode) gpu::set_scale(scale_mode);
+     LOG("frontend: internal resolution %s\n", scale_mode ? std::to_string(scale_mode).append("x").c_str() : "auto");
+ }
+diff --git a/runtime/gpu/fsgen.cpp b/runtime/gpu/fsgen.cpp
+index b17505f..30e916d 100644
+--- a/runtime/gpu/fsgen.cpp
++++ b/runtime/gpu/fsgen.cpp
+@@ -702,7 +702,25 @@ std::string gen_fs_body(const DrawState &ds, const FsOptions &opt, bool &hwb_out
+         if (t.upd_a) g.f("      nxt.a = outc.a;\n");
+         g.f("    }\n");
+     }
+-    if (ds.alpha_test) g.f("    { const uint A = outc.a, B = u.misc.z; if (!(%s)) discard_fragment(); }\n", cmp_expr(ds.alpha_func));
++    // cut-outs (opaque draws that pass above an alpha threshold: foliage) on a multisampled target: fragments that
++    // pass the game's test close to the threshold cover only part of their samples (half to all of them), so the
++    // cut edge is softened like a polygon edge. What the test rejects is rejected as before; thresholds near 0 or
++    // 255 (tests that are no cut-outs) and fragments well above the threshold (hard-edged textures) are left
++    // alone. (GPU_A2C=0: off)
++    static const bool a2c_on = !(getenv("GPU_A2C") && !atoi(getenv("GPU_A2C")));
++    const bool a2c = a2c_on && g.glsl && opt.samples > 1 && hwb && ds.alpha_test &&
++                     (ds.alpha_func == 6 || ds.alpha_func == 7) &&
++                     (ds.blend ? ds.eq_rgb == 0 && ds.sf_rgb == 1 && ds.df_rgb == 0 : ds.logic_op == 3) &&
++                     ds.color_write && ds.color_mask;
++    if (a2c)
++        g.f("    { const uint A = outc.a, B = u.misc.z; const float af = float(A); const float aw = max(fwidth(af), 1.0);\n"
++            "      if (!(%s)) discard_fragment();\n"
++            "      int ns = %u;\n"
++            "      if (B >= 16u && B <= 239u && af - float(B) <= 32.0) ns = clamp(int(((af - (float(B) %s 0.5)) / aw + 0.5) * %u.0 + 0.5), 1, %u);\n"
++            "      gl_SampleMask[0] = (1 << ns) - 1; }\n",
++            cmp_expr(ds.alpha_func), opt.samples, ds.alpha_func == 6 ? "+" : "-", opt.samples, opt.samples);
++    else if (ds.alpha_test)
++        g.f("    { const uint A = outc.a, B = u.misc.z; if (!(%s)) discard_fragment(); }\n", cmp_expr(ds.alpha_func));
+     if (ds.fog)
+         g.f("    { const float fi = (%s) * 128.0; const float fl = clamp(floor(fi), 0.0, 127.0); const uint ii = uint(fl);\n"
+             "      const float2 fe = fogl[ii]; const float ff = clamp(fe.x + fe.y * (fi - fl), 0.0, 1.0);\n"
+diff --git a/runtime/gpu/gpu.h b/runtime/gpu/gpu.h
+index da2e2d3..e2042cf 100644
+--- a/runtime/gpu/gpu.h
++++ b/runtime/gpu/gpu.h
+@@ -58,6 +58,7 @@ bool get_display_image(int screen, const u32 **rgba, int *w, int *h);
+ void set_scale(int s);
+ int scale();
+ bool scale_is_auto();
++int max_scale();  // the highest scale set_scale takes on this device
+ // Texture filter of the Metal backend (0 off, else a texture upscaler: gpu/texfilter.mm), changeable while
+ // running from any thread (the GPU thread applies it at the next draw, rebuilding its textures).
+ // GPU_TEX_FILTER=<mode> sets it at start.
+diff --git a/runtime/gpu/hw.cpp b/runtime/gpu/hw.cpp
+index ff2fb30..aad4339 100644
+--- a/runtime/gpu/hw.cpp
++++ b/runtime/gpu/hw.cpp
+@@ -73,6 +73,7 @@ void set_scale(int s) {
+ }
+ int scale() { return g_hw ? g_hw->scale() : 0; }
+ bool scale_is_auto() { return g_hw && g_hw->scale_is_auto(); }
++int max_scale() { return g_hw && g_hw->max_scale ? g_hw->max_scale() : 4; }
+ float busy() { return g_hw ? g_hw->busy() : 0; }
+ void set_texture_filter(int mode) {
+     if (g_hw) g_hw->set_texture_filter(mode);
+diff --git a/runtime/gpu/pica.h b/runtime/gpu/pica.h
+index 3778868..d050238 100644
+--- a/runtime/gpu/pica.h
++++ b/runtime/gpu/pica.h
+@@ -541,6 +541,7 @@ struct HwBackend {
+     void (*set_scale)(int s);
+     int (*scale)();
+     bool (*scale_is_auto)();
++    int (*max_scale)();  // (may be null: 4)
+     float (*busy)();
+     void (*set_texture_filter)(int mode);
+     int (*texture_filter_count)();
+diff --git a/runtime/gpu/vulkan.cpp b/runtime/gpu/vulkan.cpp
+index 0036341..3066e83 100644
+--- a/runtime/gpu/vulkan.cpp
++++ b/runtime/gpu/vulkan.cpp
+@@ -71,9 +71,12 @@ PFN_vkCmdPushDescriptorSetKHR vkPushDescriptors;
+ VkFormat depth_format = VK_FORMAT_D32_SFLOAT_S8_UINT;
+ bool has_stencil_export = false, has_local_read = false, has_logic_op = false;
+ u32 S = 1;                     // internal resolution scale
++u32 scale_cap = 4;             // the highest one this device takes (set at startup)
++u32 vram_gb = 0;               // its largest device-local memory heap
+ u32 MS = 1;                    // MSAA samples (GPU_MSAA)
+ u32 aniso = 1;                 // max anisotropy (GPU_ANISO)
+ bool scale_fixed = false;      // GPU_SCALE given
++bool smooth_mips = true;       // see get_sampler (GPU_SMOOTH_MIPS=0: as the game asks)
+ constexpr u32 kDefaultMSAA = 4, kDefaultAniso = 16;
+ std::atomic<u32> want_scale{0};
+ bool active = false, tried = false;
+@@ -1368,8 +1371,12 @@ VkSampler get_sampler(const TexUnitState &tu, u32 levels, u32 ul = 0) {
+     VkSamplerCreateInfo ci{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+     ci.magFilter = tu.mag_linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
+     ci.minFilter = tu.min_linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
++    // with the anisotropic filtering setting on, linearly minified textures also blend between their levels (the
++    // game may ask for the nearest level, which shows as a line on floors) and upscaled ones without levels of
++    // their own are filtered anisotropically too
++    const bool smooth = aniso > 1 && tu.min_linear && smooth_mips;
+     if (glevels > 1) {
+-        ci.mipmapMode = tu.mip_linear ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
++        ci.mipmapMode = tu.mip_linear || smooth ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
+         ci.minLod = (float)tu.min_level;
+         ci.maxLod = (float)std::max(tu.min_level, tu.max_level);
+     } else if (!ul) {
+@@ -1382,7 +1389,7 @@ VkSampler get_sampler(const TexUnitState &tu, u32 levels, u32 ul = 0) {
+         // upscaled: what the game magnifies may now be minified (LOD 0..ul), so the minification filter follows the
+         // magnification one; the game's levels moved down by ul
+         if (tu.mag_linear) ci.minFilter = VK_FILTER_LINEAR;
+-        ci.mipmapMode = glevels > 1 && !tu.mip_linear ? VK_SAMPLER_MIPMAP_MODE_NEAREST : VK_SAMPLER_MIPMAP_MODE_LINEAR;
++        ci.mipmapMode = glevels > 1 && !tu.mip_linear && !smooth ? VK_SAMPLER_MIPMAP_MODE_NEAREST : VK_SAMPLER_MIPMAP_MODE_LINEAR;
+         if (!tu.mag_linear && !tu.min_linear) ci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+         ci.minLod = tu.min_level > 0 ? (float)(tu.min_level + ul) : 0.0f;
+         ci.maxLod = (glevels > 1 ? (float)std::max(tu.min_level, tu.max_level) : 0.0f) + (float)ul;
+@@ -1391,7 +1398,7 @@ VkSampler get_sampler(const TexUnitState &tu, u32 levels, u32 ul = 0) {
+     ci.addressModeV = addr_mode(tu.wrap_t);
+     ci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+     // anisotropic filtering where the game asked for linear minification of a mipmapped texture
+-    if (aniso > 1 && tu.min_linear && glevels > 1) {
++    if (aniso > 1 && tu.min_linear && (glevels > 1 || (smooth && levels > 1))) {
+         ci.anisotropyEnable = VK_TRUE;
+         ci.maxAnisotropy = (float)aniso;
+     }
+@@ -2334,13 +2341,32 @@ bool vk_init() {
+     if (!vs_module || !full_module) return false;
+     const char *sc = getenv("GPU_SCALE");
+     scale_fixed = sc && atoi(sc) > 0;
+-    S = scale_fixed ? (u32)std::clamp(atoi(sc), 1, 4) : 2;
++    {
++        // the highest internal scale: the largest target (1024 guest pixels a side) must fit an image, and the
++        // multisampled targets at 5x and more need a few GB of video memory
++        VkPhysicalDeviceMemoryProperties mp{};
++        vkGetPhysicalDeviceMemoryProperties(phys, &mp);
++        VkDeviceSize local = 0;
++        for (u32 i = 0; i < mp.memoryHeapCount; i++)
++            if (mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) local = std::max(local, mp.memoryHeaps[i].size);
++        scale_cap = std::clamp<u32>(props.limits.maxImageDimension2D / 1024, 1, 8);
++        vram_gb = (u32)((local + ((VkDeviceSize)1 << 29)) >> 30);
++        // (an integrated GPU reports the system's memory: no more than before there)
++        if (props.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) scale_cap = std::min<u32>(scale_cap, 4);
++    }
++    S = scale_fixed ? (u32)std::clamp<int>(atoi(sc), 1, (int)scale_cap) : 2;
++    if (const char *e = getenv("GPU_SMOOTH_MIPS")) smooth_mips = atoi(e) != 0;
+     storage_align = std::max<VkDeviceSize>(props.limits.minStorageBufferOffsetAlignment, 4);
+     const char *ms = getenv("GPU_MSAA");
+     MS = ms ? (u32)std::clamp(atoi(ms), 1, 8) : kDefaultMSAA;
+     const VkSampleCountFlags counts = props.limits.framebufferColorSampleCounts & props.limits.framebufferDepthSampleCounts &
+                                       props.limits.framebufferStencilSampleCounts;
+     while (MS > 1 && ((MS & (MS - 1)) || !(counts & MS))) MS--;
++    // above 4x the multisampled targets grow with scale^2 * samples, next to the texture pack and everything else:
++    // 6x with 8 samples or 8x with 4 wants a 16 GB card, 6x with 4 an 8 GB one (4x always stays allowed, as before)
++    while (scale_cap > 4 && scale_cap * scale_cap * MS > 20 * vram_gb) scale_cap--;
++    S = std::min(S, scale_cap);
++    LOG("gpu vulkan: internal scale up to %ux (%u GB of video memory, %u samples)\n", scale_cap, vram_gb, MS);
+     if (MS > 1) {
+         VkShaderModule rc = make_module(compile_glsl(kVkRestoreColorGLSL, shaderc_fragment_shader, "colour restore"));
+         p_rcolor = rc ? make_pipeline(full_module, rc, nullptr, false) : VK_NULL_HANDLE;
+@@ -2423,9 +2449,10 @@ void apply_scale(u32 ns) {
+ }
+ }  // namespace
+ 
+-void vk_set_scale(int s) { want_scale = (u32)std::clamp(s, 1, 4); }
++void vk_set_scale(int s) { want_scale = (u32)std::clamp<int>(s, 1, (int)scale_cap); }
+ int vk_scale() { return active ? (int)(want_scale.load() ? want_scale.load() : S) : 0; }
+ bool vk_scale_is_auto() { return active && !scale_fixed; }
++int vk_max_scale() { return active ? (int)scale_cap : 4; }
+ float vk_busy() { return active ? busy_frac.load() : 0; }
+ void vk_set_texture_filter(int mode) { want_filter = std::clamp(mode, 0, (int)kVkTfCount - 1); }
+ int vk_texture_filter_count() { return kVkTfCount; }
+@@ -3553,6 +3580,7 @@ const HwBackend *vulkan_backend() {
+         .set_scale = vk_set_scale,
+         .scale = vk_scale,
+         .scale_is_auto = vk_scale_is_auto,
++        .max_scale = vk_max_scale,
+         .busy = vk_busy,
+         .set_texture_filter = vk_set_texture_filter,
+         .texture_filter_count = vk_texture_filter_count,
+diff --git a/runtime/gpu_iface.h b/runtime/gpu_iface.h
+index b20e6ad..01ad1bb 100644
+--- a/runtime/gpu_iface.h
++++ b/runtime/gpu_iface.h
+@@ -58,10 +58,11 @@ void present_image_destroy(u64 image);
+ void present_images_done();
+ void present_hold(bool on);
+ void set_trust_invalidations(bool trust);
+-// Metal internal resolution scale (1-4; 0 without Metal); auto: GPU_SCALE not given (see gpu/gpu.h)
++// Metal internal resolution scale (1 to max_scale(); 0 without Metal); auto: GPU_SCALE not given (see gpu/gpu.h)
+ void set_scale(int s);
+ int scale();
+ bool scale_is_auto();
++int max_scale();  // the highest scale set_scale takes on this device
+ float busy();  // fraction of the last ~2 s the GPU spent on our work (0 without Metal)
+ // Texture filter of the Metal backend: upscales the game's textures once when they are loaded (0 = off,
+ // the default; GPU_TEX_FILTER=<mode> at launch). Callable from any thread; takes effect at the next draw.
+diff --git a/runtime/menu.cpp b/runtime/menu.cpp
+index 9a74b3c..bc714cd 100644
+--- a/runtime/menu.cpp
++++ b/runtime/menu.cpp
+@@ -311,7 +311,9 @@ std::vector<Row> rows(Page p) {
+         if (!cur) r.push_back({"The software renderer ignores these settings", "", "", nullptr, nullptr, true});
+         r.push_back({"Internal resolution", s.scale ? std::to_string(s.scale) + "×" : "Auto (" + std::to_string(cur) + "×)",
+                      "Auto renders at the window's size.", [&s](int d) {
+-                         cycle(s.scale, {0, 1, 2, 3, 4}, d);
++                         std::vector<int> o;
++                         for (int i = 0; i <= gpu::max_scale(); i++) o.push_back(i);
++                         cycle(s.scale, o, d);
+                          frontend_set_scale_mode(s.scale);
+                      }});
+         r.push_back({"Anti-aliasing", s.msaa > 1 ? std::to_string(s.msaa) + "× MSAA" : "Off",
+diff --git a/runtime/settings.cpp b/runtime/settings.cpp
+index 82deae8..0e6d434 100644
+--- a/runtime/settings.cpp
++++ b/runtime/settings.cpp
+@@ -74,7 +74,7 @@ void settings_load() {
+     num("free_camera", s.free_camera);
+     num("camera_invert_y", s.camera_invert_y);
+     num("pad_prompts", s.pad_prompts);
+-    s.scale = std::clamp(s.scale, 0, 4);
++    s.scale = std::clamp(s.scale, 0, 8);
+     s.layout = std::max(s.layout, 0);  // (the frontend clamps it to its layouts)
+     s.speed = std::clamp(s.speed, 25, 400);
+     s.volume = std::clamp(s.volume, 0, 100);
