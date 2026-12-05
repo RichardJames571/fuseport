@@ -2,6 +2,11 @@
 
 Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
+## Unreleased
+
+- Title screen: pressing Start no longer flashes the bottom screen ("Press button to start") for a moment
+  before the Main Menu; the logo stays up until the menu slides in.
+
 ## 0.3.1
 
 - **Autosave** (on by default; in-game menu, Saves page: "Autosave after battles and talks"). The game makes its own

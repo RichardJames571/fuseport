@@ -111,8 +111,11 @@ focus top when mode == 1 and world != 9 and smsg == 1
 focus top when mode == 1 and world != 9 and smenu == 1
 # the title's Options, drawn by the game on the top screen beside the shrunk logo (as the Main Menu): the top screen alone
 focus top when mode == 1 and world != 9 and opt == 1 and tsky >= 0x003000 and tsky < 0x100000
-# after Start, the other title menus under the logo (Options, ...) alone, full size
-focus bottom when mode == 1 and world != 9 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 and tsky >= 0x003000 and tsky < 0x100000 or mode == 1 and world != 9 and tlogo1 >= 0xf00000 and tlogo1 < 0xfff000 and tlogo2 >= 0xf00000
+# after Start, the other title menus under the logo alone, full size, once one has stayed up a moment; until then
+# (the frames between Start and the Main Menu, while the bottom screen still says "Press button to start") the logo
+# alone, so the bottom screen never fills the window for a flash
+focus bottom after 45 when mode == 1 and world != 9 and sg == 0 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 and tsky >= 0x003000 and tsky < 0x100000 or mode == 1 and world != 9 and sg == 0 and tlogo1 >= 0xf00000 and tlogo1 < 0xfff000 and tlogo2 >= 0xf00000
+focus top when mode == 1 and world != 9 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 and tsky >= 0x003000 and tsky < 0x100000 or mode == 1 and world != 9 and tlogo1 >= 0xf00000 and tlogo1 < 0xfff000 and tlogo2 >= 0xf00000
 # the game's Back button (bottom left of its menus: a red ring round a black arrow, brighter with the texture pack, or
 # the pad's own B / circle disc, a lighter red inside a darker rim): "Back" beside it, so it does not read as a confirm button
 value bback1 = runtime bottom_px_8_216
