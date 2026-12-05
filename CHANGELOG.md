@@ -18,6 +18,10 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
   held back by the 2 minute gap came due there) and leave the answers dead, the game stuck. No autosave or quick
   save is made any more while a town service runs (the Quiz, the Learning Machine, shops, Team Edit, the Changing
   Room...) or a talk box or choice list is open; the save is made once you are walking again.
+- No more flash of both screens side by side around the game's notices ("<name> has become your ally!", "You can
+  now buy new clothing!", a Training reward) or between a shop's messages: the top screen stays alone while a
+  one-screen page comes up or closes. A page that still lives on the bottom screen shows side by side 2 seconds
+  after it opens.
 - Title screen: pressing Start no longer flashes the bottom screen ("Press button to start") for a moment
   before the Main Menu; the logo stays up until the menu slides in.
 - Title screen: going back from the Main Menu (B) returns to the "Press Start" screen drawn on one screen, as at

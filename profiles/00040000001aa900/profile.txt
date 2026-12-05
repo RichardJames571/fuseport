@@ -1036,7 +1036,25 @@ focus top when world == 9 and wishl == 1 or world == 9 and wish == 1
 value bar = runtime uitop109
 focus top when world == 9 and bar == 1
 
-# menus on the bottom screen (special move learning; not the pause menu, drawn on the top screen): both screens side by side
+# No flash of both screens between pages. A notice or a page of a one-screen menu comes and goes in steps: its top
+# layout first, its text or list a second later, and at the end the other way round ("<name> has become your ally!",
+# "You can now buy new clothing!", a Training reward, the talk between a shop's lists). In those steps none of the
+# rules above holds, and the fallback below showed both screens side by side for half a second or more.
+# The clothing pages (charamake_cos_t up: the Changing Room, the Clothing Shop, the new clothing notice) and the
+# Training reward pages (reward02_t up) are all one-screen: the top screen alone for as long as their top layout is up.
+value ncos = runtime uitop37
+value nrew = runtime uitop102
+# (not over the field's map, green: a layout left marked as drawn can then never take the minimap away)
+focus top when world == 9 and bptr == 0 and bgreen < 45 and ncos == 1 or world == 9 and bptr == 0 and bgreen < 45 and nrew == 1
+# Anywhere else: the side by side fallback only for a bottom-screen page that stays (2 seconds with none of the
+# one-screen menus' own layouts drawn, the bottom screen neither the map nor dark); until then the top screen alone.
+# In a battle's results too (the steps between its cards). A page that still lives on the bottom screen so shows
+# 2 seconds after it opens, and again 2 seconds after a message box or choice over it has closed.
+value nlearnm = runtime uitop99
+focus both after 120 when world == 9 and bgreen < 45 and pmenu == 0 and bblack < 75 and choice == 0 and smsg == 0 and smenu == 0 and evlist == 0 and smlist == 0 and warp == 0 and charlist == 0 and trlist == 0 and opt == 0 and team == 0 and shop == 0 and shopl == 0 and gasha == 0 and tedit == 0 and teditb == 0 and tsw == 0 and loc == 0 and chg == 0 and chgl == 0 and chgc == 0 and bonus == 0 and bonusi == 0 and tips == 0 and rexp == 0 and rexpc == 0 and anote == 0 and learnl == 0 and learnb == 0 and quizl == 0 and quizb == 0 and quizban == 0 and quizm == 0 and repl == 0 and lsel == 0 and prof1 == 0 and prof2 == 0 and prof3 == 0 and arena02 == 0 and atnm == 0 and abtl == 0 and fav == 0 and ffu == 0 and fund == 0 and sfu == 0 and trinfo == 0 and psel == 0 and wishl == 0 and wish == 0 and bar == 0 and wroom == 0 and wlocal == 0 and rbl2 == 0 and rbb == 0 and rb02 == 0 and nlearnm == 0
+focus top when world == 9 and bgreen < 45 and pmenu == 0
+
+# menus on the bottom screen not yet drawn on the top one: both screens side by side
 pip 50 side when world == 9 and bgreen < 45 and pmenu == 0
 # character creation and the other new-game pages before the world loads
 pip 50 side when mode == 10 and world != 9
