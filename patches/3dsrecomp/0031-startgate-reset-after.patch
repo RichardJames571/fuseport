@@ -1,0 +1,101 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index c75c798..9166560 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -2250,7 +2250,7 @@ void frontend_run() {
+             s16 sx, sy;
+             poll_input(b, cx, cy, touch, tx, ty, sx, sy);
+             if (paused || menu::keyboard_open()) b = 0, cx = cy = sx = sy = 0, touch = false;
+-            if (profile::start_gate((b & BTN_START) != 0))  // ("startgate": a title's Press Start)
++            if (profile::start_gate((b & BTN_START) != 0, paused))  // ("startgate": a title's Press Start)
+                 b = 0, cx = cy = sx = sy = 0, touch = false;
+             {
+                 std::lock_guard<std::mutex> lk(input_m);
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index 6ebeacd..c8ef4df 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -275,13 +275,15 @@
+ //       condition first holds, for a minute at most; then never again until the game is started again. For
+ //       skipping a game's opening logos and movie: "until" a setting is off or the title screen is up. Not START
+ //       (it would open a "startgate").
+-//   startgate when <condition> [reset when <condition>]
++//   startgate when <condition> [reset [after <frames>] when <condition>]
+ //       A "Press Start" gate (a title screen): while it is armed and the first condition holds, the game gets no
+ //       input at all (buttons, circle pads, touch; from the keyboard, gamepads, the mouse, fingers and RECOMP_INPUT
+ //       alike), until a fresh press of Start (Return, a gamepad's Start, a script's START), which disarms it; that
+ //       press itself goes on to the game (a title waiting for any button moves on with it). The gate stays off until the "reset" condition
+ //       holds (any frame it is off; never without one), which arms it again: so the reset should not hold right
+-//       after Start opens the gate. The value "runtime startgate" is 1 while the gate holds the input back. The
++//       after Start opens the gate; with "after", the reset must hold that many VBlanks in a row first (a page that
++//       comes back later but looks like the frames right after Start). The value "runtime startgate" is 1 while the
++//       gate holds the input back. The
+ //       runtime's own keys (Tab, F2, F4, the menu) still work.
+ //   keyboard [when <condition>]
+ //       When the game's own keyboard is on the bottom screen: the Mac's keyboard then types by tapping its keys.
+@@ -401,6 +403,7 @@ std::vector<Icon> icon_list;
+ std::vector<Button> buttons;
+ int keyboard_cond = -2;  // -2: no keyboard
+ int gate_cond = -2, gate_reset = -1;  // "startgate": -2 none; reset -1: never re-armed
++int gate_reset_after = 0, gate_reset_held = 0;  // (VBlanks the reset must hold; how long it has)
+ bool gate_armed = true, gate_start = false;  // (start: held last frame)
+ std::map<std::string, std::pair<int, int>> keys;  // a character (UTF-8) or a named key -> bottom-screen pixel
+ std::vector<UnsavedMark> marks;
+@@ -2043,16 +2046,25 @@ bool parse_line(const std::string &line, std::string &err) {
+     }
+     if (d == "startgate") {
+         size_t r = 1;
+-        while (r < t.size() && !(t[r] == "reset" && r + 1 < t.size() && t[r + 1] == "when")) r++;
+-        if (t.size() < 3 || t[1] != "when" || r <= 2 || (r < t.size() && r + 2 >= t.size())) {  // (no empty conditions)
+-            err = "expected 'startgate when <condition> [reset when <condition>]'";
++        auto reset_at = [&](size_t i) {  // "reset when" or "reset after <n> when"
++            return t[i] == "reset" && ((i + 1 < t.size() && t[i + 1] == "when") ||
++                                       (i + 3 < t.size() && t[i + 1] == "after" && t[i + 3] == "when"));
++        };
++        while (r < t.size() && !reset_at(r)) r++;
++        const size_t rw = r < t.size() && t[r + 1] == "after" ? r + 3 : r + 1;  // (the reset's "when")
++        s64 after = 0;
++        if (t.size() < 3 || t[1] != "when" || r <= 2 || (r < t.size() && rw + 1 >= t.size()) ||  // (no empty conditions)
++            (rw == r + 3 && (!num(t[r + 2], after) || after < 0 || after > 1000000))) {
++            err = "expected 'startgate when <condition> [reset [after <frames>] when <condition>]'";
+             return false;
+         }
+         const int c = parse_cond(std::vector<std::string>(t.begin() + 2, t.begin() + (long)r), 0, err);
+-        const int reset = r < t.size() ? parse_cond(t, r + 2, err) : -1;
++        const int reset = r < t.size() ? parse_cond(t, rw + 1, err) : -1;
+         if (c == -2 || reset == -2) return false;
+         gate_cond = c;
+         gate_reset = reset;
++        gate_reset_after = (int)after;
++        gate_reset_held = 0;
+         return true;
+     }
+     if (d == "keyboard") {
+@@ -2867,9 +2879,12 @@ bool value_address(int i, u32 &a) {
+     a = values[i].at;
+     return true;
+ }
+-bool start_gate(bool start) {
++bool start_gate(bool start, bool paused) {
+     if (gate_cond == -2) return false;
+-    if (!gate_armed && gate_reset >= 0 && cond(gate_reset)) gate_armed = true;
++    if (!gate_armed && gate_reset >= 0 && !paused) {  // (once per VBlank; not while the runtime's menu holds the game)
++        gate_reset_held = cond(gate_reset) ? gate_reset_held + 1 : 0;
++        if (gate_reset_held > gate_reset_after) gate_armed = true, gate_reset_held = 0;
++    }
+     const bool active = gate_armed && cond(gate_cond);
+     // a fresh press of Start opens the gate and goes on to the game, which waits at its own "press a button"
+     // screen under the logo (so one press reaches the menu)
+diff --git a/runtime/profile.h b/runtime/profile.h
+index 4c336f2..0ac8083 100644
+--- a/runtime/profile.h
++++ b/runtime/profile.h
+@@ -169,7 +169,7 @@ const Button *button();   // the HUD action button, if it applies now
+ bool keyboard_active();   // the game's own keyboard is up ("keyboard when ...")
+ // "startgate": called once a frame with whether the game's START is held; true while the game is to get no input
+ // (the press of START that opens the gate goes on to the game)
+-bool start_gate(bool start);
++bool start_gate(bool start, bool paused);  // (paused: the runtime's menu holds the game)
+ bool key(const std::string &k, int &x, int &y);  // where a character or named key is on the bottom screen
+ const std::vector<UnsavedMark> &unsaved_marks();
+ bool uses_runtime(const std::string &flag);        // the profile has a value reading that flag

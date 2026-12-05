@@ -6,6 +6,8 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
 - Title screen: pressing Start no longer flashes the bottom screen ("Press button to start") for a moment
   before the Main Menu; the logo stays up until the menu slides in.
+- Title screen: going back from the Main Menu (B) returns to the "Press Start" screen drawn on one screen, as at
+  first start, instead of the game's bottom-screen picture.
 
 ## 0.3.1
 
