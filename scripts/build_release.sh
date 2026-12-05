@@ -61,12 +61,14 @@ cp "$HERE/recomplauncher.json" "$OUT/"
 cp "$HERE/builder/launcher_setup.bat" "$HERE/builder/launcher_setup.ps1" "$OUT/builder/"
 cp "$HERE/games/dispatched.txt" "$OUT/builder/dispatched.txt"
 cp "$HERE/profiles/00040000001aa900/profile.txt" "$OUT/builder/profile.txt"
-python3 "$HERE/tools/make_glyphs.py" > /dev/null
+# (the committed pictures ship as they are: drawn again with another machine's Pillow/FreeType, their pixels change;
+# REDRAW=1 draws them again first, with tools/make_glyphs.py and tools/make_prompts.py: commit the result)
+[ -z "${REDRAW:-}" ] || python3 "$HERE/tools/make_glyphs.py" > /dev/null
 cp -r "$HERE/profiles/00040000001aa900/glyphs" "$OUT/builder/glyphs"
 # the font sheets drawn again (sharp text: every letter drawn by tools/make_text.py, none of the game's)
 cp -r "$HERE/profiles/00040000001aa900/text" "$OUT/builder/text"
 # the profile's pictures (battle "Teams" prompts, drawn by tools/make_prompts.py); builder\ui is the window's own
-python3 "$HERE/tools/make_prompts.py" > /dev/null
+[ -z "${REDRAW:-}" ] || python3 "$HERE/tools/make_prompts.py" > /dev/null
 cp -r "$HERE/profiles/00040000001aa900/ui" "$OUT/builder/hud"
 # FuseportBuilder.exe: the builder's window (RmlUi on SDL3 and OpenGL 3.3, all linked in: one exe that needs only
 # Windows' own DLLs), with its icon and manifest; the window's files (document, style, pictures, fonts) go in

@@ -194,10 +194,11 @@ cp "$HERE/builder/linux/launcher_setup.sh" "$OUT/builder/"
 chmod 755 "$OUT/builder/launcher_setup.sh"
 cp "$HERE/games/dispatched.txt" "$OUT/builder/dispatched.txt"
 cp "$HERE/profiles/00040000001aa900/profile.txt" "$OUT/builder/profile.txt"
-python3 "$HERE/tools/make_glyphs.py" > /dev/null
+# (the committed pictures ship as they are, as in scripts/build_release.sh; REDRAW=1 draws them again first)
+[ -z "${REDRAW:-}" ] || python3 "$HERE/tools/make_glyphs.py" > /dev/null
 cp -r "$HERE/profiles/00040000001aa900/glyphs" "$OUT/builder/glyphs"
 cp -r "$HERE/profiles/00040000001aa900/text" "$OUT/builder/text"
-python3 "$HERE/tools/make_prompts.py" > /dev/null
+[ -z "${REDRAW:-}" ] || python3 "$HERE/tools/make_prompts.py" > /dev/null
 cp -r "$HERE/profiles/00040000001aa900/ui" "$OUT/builder/hud"
 cp "$HERE"/builder/gui/*.rml "$HERE"/builder/gui/*.rcss "$HERE"/builder/gui/*.png "$HERE"/builder/gui/*.jpg "$OUT/builder/ui/"
 cp -r "$HERE/builder/gui/fonts" "$OUT/builder/ui/fonts"
