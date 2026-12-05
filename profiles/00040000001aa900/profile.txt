@@ -1636,9 +1636,10 @@ quicksave request 0x46c3ec qsadv on 0x45e788
 # from the moment an NPC's service is asked for, its state "fsvc" from the talk on, both 0 again once the player is
 # back: the Quiz, the Learning Machine, the shops, Team Edit, the Changing Room, the Adventure Bonus...), nor while
 # the system message box ("smsg": "Save current adventure progress?", "Saving..."), its answers ("smenu") or a
-# talk's choice list ("choice") is drawn. (A save asked for in the open a few frames before a service starts is
-# still the game's to make when it sees fit: not covered here.)
-quicksave when qsfield != 0 and bptr == 0 and fctl == 1 and fsf0 == 0 and fsf1 == 0 and fsf2 == 0 and fsvc == 0 and smsg == 0 and smenu == 0 and choice == 0 and learnb == 0 and repl == 0 and lsel == 0
+# talk's choice list ("choice") or a notice ("anote": "<name> has become your ally!") is drawn. (A save asked
+# for in the open a few frames before a service starts is still the game's to make when it sees fit: not
+# covered here.)
+quicksave when qsfield != 0 and bptr == 0 and fctl == 1 and fsf0 == 0 and fsf1 == 0 and fsf2 == 0 and fsvc == 0 and smsg == 0 and smenu == 0 and choice == 0 and anote == 0 and learnb == 0 and repl == 0 and lsel == 0
 # The player: 0x41a3c0(party, -1), the leader the camera follows; position (x y z) at +0x28, facing (radians) at
 # +0x38. The game's own save keeps only the place outside it last stood on (indoors: the room's entrance), so the
 # spot is kept with the slot and put back after a quick load, outside only (the outside is one map; indoors the
@@ -1662,7 +1663,7 @@ autosave after qsfield != 0 and bptr != 0 or qsfield != 0 and fctl == 3 and qspa
 # A request made where the game will not save yet is held by the game (see "pending" below).
 # No field service, message box, answers or choice list either (see the quick saves' rule above): a save held back by
 # the 2 minute gap below came due in the middle of a Quiz question, the control state 1 all through the Quiz.
-autosave when qsfield != 0 and bptr == 0 and fctl == 1 and qspause == 0 and fsf0 == 0 and fsf1 == 0 and fsf2 == 0 and fsvc == 0 and smsg == 0 and smenu == 0 and choice == 0 and learnb == 0 and repl == 0 and lsel == 0
+autosave when qsfield != 0 and bptr == 0 and fctl == 1 and qspause == 0 and fsf0 == 0 and fsf1 == 0 and fsf2 == 0 and fsvc == 0 and smsg == 0 and smenu == 0 and choice == 0 and anote == 0 and learnb == 0 and repl == 0 and lsel == 0
 # (a second: the Learning Machine closes about half a second before its "Choose a Special Move to learn" screen
 # comes up, the field's control state 1 in between)
 autosave settle 60
