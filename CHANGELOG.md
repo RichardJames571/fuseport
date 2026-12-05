@@ -4,6 +4,9 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
 ## Unreleased
 
+- **Autosave** (on by default; in-game menu, Saves page: "Autosave after battles and talks"). The game makes its own
+  save, "Saving..." box and all, each time you have control again after a battle; after talks and events at most
+  every 2 minutes. Never while you are just walking or flying, and no quick save slot is touched.
 - **Fix: a freeze after battle results** (seen after World Tournament fights). With the Vulkan renderer, a finished
   picture could be written into memory the game had already reused. Late writes now only land if the game has not
   touched that memory.
