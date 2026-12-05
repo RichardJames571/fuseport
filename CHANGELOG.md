@@ -4,6 +4,10 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
 ## Unreleased
 
+- **Widescreen** (experimental, off by default; in-game menu, Graphics page: "Widescreen"). In a window or screen at
+  least 16:9 wide the picture fills 16:9 instead of the 3DS's 5:3 with bars at the sides: the 3D view shows more of
+  the world at the left and right, text, icons and menus keep their shape, and bars and backdrops that ran to the
+  screen's edge still do. Interface pieces sit a little closer to the middle than on the 3DS. Vulkan renderer only.
 - Title screen: pressing Start no longer flashes the bottom screen ("Press button to start") for a moment
   before the Main Menu; the logo stays up until the menu slides in.
 - Title screen: going back from the Main Menu (B) returns to the "Press Start" screen drawn on one screen, as at

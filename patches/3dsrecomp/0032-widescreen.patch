@@ -1,0 +1,358 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index 9166560..29543ae 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -336,6 +336,31 @@ static int shown_layout() { return window2 ? 1 : layout; }
+ static int scale_mode = -1;
+ constexpr int kMaxAutoScale = 4;
+ 
++// Widescreen (the "Top screen only" layout, in a window at least 16:9 wide): that layout's canvas made 16:9, and the GPU told to squeeze the top screen's draws by as much (gpu::wide_k). RECOMP_WIDE=<aspect x 1000>
++// (tests): that shape whatever the window's and the setting.
++static float wide_k = 1;  // 400 / the top screen's width on the canvas
++static void apply_layout();
++static void update_wide() {
++    static const char *we = getenv("RECOMP_WIDE");
++    if (touch::enabled()) return;  // (its layouts are window-shaped: update_touch_layout)
++    float aspect = 400 / 240.0f;
++    if (!window2 && layout == 1 && gpu::wide_ok.load(std::memory_order_relaxed)) {
++        int ww = 0, wh = 0;
++        if (we) aspect = atoi(we) / 1000.0f;
++        // (16:9 or not at all: the profile's "wide" placements are made for that shape)
++        else if (g_settings.widescreen && SDL_GetWindowSizeInPixels(window, &ww, &wh) && wh > 0 && ww * 100 >= wh * 176)
++            aspect = 16 / 9.0f;
++    }
++    const int w = std::max(400, (int)lroundf(240 * aspect));
++    wide_k = 400.0f / w;
++    gpu::wide_k.store(wide_k, std::memory_order_relaxed);
++    profile::set_runtime("wide", wide_k < 1);  // (for the profile: pieces put back at the screen's edges)
++    if (layouts[1].w == w) return;
++    layouts[1].w = w;
++    layouts[1].top.w = (float)w;
++    if (shown_layout() == 1) apply_layout();
++}
++
+ static void apply_layout() {
+     const ScreenLayout &l = layouts[shown_layout()];
+     SDL_SetRenderLogicalPresentation(renderer, l.w, l.h, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+@@ -691,7 +716,9 @@ static void sample_points(int screen, const u32 *img, int w, int h, int pitch) {
+         }
+     }
+     for (const Px &q : px[screen]) {
+-        const u32 c = img[(size_t)(q.y * h / 240) * pitch + q.x * w / W];
++        // (widescreen: the top screen's picture is squeezed toward its middle)
++        const int x = screen == 0 && wide_k < 1 ? (int)lroundf(200 + (q.x - 200) * wide_k) : q.x;
++        const u32 c = img[(size_t)(q.y * h / 240) * pitch + x * w / W];
+         profile::set_runtime(q.flag, (c >> 24) > 32 || (c >> 24) == 1 ? (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255) : 0x1000000);  // (transparent)
+     }
+ }
+@@ -1008,6 +1035,7 @@ static bool screen_changed(int screen) {
+ static SDL_FRect screen_area(const ScreenLayout &l) { return l.area.w ? l.area : SDL_FRect{0, 0, (float)l.w, (float)l.h}; }
+ 
+ static void place_screens() {
++    update_wide();
+     const ScreenLayout &l = layouts[shown_layout()];
+     placement = {l.top, l.bottom, -1, 1};
+     profile::set_runtime("single", single_layout());
+@@ -1031,7 +1059,7 @@ static void place_screens() {
+     }
+     const SDL_FRect area = screen_area(l);
+     auto fit = [&](int screen) {
+-        const float sw = screen ? 320 : 400, k = std::min(area.w / sw, area.h / 240.0f);
++        const float sw = screen ? 320 : 400 / wide_k, k = std::min(area.w / sw, area.h / 240.0f);
+         return SDL_FRect{area.x + (area.w - sw * k) / 2, area.y + (area.h - 240 * k) / 2, sw * k, 240 * k};
+     };
+     // the profile's panel: the bottom screen over the top one, when it shows something
+@@ -1066,10 +1094,11 @@ static void place_screens() {
+     (other ? placement.bottom : placement.top) = {};
+     if (const profile::MapArea &sp = profile::pip(); sp.w > 0 && sp.y == 4 && auto_focus() == profile::FOCUS_BOTH) {
+         // the profile's "side": both screens side by side, as large as they fit, with a small gap
+-        const float gap = area.w * 0.01f, k = std::min((area.w - gap) / 720.0f, area.h / 240.0f);
+-        const float x0 = area.x + (area.w - gap - 720 * k) / 2, y0 = area.y + (area.h - 240 * k) / 2;
+-        placement.top = {x0, y0, 400 * k, 240 * k};
+-        placement.bottom = {x0 + 400 * k + gap, y0, 320 * k, 240 * k};
++        const float tw = 400 / wide_k, both = tw + 320;  // (widescreen: the top screen's picture is wider)
++        const float gap = area.w * 0.01f, k = std::min((area.w - gap) / both, area.h / 240.0f);
++        const float x0 = area.x + (area.w - gap - both * k) / 2, y0 = area.y + (area.h - 240 * k) / 2;
++        placement.top = {x0, y0, tw * k, 240 * k};
++        placement.bottom = {x0 + tw * k + gap, y0, 320 * k, 240 * k};
+         pip_rect = pip_grip = pip_handle = {};
+         pip_alpha = 1;
+         placement.pip = -1;
+@@ -1084,8 +1113,8 @@ static void place_screens() {
+     }
+     const profile::MapArea &pp = profile::pip();
+     const bool forced = pp.w > 0 && auto_focus() == profile::FOCUS_BOTH;
+-    const float ph = std::min(area.h * (forced ? pp.x : g_settings.pip_size) / 100.0f, area.w * 240.0f / (other ? 320 : 400)),
+-                pw = ph * (other ? 320 : 400) / 240.0f, m = area.h * 0.025f;
++    const float ph = std::min(area.h * (forced ? pp.x : g_settings.pip_size) / 100.0f, area.w * 240.0f / (other ? 320 : 400 / wide_k)),
++                pw = ph * (other ? 320 : 400 / wide_k) / 240.0f, m = area.h * 0.025f;
+     const int c = forced ? pp.y : g_settings.pip_corner;
+     SDL_FRect r{area.x + (c == 1 || c == 3 ? m : area.w - pw - m), area.y + (c >= 2 ? area.h - ph - m : m), pw, ph};
+     if (const profile::MapArea &mm = profile::minimap(); mm.w > 0 && mm.h > 0 && c < 2)  // (the profile's minimap: below the top banners)
+@@ -1356,7 +1385,10 @@ static void present() {
+     const Placement &pl = placement;
+     const float f = present_factor();
+     gpu::set_key_black_bottom(onescreen::active());
+-    onescreen::set_state(single_layout() && profile::onescreen() && !window2, pl.top,
++    // (widescreen: the overlays keep their shape and go where the squeezed 400x240 picture's points are, which is a
++    // 5:3 rectangle in the middle of the top screen's)
++    const SDL_FRect top53 = {pl.top.x + (pl.top.w - pl.top.w * wide_k) / 2, pl.top.y, pl.top.w * wide_k, pl.top.h};
++    onescreen::set_state(single_layout() && profile::onescreen() && !window2, top53,
+                          pl.panel && pl.alpha > 0.5f ? pl.bottom : SDL_FRect{});
+     onescreen::set_lite(single_layout() && !profile::onescreen() && !window2 && !pl.panel && pl.top.w > 0);
+     auto draw = [&](int screen) {
+@@ -1370,7 +1402,7 @@ static void present() {
+         if (corner && screen == 1 && profile::pieces_recent() && !pip_hover) return;
+         if (corner && screen == 1 && profile::pieces_on() && !pip_hover) {
+             // the profile's pieces of the bottom screen, over the top one
+-            const SDL_FRect &tp = pl.top;
++            const SDL_FRect &tp = top53;
+             const float k = tp.w / 400.0f, tw = (float)t->w / 320.0f, th = (float)t->h / 240.0f;
+             set_filter(t, tp.w * f * 320 / 400, t->w);
+             for (const profile::Piece &pc : profile::pieces()) {
+@@ -1484,10 +1516,10 @@ static void present() {
+     }
+     // the HUD over the top screen: the bottom screen's information when it is out of sight (or always)
+     const bool bottom_seen = window2 || (pl.bottom.w && (pl.pip != 1 || pl.alpha > 0.5f));
+-    if (pl.top.w && pl.pip != 0 && (g_settings.hud == 2 || (g_settings.hud == 1 && !bottom_seen))) hud::draw(renderer, pl.top);
++    if (pl.top.w && pl.pip != 0 && (g_settings.hud == 2 || (g_settings.hud == 1 && !bottom_seen))) hud::draw(renderer, top53);
+     if (!menu::is_open()) {  // (pictures over the bottom screen only where it is drawn: not a faded or pieces-only corner)
+         const bool hidden = pl.pip == 1 && (pl.alpha <= 0.5f || profile::pieces_on() || profile::pieces_recent());
+-        hud::draw_images(renderer, pl.top, hidden ? SDL_FRect{} : pl.bottom);
++        hud::draw_images(renderer, top53, hidden ? SDL_FRect{} : pl.bottom);
+     }
+     onescreen::draw(renderer, t_bottom, f);
+     if (touch::enabled() && !menu::is_open() && !menu::keyboard_open()) touch::draw();
+diff --git a/runtime/gpu/gpu.cpp b/runtime/gpu/gpu.cpp
+index 02a2fd1..d8d6ac8 100644
+--- a/runtime/gpu/gpu.cpp
++++ b/runtime/gpu/gpu.cpp
+@@ -18,6 +18,8 @@ std::atomic<u64> g_frame{1};
+ std::atomic<bool> skip_post{false};
+ std::atomic<bool> key_green{false};
+ std::atomic<bool> key_green_strict{false};
++std::atomic<float> wide_k{1.0f};
++std::atomic<bool> wide_ok{false};
+ std::atomic<bool> key_black{false};
+ void vblank() { g_frame.fetch_add(1, std::memory_order_relaxed); }
+ double g_t_shade = 0, g_t_setup = 0, g_t_flush = 0;
+diff --git a/runtime/gpu/hwshared.cpp b/runtime/gpu/hwshared.cpp
+index 01011e7..5427b9a 100644
+--- a/runtime/gpu/hwshared.cpp
++++ b/runtime/gpu/hwshared.cpp
+@@ -13,6 +13,16 @@
+ 
+ namespace gpu {
+ 
++float wide_squeeze(const DrawState &ds) {
++    const float k = wide_k.load(std::memory_order_relaxed);
++    return k < 0.999f && ds.vp_hw == 120 && ds.vp_hh == 200 && ds.vp_x == 0 && ds.vp_y == 0 ? k : 1.0f;
++}
++
++// (edges within 3 pixels of the screen's stay, as the vertex shader's do; scale: the result in scaled pixels)
++s32 wide_edge(s32 y, float k, u32 scale) {
++    return y <= 3 || y >= 397 ? y * (s32)scale : (s32)lroundf((200 + (y - 200) * k) * scale);
++}
++
+ void fill_uniforms(Uni &u, const DrawState &ds, const RTConfig &rt, u32 scale) {
+     memset(&u, 0, sizeof u);
+     u.rt[0] = (float)rt.w;
+@@ -23,9 +33,10 @@ void fill_uniforms(Uni &u, const DrawState &ds, const RTConfig &rt, u32 scale) {
+     u.depth[1] = ds.depth_offset;
+     u.depth[2] = ds.depth_bits == 16 ? 1.0f / 65536.0f : 1.0f / 16777216.0f;
+     u.scissor[0] = ds.sc_x1;
+-    u.scissor[1] = ds.sc_y1;
++    const float wk = wide_squeeze(ds);
++    u.scissor[1] = wk < 1 ? wide_edge(ds.sc_y1, wk) : ds.sc_y1;
+     u.scissor[2] = ds.sc_x2;
+-    u.scissor[3] = ds.sc_y2;
++    u.scissor[3] = wk < 1 ? wide_edge(ds.sc_y2, wk) : ds.sc_y2;
+     for (int k = 0; k < 6; k++) u.konst[k] = ds.tev[k].konst;
+     u.tevc[0] = ds.tev_init_out;
+     u.tevc[1] = ds.tev_init_buf;
+@@ -67,12 +78,17 @@ bool scissor_rect(const DrawState &ds, const RTConfig &rt, u32 scale, u32 out[4]
+         return true;
+     }
+     const s32 x1 = std::clamp<s32>(ds.sc_x1, 0, rt.w), x2 = std::clamp<s32>(ds.sc_x2, 0, rt.w);
++    const float wk = wide_squeeze(ds);
+     const s32 y1 = std::clamp<s32>(ds.sc_y1, 0, rt.h), y2 = std::clamp<s32>(ds.sc_y2, 0, rt.h);
+     if (x2 <= x1 || y2 <= y1) return false;
++    // (widescreen: the edges move with the squeezed picture, rounded in scaled pixels)
++    const s32 sy1 = wk < 1 ? std::clamp<s32>(wide_edge(y1, wk, scale), 0, rt.h * scale) : y1 * (s32)scale;
++    const s32 sy2 = wk < 1 ? std::clamp<s32>(wide_edge(y2, wk, scale), 0, rt.h * scale) : y2 * (s32)scale;
++    if (sy2 <= sy1) return false;
+     out[0] = (u32)x1 * scale;
+-    out[1] = (u32)(rt.h - y2) * scale;  // (PICA coordinates have y up)
++    out[1] = rt.h * scale - (u32)sy2;  // (PICA coordinates have y up)
+     out[2] = (u32)(x2 - x1) * scale;
+-    out[3] = (u32)(y2 - y1) * scale;
++    out[3] = (u32)(sy2 - sy1);
+     return true;
+ }
+ 
+diff --git a/runtime/gpu/hwshared.h b/runtime/gpu/hwshared.h
+index 4bc8f39..9cc38c4 100644
+--- a/runtime/gpu/hwshared.h
++++ b/runtime/gpu/hwshared.h
+@@ -37,6 +37,11 @@ void fill_uniforms(Uni &u, const DrawState &ds, const RTConfig &rt, u32 scale);
+ 
+ // The scissor rectangle of a draw, in scaled pixels with y down: x, y, width, height. False: the draw covers nothing.
+ bool scissor_rect(const DrawState &ds, const RTConfig &rt, u32 scale, u32 out[4]);
++// Widescreen (gpu::wide_k): the factor a draw is squeezed by along the screen's long side, which is y here (1: not
++// squeezed; only draws whose viewport is the whole top screen are), and where a scissor edge goes then (edges at
++// the screen's own edges stay there)
++float wide_squeeze(const DrawState &ds);
++s32 wide_edge(s32 y, float k, u32 scale = 1);
+ 
+ // Bytes of a flush's uniform buffer: a block per draw, each distinct LUT snapshot once (allocations aligned to
+ // kUniformAlign)
+diff --git a/runtime/gpu/vk_shaders.h b/runtime/gpu/vk_shaders.h
+index 1f1ef91..2375028 100644
+--- a/runtime/gpu/vk_shaders.h
++++ b/runtime/gpu/vk_shaders.h
+@@ -24,7 +24,7 @@ layout(push_constant) uniform VsDraw {
+     vec4 rt;    // w, h, depth scale, depth offset
+     vec4 vp;    // viewport half width, half height, x, y
+     vec4 clip;  // user clip plane
+-    uvec4 flags;  // x: user clip plane enabled
++    uvec4 flags;  // x: user clip plane enabled; y: widescreen squeeze (a float's bits; 0: none); z: no depth test
+ } D;
+ layout(location = 0) out vec4 v_color;
+ layout(location = 1) out vec4 v_tc01;
+@@ -54,6 +54,42 @@ void main() {
+         pos.x = ((x + w) * D.vp.x + D.vp.z * w) / D.rt.x * 2.0 - w;
+         pos.y = ((y + w) * D.vp.y + D.vp.w * w) / D.rt.y * 2.0 - w;
+     }
++    if (D.flags.y != 0u) {
++        // widescreen: the picture is shown stretched along y (the screen's long side), so the draw is squeezed
++        // toward the viewport's middle by as much (k): shapes stay as they were and the 3D view is wider. Flat
++        // triangles of draws without a depth test (flags.z; one w: layouts, also those drawn in perspective; not the
++        // 3D scene's camera-facing sprites) are placed by where they are on the screen
++        // (t: -1 and 1 at its edges). What is past an edge moves in by the strip the squeeze leaves there (1 - k),
++        // so that a backdrop of tiles or a panel running well off the screen still covers it, in its own shape.
++        // A triangle that spans the screen (a fade, a full-screen picture) stays as it is. One that ends at an edge
++        // or just past it cannot cover the strip: if it is 60 pixels wide or more (a bar or panel made to reach
++        // the edge) its vertices there stay, so it is a little longer; a smaller one (an icon) only keeps its shape.
++        const float k = uintBitsToFloat(D.flags.y);
++        const uint f0 = vid - vid % 3u;
++        const uint i0 = idx[f0], i1 = idx[f0 + 1u], i2 = idx[f0 + 2u];
++        const vec3 tw = vec3(V(i0, 3u), V(i1, 3u), V(i2, 3u));
++        const float wtol = abs(tw.x) * 0.002;
++        float s = k;       // pos.y = mid + (pos.y - mid) * s + shift * w
++        float shift = 0.0;
++        if (D.flags.z != 0u && tw.x > 0.0 && abs(tw.y - tw.x) <= wtol && abs(tw.z - tw.x) <= wtol) {
++            const vec3 t = vec3(V(i0, 1u), V(i1, 1u), V(i2, 1u)) / tw.x;
++            const float lo = min(t.x, min(t.y, t.z)), hi = max(t.x, max(t.y, t.z));
++            const float e = 0.985;  // (within 3 pixels of the edge)
++            const float far = max(hi, -lo), tv = y / w;
++            if (lo <= -e && hi >= e) {
++                s = 1.0;
++            } else if (abs(tv) >= e) {
++                if (far <= 1.0 + (1.0 - k)) {
++                    if (hi - lo >= 0.3) s = 1.0;
++                } else if (abs(tv) > 1.0) {
++                    s = 1.0;
++                    shift = tv > 0.0 ? k - 1.0 : 1.0 - k;
++                }
++            }
++        }
++        const float mid = ((D.vp.w + D.vp.y) / D.rt.y * 2.0 - 1.0) * w;
++        pos.y = mid + (pos.y - mid) * s + shift * (D.vp.y / D.rt.y * 2.0) * w;
++    }
+     pos.z = z * D.rt.z + D.rt.w * w;
+     pos.w = w;
+     gl_Position = pos;
+diff --git a/runtime/gpu/vulkan.cpp b/runtime/gpu/vulkan.cpp
+index 4868ada..0036341 100644
+--- a/runtime/gpu/vulkan.cpp
++++ b/runtime/gpu/vulkan.cpp
+@@ -2392,6 +2392,7 @@ bool vk_init() {
+     active = true;
+     const u32 dv = props.driverVersion;
+     const bool nv = props.vendorID == 0x10de;  // (NVIDIA's own version encoding)
++    wide_ok.store(true);  // (widescreen: this backend squeezes the top screen's draws)
+     LOG("gpu: Vulkan backend on %s (driver %u.%u.%u), internal scale %s%u, MSAA %ux, anisotropic filtering %ux%s%s\n",
+         props.deviceName, nv ? dv >> 22 : VK_API_VERSION_MAJOR(dv), nv ? (dv >> 14) & 0xff : VK_API_VERSION_MINOR(dv),
+         nv ? (dv >> 6) & 0xff : VK_API_VERSION_PATCH(dv), scale_fixed ? "" : "auto, now ", S, MS, aniso,
+@@ -2922,10 +2923,14 @@ void vk_flush(const RTConfig &rt, const MBatch &mb) {
+         const float bcf[4] = {(bc & 255) / 255.0f, ((bc >> 8) & 255) / 255.0f, ((bc >> 16) & 255) / 255.0f, (bc >> 24) / 255.0f};
+         vkCmdSetBlendConstants(cb, bcf);
+         vkCmdSetScissor(cb, 0, 1, &pr.sc);
+-        const VsDraw vd = {{(float)rt.w, (float)rt.h, ds.depth_scale, ds.depth_offset},
+-                           {ds.vp_hw, ds.vp_hh, ds.vp_x, ds.vp_y},
+-                           {ds.clip[0], ds.clip[1], ds.clip[2], ds.clip[3]},
+-                           {(u32)ds.clip_enable, 0, 0, 0}};
++        VsDraw vd = {{(float)rt.w, (float)rt.h, ds.depth_scale, ds.depth_offset},
++                     {ds.vp_hw, ds.vp_hh, ds.vp_x, ds.vp_y},
++                     {ds.clip[0], ds.clip[1], ds.clip[2], ds.clip[3]},
++                     {(u32)ds.clip_enable, 0, 0, 0}};
++        if (const float wk = wide_squeeze(ds); wk < 1) {  // (widescreen: see the shader)
++            memcpy(&vd.flags[1], &wk, 4);
++            vd.flags[2] = !ds.depth_test;
++        }
+         vkCmdPushConstants(cb, g_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof vd, &vd);
+         // the draw's resources
+         VkWriteDescriptorSet w[18];
+diff --git a/runtime/gpu_iface.h b/runtime/gpu_iface.h
+index 5cc1dd8..8994000 100644
+--- a/runtime/gpu_iface.h
++++ b/runtime/gpu_iface.h
+@@ -12,6 +12,10 @@ void init();
+ extern std::atomic<bool> key_black;  // the profile's "keyblack" holds: black is transparent in the bottom screen's picture
+ extern std::atomic<bool> key_green;  // the profile's "keygreen" holds: green is transparent in the bottom screen's picture
+ extern std::atomic<bool> key_green_strict;  // ("keygreen strict": only a flat backdrop's hue)
++// Widescreen: draws to the top screen are squeezed sideways by this factor (1: off), around the screen's middle; the
++// frontend shows the top screen's picture wider by as much, so shapes stay as they were and the 3D view is wider.
++extern std::atomic<float> wide_k;
++extern std::atomic<bool> wide_ok;  // the backend in use can do it (Vulkan)
+ extern std::atomic<bool> skip_post;  // the profile's "skippost" holds: full-screen self-filter passes are left out
+ void process_command_list(u32 paddr, u32 size_bytes);
+ void memory_fill(u32 start_paddr, u32 end_paddr, u32 value, u32 control);
+diff --git a/runtime/menu.cpp b/runtime/menu.cpp
+index 637762d..eb32adc 100644
+--- a/runtime/menu.cpp
++++ b/runtime/menu.cpp
+@@ -350,6 +350,10 @@ std::vector<Row> rows(Page p) {
+                          s.layout = (s.layout + d + n) % n;
+                          frontend_set_layout(s.layout);
+                      }});
++        if (s.layout == 1 && !s.split && !touch::enabled())
++            r.push_back({"Widescreen", onoff(s.widescreen), "Experimental: a 16:9 picture in a window or screen at least that wide, "
++                         "showing more of the world at the sides. Some screens may look off.",
++                         [&s](int) { s.widescreen = !s.widescreen; }});
+         {
+             static const std::vector<std::string> pip_names = {"Off", "When it changes", "Always"},
+                                                    corners = {"Top right", "Top left", "Bottom right", "Bottom left"},
+diff --git a/runtime/settings.cpp b/runtime/settings.cpp
+index 050d9a9..82deae8 100644
+--- a/runtime/settings.cpp
++++ b/runtime/settings.cpp
+@@ -69,6 +69,7 @@ void settings_load() {
+     num("pack_ui", s.pack_ui);
+     num("fps60", s.fps60);
+     num("outlines", s.outlines);
++    num("widescreen", s.widescreen);
+     num("item_stacks", s.stack_items);  // (a new key: on by default, whatever "stack_items" said)
+     num("free_camera", s.free_camera);
+     num("camera_invert_y", s.camera_invert_y);
+@@ -101,7 +102,7 @@ void settings_save() {
+       << "\nforgive_unsaved=" << s.forgive_unsaved << "\nautosave=" << s.autosave
+       << "\npip=" << s.pip << "\npip_corner=" << s.pip_corner << "\npip_x=" << s.pip_x << "\npip_y=" << s.pip_y
+       << "\npip_size=" << s.pip_size << "\nauto_focus=" << s.auto_focus << "\nhud=" << s.hud
+-      << "\ntex_filter=" << s.tex_filter << "\ntexture_pack=" << s.texture_pack << "\npack_ui=" << s.pack_ui << "\nfps60=" << s.fps60 << "\noutlines=" << s.outlines << "\nitem_stacks=" << s.stack_items << "\naim_speed=" << s.aim_speed << "\nflight_speed=" << s.flight_speed << "\nskip_intro=" << s.skip_intro << "\nswords=" << s.swords
++      << "\ntex_filter=" << s.tex_filter << "\ntexture_pack=" << s.texture_pack << "\npack_ui=" << s.pack_ui << "\nfps60=" << s.fps60 << "\noutlines=" << s.outlines << "\nwidescreen=" << s.widescreen << "\nitem_stacks=" << s.stack_items << "\naim_speed=" << s.aim_speed << "\nflight_speed=" << s.flight_speed << "\nskip_intro=" << s.skip_intro << "\nswords=" << s.swords
+       << "\nfree_camera=" << s.free_camera << "\ncamera_invert_y=" << s.camera_invert_y
+       << "\npad_prompts=" << s.pad_prompts << "\n";
+ }
+diff --git a/runtime/settings.h b/runtime/settings.h
+index 825a15a..1c510e2 100644
+--- a/runtime/settings.h
++++ b/runtime/settings.h
+@@ -23,6 +23,7 @@ struct Settings {
+     bool outlines = true;   // the game's outline pass (the profile's "outlines" flag: "skippost when ...")
+     bool fps60 = false;     // the game at 60 frames a second, for games whose profile can (its "fps60" flag)
+     bool show_fps = false;  // frame rate counter in the corner
++    bool widescreen = false; // the top screen alone, 16:9 in a window at least that wide, with a wider 3D view
+     bool skip_intro = false; // the game's opening logos and movie skipped (games whose profile reads "skipintro")
+     bool swords = true;      // a game's original version of what a release changed (games whose profile reads "swords")
+     int flight_speed = 100; // percent: how fast the player flies (games whose profile reads the "flight" flag: 0 = 100, 1 = 150, 2 = 200)
