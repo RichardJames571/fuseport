@@ -1,0 +1,101 @@
+diff --git a/runtime/gpu/hwshared.cpp b/runtime/gpu/hwshared.cpp
+index c4cd528..e1f9878 100644
+--- a/runtime/gpu/hwshared.cpp
++++ b/runtime/gpu/hwshared.cpp
+@@ -15,24 +15,30 @@ namespace gpu {
+ 
+ float wide_squeeze(const DrawState &ds) {
+     const float k = wide_k.load(std::memory_order_relaxed);
+-    return k < 0.999f && ds.vp_hw == 120 && ds.vp_hh == 200 && ds.vp_x == 0 && ds.vp_y == 0 ? k : 1.0f;
++    // The top screen's draws: its own viewport (240x400), and the 256x512 one the game draws the field's and battles'
++    // 3D scene with (a whole 256x512 target of its own, the view squeezed into it, then copied to the screen by one
++    // rectangle across it): squeezed there, that copy shows the wider view.
++    const bool screen = ds.vp_hw == 120 && ds.vp_hh == 200, scene = ds.vp_hw == 128 && ds.vp_hh == 256;
++    return k < 0.999f && (screen || scene) && ds.vp_x == 0 && ds.vp_y == 0 ? k : 1.0f;
+ }
+ 
+ // (as the vertex shader does: a rectangle across the whole screen, within 3 pixels of both its edges ("span"), stays;
+ // of another one, an edge at the screen's own, within a pixel, stays; scale: the result in scaled pixels)
+-s32 wide_edge(s32 y, float k, u32 scale, bool span) {
++// (len: the viewport's length along the screen's long side, 400, or the scene target's 512)
++s32 wide_edge(s32 y, float k, u32 scale, bool span, s32 len) {
+     const s32 e = span ? 3 : 1;
+-    return y <= e || y >= 400 - e ? y * (s32)scale : (s32)lroundf((200 + (y - 200) * k) * scale);
++    return y <= e || y >= len - e ? y * (s32)scale : (s32)lroundf((len / 2 + (y - len / 2) * k) * scale);
+ }
+ 
+ // Both edges of a scissor rectangle. One that lies by one edge of the screen may be that of a piece the profile
+ // moved out by the strip (wide_out, in the screen's 400; a list with its scroll bar): the game's scissor does not
+ // follow that step, so its outer edge is put the strip further out, and it holds the piece where it is drawn.
+-static void wide_edges(s32 &y1, s32 &y2, float k, u32 scale) {
+-    const bool span = y1 <= 3 && y2 >= 397;
++static void wide_edges(s32 &y1, s32 &y2, float k, u32 scale, const DrawState &ds) {
++    const s32 len = (s32)lroundf(ds.vp_hh * 2);
++    const bool span = y1 <= 3 && y2 >= len - 3;
+     const float out = wide_out.load(std::memory_order_relaxed);
+-    s32 a = wide_edge(y1, k, scale, span), b = wide_edge(y2, k, scale, span);
+-    if (!span && out > 0) {
++    s32 a = wide_edge(y1, k, scale, span, len), b = wide_edge(y2, k, scale, span, len);
++    if (!span && out > 0 && len == 400) {  // (layouts are drawn on the screen itself)
+         const s32 d = (s32)lroundf(out * k * scale);
+         if (y1 > 200 && y2 > 330) b = std::min<s32>(b + d, 400 * (s32)scale);
+         else if (y2 < 200 && y1 < 70) a = std::max<s32>(a - d, 0);
+@@ -52,7 +58,7 @@ void fill_uniforms(Uni &u, const DrawState &ds, const RTConfig &rt, u32 scale) {
+     u.scissor[0] = ds.sc_x1;
+     const float wk = wide_squeeze(ds);
+     s32 wy1 = ds.sc_y1, wy2 = ds.sc_y2;
+-    if (wk < 1) wide_edges(wy1, wy2, wk, 1);
++    if (wk < 1) wide_edges(wy1, wy2, wk, 1, ds);
+     u.scissor[1] = wy1;
+     u.scissor[2] = ds.sc_x2;
+     u.scissor[3] = wy2;
+@@ -103,7 +109,7 @@ bool scissor_rect(const DrawState &ds, const RTConfig &rt, u32 scale, u32 out[4]
+     // (widescreen: the edges move with the squeezed picture, rounded in scaled pixels)
+     s32 sy1 = y1, sy2 = y2;
+     if (wk < 1) {
+-        wide_edges(sy1, sy2, wk, scale);
++        wide_edges(sy1, sy2, wk, scale, ds);
+         sy1 = std::clamp<s32>(sy1, 0, rt.h * scale), sy2 = std::clamp<s32>(sy2, 0, rt.h * scale);
+     } else {
+         sy1 *= (s32)scale, sy2 *= (s32)scale;
+diff --git a/runtime/gpu/hwshared.h b/runtime/gpu/hwshared.h
+index 98275c7..18c6599 100644
+--- a/runtime/gpu/hwshared.h
++++ b/runtime/gpu/hwshared.h
+@@ -38,10 +38,11 @@ void fill_uniforms(Uni &u, const DrawState &ds, const RTConfig &rt, u32 scale);
+ // The scissor rectangle of a draw, in scaled pixels with y down: x, y, width, height. False: the draw covers nothing.
+ bool scissor_rect(const DrawState &ds, const RTConfig &rt, u32 scale, u32 out[4]);
+ // Widescreen (gpu::wide_k): the factor a draw is squeezed by along the screen's long side, which is y here (1: not
+-// squeezed; only draws whose viewport is the whole top screen are), and where a scissor edge goes then (edges at
+-// the screen's own edges stay there)
++// squeezed; only draws whose viewport is the whole top screen, or the whole 256x512 target the game draws that
++// screen's 3D scene in, are), and where a scissor edge goes then (edges at the viewport's own edges stay there; len:
++// its length)
+ float wide_squeeze(const DrawState &ds);
+-s32 wide_edge(s32 y, float k, u32 scale = 1, bool span = false);
++s32 wide_edge(s32 y, float k, u32 scale = 1, bool span = false, s32 len = 400);
+ 
+ // Bytes of a flush's uniform buffer: a block per draw, each distinct LUT snapshot once (allocations aligned to
+ // kUniformAlign)
+diff --git a/runtime/gpu/vk_shaders.h b/runtime/gpu/vk_shaders.h
+index 2bb47df..41bf0ed 100644
+--- a/runtime/gpu/vk_shaders.h
++++ b/runtime/gpu/vk_shaders.h
+@@ -74,13 +74,16 @@ void main() {
+         const float wtol = abs(tw.x) * 0.002;
+         float s = k;       // pos.y = mid + (pos.y - mid) * s + shift * w
+         float shift = 0.0;
+-        if (D.flags.z != 0u && tw.x > 0.0 && abs(tw.y - tw.x) <= wtol && abs(tw.z - tw.x) <= wtol) {
++        if (tw.x > 0.0 && abs(tw.y - tw.x) <= wtol && abs(tw.z - tw.x) <= wtol) {
+             const vec3 t = vec3(V(i0, 1u), V(i1, 1u), V(i2, 1u)) / tw.x;
+             const float lo = min(t.x, min(t.y, t.z)), hi = max(t.x, max(t.y, t.z));
+             const float e = 0.985;  // (within 3 pixels of the edge)
+             const float far = max(hi, -lo), tv = y / w;
+             if (lo <= -e && hi >= e) {
++                // (with a depth test too: a menu's backdrop drawn behind its 3D model, in the scene's own target)
+                 s = 1.0;
++            } else if (D.flags.z == 0u) {
++                // (a draw with a depth test: the 3D scene, its camera-facing sprites among it; squeezed as it is)
+             } else if (far <= 1.0 / k + (1.0 - k)) {  // (1 / k: where a piece moved out to the edge ends)
+                 if (abs(abs(tv) - 1.0) <= 0.005 && hi - lo >= 0.3) s = 1.0;
+             } else if (abs(tv) > 1.0) {
