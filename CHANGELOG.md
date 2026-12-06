@@ -2,7 +2,7 @@
 
 Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
-## Unreleased
+## 0.4.0
 
 - **Sharper picture** (Vulkan renderer). Internal resolution can go above 4× (in-game menu, Graphics page: up to
   8×, as far as the graphics card's memory allows; "Auto" now goes up to 6× on large windows and screens). Edges of
