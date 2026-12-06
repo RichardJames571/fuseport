@@ -37,6 +37,8 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
   the top left, instead of both screens side by side; opening and leaving its menu no longer flashes both screens.
 - Multiplayer Room in the adventure (pause menu, "Ziku-kan Quest" list) on one screen, laid out as the title
   screen's room, instead of both screens side by side.
+- Ending credits on one screen: the cast and staff names (the 3DS's bottom screen) show at the left of the story
+  pictures, above the running characters, instead of staying on the hidden second screen.
 
 ## 0.3.1
 

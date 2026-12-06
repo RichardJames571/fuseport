@@ -1528,6 +1528,15 @@ uinode profile_card01_t.bl Null_model 88.3 0 when wroom == 1 or wlocal == 1
 uinode msg_com01_tb.bl Button_0 195 116.67 1.25 when wroom == 1 or wlocal == 1
 uinode msg_com01_tb.bl Part_cursor02 96 14.7 when wroom == 1 or wlocal == 1
 image ui/back_label.png at 35 217.5 27.6 when wroom == 1 and smsg == 0 or wlocal == 1 and smsg == 0
+# The ending credits (staffroll_t top: the story pictures and the running characters; staffroll_b bottom: the cast
+# and staff names, page after page) on one screen: the names at 0.49 on the left (x 0-157, y ~40-145: above the
+# heads of the running characters), the pictures at 0.6 on the right (x ~148-400), lowered so the characters still
+# run in front of them. The characters keep their size (3D models: a node's scale moves them but does not resize
+# them) and run 25 further right. The white flash and the closing "Presented by" line stay full screen.
+uitop 0x3fd2e4 staffroll_t.bl keep
+uitop 0x3fd2e4 staffroll_b.bl 78 92 0.49
+uinode staffroll_t.bl Null_pic 64 27 0.6
+uinode staffroll_t.bl Null_char 225 0
 # Back (button at -185.5,103 of its part) full size at the top left (x 0-29, y 3-37; the help band covers the bottom
 # left): the part at 0, -203 / 0.42, at 1 / 0.42; "Back" beside it
 uinode photo_b.bl Part_button_back01 0 -483.33 2.3810
