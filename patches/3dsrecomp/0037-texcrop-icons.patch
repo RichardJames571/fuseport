@@ -1,0 +1,234 @@
+diff --git a/runtime/gpu/texpack.cpp b/runtime/gpu/texpack.cpp
+index 05472cf..32be0db 100644
+--- a/runtime/gpu/texpack.cpp
++++ b/runtime/gpu/texpack.cpp
+@@ -3,6 +3,7 @@
+ #include "gpu/texpack.h"
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <condition_variable>
+ #include <deque>
+ #include <filesystem>
+@@ -54,6 +55,9 @@ std::string pad_kind;
+ struct Patch { std::string path; u32 x, y, w, h; };
+ struct Patched { std::vector<Patch> list; std::weak_ptr<Job> job; bool on_pack = false; };
+ std::unordered_map<u64, Patched> patched;
++// a profile's "texcrop" rules, by the hash of the texture replaced (add_crop)
++struct Crop { u64 src = 0; float box[8] = {}; bool round = false; std::weak_ptr<Job> job; };
++std::unordered_map<u64, Crop> crops;
+ std::atomic<u64> gen{1};
+ std::atomic<bool> game_text{false};  // the game's own text (set_game_text): the text folder and letter caches unused
+ std::string dump_dir;
+@@ -71,6 +75,9 @@ struct Work {
+     std::vector<Patch> patches;
+     bool flip = true;
+     bool always = false;
++    bool crop = false;         // a "texcrop" rule: path is the pack's image of the source texture
++    bool round = false;
++    float box[8] = {};
+ };
+ std::mutex qmu;
+ std::condition_variable qcv;
+@@ -260,6 +267,69 @@ void restore_hidden_colour(Image &img, const std::vector<u32> &game, u32 w, u32
+         fs::path(path).filename().string().c_str());
+ }
+ 
++std::string lower(std::string s);
++// A "texcrop" rule's image: the box of the source picture (px: iw x ih, rows bottom up, the pack's image of a texture
++// tw x th texels large) drawn into its box of the texture replaced. Each texel is the mean of four samples; "round"
++// keeps the ellipse within the box, its edge softened, and the colour under the transparent texels is the picture's
++// nearest inside the shape (so that filtering never brings the backdrop in at the edge).
++std::shared_ptr<Image> crop_image(const Work &wk, const std::vector<u32> &px, u32 iw, u32 ih, u32 tw, u32 th) {
++    const float sx = wk.box[0], sy = wk.box[1], sw = wk.box[2], sh = wk.box[3];
++    const float dx = wk.box[4], dy = wk.box[5], dw = wk.box[6], dh = wk.box[7];
++    const float kx = (float)iw / tw, ky = (float)ih / th;  // source pixels per texel
++    // as large as the source has detail for (a quarter more at most)
++    u32 ul = 0;
++    while (ul < 5 && dw * (float)(2u << ul) <= sw * kx * 1.25f && (std::max(wk.w, wk.h) << (ul + 1)) <= max_side) ul++;
++    auto img = std::make_shared<Image>();
++    img->w = wk.w << ul;
++    img->h = wk.h << ul;
++    img->ul = ul;
++    img->always = wk.always;
++    img->px.assign((size_t)img->w * img->h, 0);
++    const float s = (float)(1u << ul);
++    const float cx = dx + dw / 2, cy = dy + dh / 2;
++    const float inside = 0.97f;  // of the ellipse: what is shown, and where colour is taken from
++    auto texel = [&](int x, int y) -> u32 {  // (x, y from the top left)
++        x = std::clamp(x, 0, (int)iw - 1);
++        y = std::clamp(y, 0, (int)ih - 1);
++        return px[(size_t)(ih - 1 - y) * iw + x];
++    };
++    for (u32 oy = 0; oy < img->h; oy++)
++        for (u32 ox = 0; ox < img->w; ox++) {
++            float acc[4] = {0, 0, 0, 0};
++            for (int k = 0; k < 4; k++) {
++                float u = ((float)ox + 0.25f + 0.5f * (float)(k & 1)) / s, v = ((float)oy + 0.25f + 0.5f * (float)(k >> 1)) / s;
++                float a = 1;
++                if (wk.round) {
++                    const float ex = (u - cx) / (dw / 2), ey = (v - cy) / (dh / 2);
++                    const float e = std::sqrt(ex * ex + ey * ey);
++                    a = std::clamp((inside - e) * (std::min(dw, dh) * s / 2) + 0.5f, 0.0f, 1.0f);
++                    if (e > inside - 0.02f) {  // colour from just inside the edge
++                        const float f = (inside - 0.02f) / e;
++                        u = cx + (u - cx) * f;
++                        v = cy + (v - cy) * f;
++                    }
++                } else {
++                    if (u < dx || v < dy || u >= dx + dw || v >= dy + dh) a = 0;
++                    u = std::clamp(u, dx, dx + dw);
++                    v = std::clamp(v, dy, dy + dh);
++                }
++                const float fx = (sx + (u - dx) / dw * sw) * kx - 0.5f, fy = (sy + (v - dy) / dh * sh) * ky - 0.5f;
++                const int x0 = (int)std::floor(fx), y0 = (int)std::floor(fy);
++                const float tx = fx - (float)x0, ty = fy - (float)y0;
++                const u32 c[4] = {texel(x0, y0), texel(x0 + 1, y0), texel(x0, y0 + 1), texel(x0 + 1, y0 + 1)};
++                const float wgt[4] = {(1 - tx) * (1 - ty), tx * (1 - ty), (1 - tx) * ty, tx * ty};
++                for (int i = 0; i < 4; i++) {
++                    for (int ch = 0; ch < 3; ch++) acc[ch] += (float)(c[i] >> (ch * 8) & 0xff) * wgt[i];
++                    acc[3] += (float)(c[i] >> 24) * wgt[i] * a;
++                }
++            }
++            u32 out = 0;
++            for (int ch = 0; ch < 4; ch++) out |= (u32)std::clamp(acc[ch] / 4 + 0.5f, 0.0f, 255.0f) << (ch * 8);
++            img->px[(size_t)(img->h - 1 - oy) * img->w + ox] = out;
++        }
++    return img;
++}
++
+ void load(Work &wk) {
+     int iw = 0, ih = 0, comp = 0;
+     std::vector<u32> px;
+@@ -290,11 +360,20 @@ void load(Work &wk) {
+     stbi_image_free(p);
+     }
+     }
++    static std::atomic<u64> ids{1};
++    if (wk.crop) {
++        unsigned tw = 0, th = 0;
++        if (sscanf(lower(fs::path(wk.path).filename().string()).c_str(), "tex1_%ux%u_", &tw, &th) != 2 || !tw || !th) tw = (unsigned)iw, th = (unsigned)ih;
++        auto img = crop_image(wk, px, (u32)iw, (u32)ih, tw, th);
++        img->id = ids++;
++        wk.job->img = img;
++        wk.job->state = 1;
++        return;
++    }
+     // the size the renderer takes: the game's texture times a power of two
+     u32 ul = 0;
+     while (ul < 5 && ((wk.w << (ul + 1)) <= (u32)iw || (wk.h << (ul + 1)) <= (u32)ih) && (std::max(wk.w, wk.h) << (ul + 1)) <= max_side) ul++;
+     auto img = std::make_shared<Image>();
+-    static std::atomic<u64> ids{1};
+     img->id = ids++;
+     img->w = wk.w << ul;
+     img->h = wk.h << ul;
+@@ -444,6 +523,7 @@ std::string find_dir() {
+ 
+ void scan() {
+     files.clear();
++    for (auto &c : crops) c.second.job.reset();  // (cut again from the pack found now)
+     have_pack = false;
+     const std::string dir = find_dir();
+     if (dir.empty() || !on) return;
+@@ -628,6 +708,15 @@ void set_game_text(bool on) {
+     if (game_text.exchange(on) != on) gen++;  // (textures are looked at again)
+ }
+ void set_ui(bool on) { ui_on = on; }
++void add_crop(u64 dst, u64 src, const float box[8], bool round) {
++    std::lock_guard<std::mutex> l(mu);
++    Crop &c = crops[dst];
++    c.src = src;
++    memcpy(c.box, box, sizeof c.box);
++    c.round = round;
++    c.job.reset();
++    gen++;  // (textures are looked at again)
++}
+ bool any_hidden() { return hidden_any; }
+ bool is_hidden(const u8 *raw, u32 raw_size, u32 w, u32 h, u32 fmt, const u32 *decoded) {
+     if (!hidden_any) return false;
+@@ -687,6 +776,28 @@ std::shared_ptr<Job> find(const u8 *raw, u32 raw_size, u32 w, u32 h, u32 fmt, co
+         }
+     }
+     if (!have_pack) return nullptr;
++    if (!crops.empty()) {  // a "texcrop" rule, where the pack has the picture it cuts from
++        auto c = crops.find(hash_legacy(raw, w, h, fmt, decoded));
++        if (c == crops.end()) c = crops.find(hash_new(raw, raw_size));
++        if (c != crops.end()) {
++            if (auto f = files.find(c->second.src); f != files.end()) {
++                if (auto j = c->second.job.lock()) return j;
++                auto j = std::make_shared<Job>();
++                c->second.job = j;
++                Work wk;
++                wk.job = j;
++                wk.path = f->second.path;
++                wk.w = w;
++                wk.h = h;
++                wk.flip = flip_png;
++                wk.crop = true;
++                wk.round = c->second.round;
++                memcpy(wk.box, c->second.box, sizeof wk.box);
++                post(std::move(wk));
++                return j;
++            }
++        }
++    }
+     // the pack's hash first, then the other one (packs are not always labelled right, and a miss costs little)
+     u64 hv = new_hash ? hash_new(raw, raw_size) : hash_legacy(raw, w, h, fmt, decoded);
+     auto it = files.find(hv);
+diff --git a/runtime/gpu/texpack.h b/runtime/gpu/texpack.h
+index 3e08d08..235e873 100644
+--- a/runtime/gpu/texpack.h
++++ b/runtime/gpu/texpack.h
+@@ -49,6 +49,11 @@ void dump(const u8 *raw, u32 raw_size, u32 w, u32 h, u32 fmt, const u32 *decoded
+ // Textures the game's profile hides ("hidetex": a menu's backdrop, so that the menu floats over the other screen):
+ // they decode as fully transparent. The list is of hashes as a dump names them (either kind).
+ void set_hidden(const std::vector<u64> &hashes);
++// A profile's "texcrop" rule: the texture with the hash dst (a small icon) is drawn from a box of the pack's image
++// of another texture, src (a larger picture of the same thing), where the pack has one: the box sx,sy,sw,sh of src
++// (in src's own texels, from the top left) fills the box dx,dy,dw,dh of dst (in dst's texels), the rest of dst left
++// transparent; "round" keeps only the ellipse within the box (a ball cut from its backdrop).
++void add_crop(u64 dst, u64 src, const float box[8], bool round);
+ bool any_hidden();
+ // The kind of gamepad connected ("xbox", "playstation", "" for none or one with the 3DS's own labels): the game's
+ // button icons are replaced with that gamepad's, from <game folder>/glyphs/<kind>/.
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index 84f4abd..27c9964 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -260,6 +260,12 @@
+ //       The texture with that hash (16 hex digits, as a texture dump names it: RECOMP_TEXDUMP) is drawn fully
+ //       transparent while the condition holds: a menu's backdrop, so that the menu floats over the other screen
+ //       ("focus panel").
++//   texcrop <hash> <source hash> <sx> <sy> <sw> <sh> <dx> <dy> <dw> <dh> [round]
++//       With a texture pack that has the source texture: the texture <hash> (a small icon) is drawn from the pack's
++//       image of the source (a larger picture of the same thing) instead of the pack's own image of the icon. The
++//       box sx,sy,sw,sh of the source (its own texels, from the top left; decimals allowed) fills the box
++//       dx,dy,dw,dh of the icon; the rest of the icon is transparent. "round": only the ellipse within the box (a
++//       ball cut from its backdrop). Without a pack, or one without the source, nothing changes.
+ //   onescreen
+ //       In the single-screen layouts the bottom screen never shows in a corner: the profile's panel and overlays
+ //       (hub, map, tools) stand in for it.
+@@ -1504,6 +1510,23 @@ bool parse_line(const std::string &line, std::string &err) {
+         hide_rules.push_back({h, c});
+         return true;
+     }
++    if (d == "texcrop") {
++        const bool round = t.size() == 12 && t[11] == "round";
++        const u64 dst = t.size() > 2 ? strtoull(t[1].c_str(), nullptr, 16) : 0, src = t.size() > 2 ? strtoull(t[2].c_str(), nullptr, 16) : 0;
++        float box[8] = {};
++        bool ok = (t.size() == 11 || round) && dst && src;
++        for (size_t i = 0; ok && i < 8; i++) {
++            char *end = nullptr;
++            box[i] = strtof(t[3 + i].c_str(), &end);
++            ok = end && !*end && box[i] >= 0 && box[i] <= 8192;
++        }
++        if (!ok || box[2] <= 0 || box[3] <= 0 || box[6] <= 0 || box[7] <= 0) {
++            err = "expected 'texcrop <hash> <source hash> <sx> <sy> <sw> <sh> <dx> <dy> <dw> <dh> [round]'";
++            return false;
++        }
++        texpack::add_crop(dst, src, box, round);
++        return true;
++    }
+     if (d == "onescreen") {
+         one_screen = true;
+         return true;

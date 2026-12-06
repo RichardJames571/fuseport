@@ -8,6 +8,9 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
   8×, as far as the graphics card's memory allows; "Auto" now goes up to 6× on large windows and screens). Edges of
   cut-out textures (leaves, grass, fences) are softened along with the anti-aliasing setting, and with anisotropic
   filtering on, floors and walls no longer show a line where a texture switches to its smaller copy.
+- **Sharper Dragon Ball icons** (with a texture pack). The seven ball icons in the field's bar and the pause menu
+  are cut from the pack's large picture of the balls themselves instead of an enlarged 18-pixel icon (new profile
+  rule `texcrop`). Without a texture pack nothing changes.
 - **Widescreen** (experimental, off by default; in-game menu, Graphics page: "Widescreen"). In a window or screen at
   least 16:9 wide the picture fills 16:9 (or a maximized window a little wider than that) instead of the 3DS's 5:3
   with bars at the sides: the 3D view shows more of

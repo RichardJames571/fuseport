@@ -188,6 +188,17 @@ minimap 160 106 106 below 25 when world == 9 and fctl == 1 and helpbtn == 0 and 
 bind back map
 map 0 0 320 204 tap 160 100 when world == 9 and fctl == 1 and helpbtn == 0 and choice == 0 and rbat == 0 or world == 9 and fctl == 1 and helpbtn == 0 and choice == 0 and rbl2 == 0 and rbb == 0 and rb02 == 0
 
+# The seven Dragon Ball icons (the field's bar of balls found, the pause menu's panel: 18x18 balls in 32x32 textures):
+# with a texture pack, each is cut from the pack's picture of the balls themselves (the texture of the ball picked up
+# in the field, 256x256, seven balls 72 across on white), far larger than an enlarged icon.
+texcrop 49403f46503a597a 1ddcb116f6e9a88d 6 6 72 72 0 0 18 18 round
+texcrop 1c6bb2c6ea3e106e 1ddcb116f6e9a88d 90 6 72 72 0 0 18 18 round
+texcrop e71a5772d5da34d8 1ddcb116f6e9a88d 174 6 72 72 0 0 18 18 round
+texcrop a01b3b7374c81e90 1ddcb116f6e9a88d 6 90 72 72 0 0 18 18 round
+texcrop 6ef6e7116d497fc5 1ddcb116f6e9a88d 90 90 72 72 0 0 18 18 round
+texcrop 991d454c771603ee 1ddcb116f6e9a88d 174.25 90 72 72 0 0 18 18 round
+texcrop ed0b352f23f43a11 1ddcb116f6e9a88d 5.5 175.25 71.5 71.5 0 0 18 18 round
+
 # The pause menu: drawn by the game itself on the top screen. Its bottom-screen layouts, the buttons (adv_pause_b)
 # and the hint line under them (adv_pause_l2_b), are loaded for the top screen (uitop rules at the end of the uitop
 # rules) and float over its right side, beside the game's own pause panel (area name, mission, energy, Dragon Balls);
