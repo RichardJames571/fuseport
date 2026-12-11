@@ -160,6 +160,12 @@ focus top when mode == 1 and world != 9 and photob == 1 or mode == 1 and world !
 value wroom = runtime uitop126
 value wlocal = runtime uitop127
 focus top when world == 9 and wroom == 1 or world == 9 and wlocal == 1
+# Sort Refine (a list's Sort page: its page, narrow_b, "sortr") and the QR Code page (its bottom screen, qrcode_b,
+# "qrb"): drawn by the game on the top screen (uitop rules at the end of the uitop rules): the top screen alone,
+# in the front end and in the game world.
+value sortr = runtime uitop132
+value qrb = runtime uitop133
+focus top when sortr == 1 or qrb == 1
 # front end (menus, character creation): both screens side by side, so the character being made stays in view
 pip 50 side when mode == 1 and world != 9
 focus both when mode == 1 and world != 9
@@ -474,7 +480,7 @@ uinode move_b.bl Text_name 65 -32
 # of the button's centre and 5.5 above it there, at 0.72 of that size here; not while the "Warp to this point?" box
 # is up over it)
 uinode move_b.bl Part_button_back01 81.3 48.4
-image ui/back_label.png at 240 217 20 when warp == 1 and smsg == 0
+image ui/back_label.png at 240 217 20 when warp == 1 and smsg == 0 and sortr == 0
 # The map's layouts are also loaded with the Event List (out of sight there), so every change to them below holds
 # only while the Warp list is shown, and the game has them back as they were otherwise.
 uitop 0x3fd2e4 move_t.bl keep
@@ -539,7 +545,7 @@ uinode reward01_b.bl List_0 137 -5 0.56
 # Back (at -185.5,103: x 0-29, over the card's bottom left corner) moved 271.5 right: x 271.5-300.5, y 206-240, at
 # the bottom of the right-hand column; "Back" beside it
 uinode reward01_b.bl Part_button_back01 271.5 0
-image ui/back_label.png at 306.5 217.5 27.6 when trlist == 1 and smsg == 0
+image ui/back_label.png at 306.5 217.5 27.6 when trlist == 1 and smsg == 0 and sortr == 0
 # The help line ("View training information.", about 196 wide at full size, starting at its group Null_0, at
 # -175,-103) at 0.56, root at 370,148: Null_0 at 370 - 98 = 272, 148 - 57.7 = 90; the line x ~272-382, y 83-98,
 # above the button, level with the card's "Training Results" heading (y ~85).
@@ -670,7 +676,7 @@ uinode gasya_l2_b.bl Text_help_0 116.9 0 0.85
 # the part moved by 244.8,51.3 (button x 338-358, y 208-232); "Back" beside it (20.5 right of the centre and 5.5
 # above it at full size, x 0.7: 362.4,216.2; x 362-382), not while a message box is up
 uinode gasya_b.bl Part_button_back01 244.8 51.3
-image ui/back_label.png at 362.4 216.2 20 when gasha == 1 and smsg == 0
+image ui/back_label.png at 362.4 216.2 20 when gasha == 1 and smsg == 0 and sortr == 0
 # The result (the move just learnt, gasya02_t, on the top screen): kept, so the lists can stand aside while it is
 # shown ("gres"); the game draws it where it always does.
 uitop 0x3fd2e4 gasya02_t.bl keep
@@ -944,7 +950,7 @@ uinode quiz_l2_b.bl Text_help01_body 126 -2 2 1
 # full size in the bottom right corner, right of the dialogue box: the part moved by 325.5 (button x 326-355, centre
 # 340,223); "Back" beside it (20.5 right of the centre, 5.5 above it, as in the Event List: x 360.5-388)
 uinode quiz_b.bl Part_button_back01 325.5 0
-image ui/back_label.png at 360.5 217.5 27.6 when quizb == 1 and smsg == 0
+image ui/back_label.png at 360.5 217.5 27.6 when quizb == 1 and smsg == 0 and sortr == 0
 # The banner (midasi02_tb: a 67-high band across the whole width, the genre's name on a red bar, two Dragon Balls the
 # game flies in), at full size centred at 200,48 (band y 15-81): over the statue, above the player (from y 111),
 # rather than across the middle as on the bottom screen. Only in the game world (the title's and other pages' copies
@@ -1561,6 +1567,24 @@ image ui/back_label.png at 35 217.5 27.6 when wroom == 1 and smsg == 0 or wlocal
 # them) and run 25 further right. The white flash and the closing "Presented by" line stay full screen.
 uitop 0x3fd2e4 staffroll_t.bl keep
 uitop 0x3fd2e4 staffroll_b.bl 78 92 0.49
+# Sort Refine (Sort on a list: Character List, Team Members, ...): one screen. 131: narrow_l2_b (the page's
+# backdrop, the title "Sort Refine", the Reset tab), 132: narrow_b (the rows Sort, Rank, Ally, Race ..., the scroll
+# bar, OK, Back). The page full size on the top screen in place of the list, as the bottom screen has it: a settings
+# page over the whole screen, as the title's Options. Its backdrop fills the screen; title top left, Reset top right,
+# rows in the middle (x ~60-325, y ~55-180), OK bottom middle, Back bottom left. The list's card and its character are
+# behind it until it closes.
+uitop 0x3fd2e4 narrow_l2_b.bl 200 120 1
+uitop 0x3fd2e4 narrow_b.bl 200 120 1
+# The QR Code page (qrcode_t top: the camera's frame in the middle, black at the sides, its help text along the
+# bottom from x 44, y ~192): its bottom screen (133: qrcode_b) holds only Back, on black. Back (button at -185.5,103 of
+# its part) full size at the top left (x 0-29, y 3-37, on the black left of the frame), as on the Take Photo page; at
+# the bottom left it would lie against the help text. "Back" beside it.
+uitop 0x3fd2e4 qrcode_b.bl 200 120 1
+uinode qrcode_b.bl Part_button_back01 0 -203
+image ui/back_label.png at 35 14.5 27.6 when qrb == 1 and smsg == 0
+# "Back" beside Sort Refine's Back (x 0-29, y 206-240, where it is), unless the list under it already has its own there
+# (lists whose own "Back" sits elsewhere, Training List, Gasha, Warp, Quiz, hide theirs while Sort Refine is up: "sortr == 0")
+image ui/back_label.png at 35 217.5 27.6 when sortr == 1 and smsg == 0 and charlist == 0 and evlist == 0 and smlist == 0 and team == 0 and tedit == 0 and teditb == 0 and lsel == 0 and psel == 0 and trinfo == 0 and learnb == 0 and repl == 0 and fav == 0 and ffu == 0 and fund == 0 and sfu == 0 and prof1 == 0 and prof2 == 0 and prof3 == 0 and mpmet == 0 and mptitle == 0 and mproom == 0 and mplocal == 0 and tsw == 0 and loc == 0 and shop == 0 and shopl == 0 and chg == 0 and chgl == 0 and chgc == 0 and tips == 0 and arena02 == 0 and atnm == 0 and abtl == 0 and wish == 0 and bar == 0 and wroom == 0 and wlocal == 0
 uinode staffroll_t.bl Null_pic 64 27 0.6
 uinode staffroll_t.bl Null_char 225 0
 # Back (button at -185.5,103 of its part) full size at the top left (x 0-29, y 3-37; the help band covers the bottom
