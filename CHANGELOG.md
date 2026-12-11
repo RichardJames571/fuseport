@@ -2,6 +2,14 @@
 
 Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
+## Not released yet
+
+- **More languages: French, German, Italian and Spanish** (optional). The builder has a new "Languages" page: add
+  the European release's 2.2.0 update (.cia) from your own 3DS and it makes the four languages from it (about a
+  minute; the European game itself is not needed). Choose one in the in-game menu (Esc, "Language"); it applies from
+  the next start. Only the game's text, its pictures with words and its fonts come from the European update:
+  everything else stays your US game's. "Restore swords" works in every language. English is unchanged.
+
 ## 0.4.0
 
 - **Sharper picture** (Vulkan renderer). Internal resolution can go above 4× (in-game menu, Graphics page: up to
