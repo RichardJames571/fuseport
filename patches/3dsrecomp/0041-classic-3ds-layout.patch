@@ -1,0 +1,306 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index 20f2fbd..17e3c6f 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -368,6 +368,18 @@ static void apply_layout() {
+     const ScreenLayout &l = layouts[shown_layout()];
+     SDL_SetRenderLogicalPresentation(renderer, l.w, l.h, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+ }
++// "Classic 3DS layout" with no two-screen layout of the player's (classic_auto): "Stacked" or "Side by side",
++// whichever shows the screens larger in the window (side by side from about 3:2 wide), again as the window changes
++static bool classic_auto;
++static void classic_pick() {
++    int ww = 0, wh = 0;
++    if (window2 || !SDL_GetWindowSizeInPixels(window, &ww, &wh) || ww <= 0 || wh <= 0) return;
++    const float stacked = std::min(ww / 400.0f, wh / 480.0f), side = std::min(ww / 720.0f, wh / 240.0f);
++    const int want = side > stacked * 1.02f ? 2 : 0;
++    if (want == layout) return;
++    layout = want;
++    apply_layout();
++}
+ // reshape a normal window from one layout to another, keeping the screens their size on the display
+ static void reshape(int from, int to) {
+     if (from == to || touch::enabled() || (SDL_GetWindowFlags(window) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED)))
+@@ -396,6 +408,7 @@ static void store_geometry(SDL_Window *w) {
+ }
+ int frontend_layout_count() { return touch::enabled() ? kLayouts : kLayouts - 1; }
+ const char *frontend_layout_name(int l) { return layouts[std::clamp(l, 0, kLayouts - 1)].name; }
++int frontend_classic_layout() { return classic_auto ? layout : -1; }
+ 
+ static std::mutex gpu_m;
+ static std::condition_variable gpu_cv;
+@@ -461,6 +474,16 @@ void frontend_init() {
+     if (const char *s = getenv("RECOMP_SCALE")) scale = atoi(s);
+     layout = std::clamp(g_settings.layout, 0, frontend_layout_count() - 1);
+     if (getenv("RECOMP_TOUCH")) layout = kTouchLayout;  // (trying the touch controls on a Mac)
++    {  // "Classic 3DS layout" (RECOMP_CLASSIC=0/1 wins): both screens, the profile's one-screen rules left out
++        bool classic = g_settings.classic_layout;
++        if (const char *e = getenv("RECOMP_CLASSIC")) classic = atoi(e) != 0;
++        profile::set_classic(classic);
++        if (classic && !touch::enabled() && (!g_settings.layout_saved || layout == 1 || layout == 4)) {
++            classic_auto = true;  // (the arrangement picked once the window is there: classic_pick)
++            layout = 0;
++            if (!g_settings.layout_saved) g_settings.layout = 1;  // (saved so: "Automatic" again at the next start)
++        }
++    }
+     init_present();
+     gpu::init();
+     present_on = gpu::present_device(&present_dev);
+@@ -474,6 +497,7 @@ void frontend_init() {
+     SDL_SetRenderVSync(renderer, 0);
+     apply_layout();
+     if (g_settings.fullscreen) SDL_SetWindowFullscreen(window, true);
++    if (classic_auto) classic_pick();
+     tex_top = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, 400, 240);
+     tex_bottom = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, 320, 240);
+     SDL_SetTextureScaleMode(tex_top, SDL_SCALEMODE_LINEAR);
+@@ -512,6 +536,7 @@ void frontend_init() {
+ // ---- what the in-game menu changes (runtime/menu.mm)
+ static void update_touch_layout();
+ void frontend_set_layout(int l) {
++    classic_auto = false;  // (the player's own layout from now on)
+     const int from = shown_layout();
+     layout = std::clamp(l, 0, frontend_layout_count() - 1);
+     apply_layout();
+@@ -2141,6 +2166,7 @@ void frontend_run() {
+                 if (ev.type == SDL_EVENT_WINDOW_EXPOSED || ev.type == SDL_EVENT_WINDOW_SHOWN ||
+                     ev.type == SDL_EVENT_WINDOW_RESTORED)
+                     window_hidden = false;
++                if (classic_auto && ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) classic_pick();
+             }
+             int ex, ey;  // Esc while the game's own keyboard is up: its close key, when the profile names one
+             if (typing && ev.type == SDL_EVENT_KEY_DOWN && ev.key.scancode == SDL_SCANCODE_ESCAPE && !menu::is_open() &&
+diff --git a/runtime/menu.cpp b/runtime/menu.cpp
+index c7864da..4b4c30b 100644
+--- a/runtime/menu.cpp
++++ b/runtime/menu.cpp
+@@ -343,16 +343,29 @@ std::vector<Row> rows(Page p) {
+                          frontend_set_split(s.split);
+                      }});
+ #endif
+-        r.push_back({"Screen layout", frontend_layout_name(s.layout),
++        if (profile::has_one_screen_rules())
++            r.push_back({"Classic 3DS layout",
++                         s.classic_layout == profile::classic() ? onoff(s.classic_layout)
++                                                                : onoff(s.classic_layout) + " (from the next start)",
++                         "Both screens as on the 3DS, with the menus and the HUD where the 3DS had them, instead of "
++                         "one screen (from the next start).",
++                         [&s](int) {
++                             s.classic_layout = !s.classic_layout;
++                             // (after a classic start: one screen again, from the next start)
++                             if (!s.classic_layout && profile::classic()) s.layout = 1;
++                         }});
++        r.push_back({"Screen layout",
++                     frontend_classic_layout() >= 0 ? std::string("Automatic: ") + frontend_layout_name(frontend_classic_layout())
++                                                    : std::string(frontend_layout_name(s.layout)),
+                      s.split            ? "Used when the screens share one window."
+                      : touch::enabled() ? "Touch controls go in the room the screens leave."
+                                         : "F2 cycles the layouts while playing.",
+                      [&s](int d) {
+-                         const int n = frontend_layout_count();
+-                         s.layout = (s.layout + d + n) % n;
++                         const int n = frontend_layout_count(), from = frontend_classic_layout() >= 0 ? frontend_classic_layout() : s.layout;
++                         s.layout = (from + d + n) % n;
+                          frontend_set_layout(s.layout);
+                      }});
+-        if (s.layout == 1 && !s.split && !touch::enabled())
++        if (s.layout == 1 && !profile::classic() && !s.split && !touch::enabled())
+             r.push_back({"Widescreen", onoff(s.widescreen), "Experimental: a wide picture (16:9, a little wider in a maximized window) in a window or screen at least 16:9 wide, "
+                          "showing more of the world at the sides. Some screens may look off.",
+                          [&s](int) { s.widescreen = !s.widescreen; }});
+diff --git a/runtime/menu.h b/runtime/menu.h
+index b162daf..a87d0b2 100644
+--- a/runtime/menu.h
++++ b/runtime/menu.h
+@@ -22,6 +22,7 @@ void notice(const std::string &s, int ms = 2500);  // a short line along the top
+ void frontend_set_layout(int layout);
+ int frontend_layout_count();
+ const char *frontend_layout_name(int layout);
++int frontend_classic_layout();  // the layout the "Classic 3DS layout" picked by the window's shape (-1: the player's own)
+ void frontend_set_fullscreen(bool on);
+ bool frontend_typing();  // the game's own keyboard is up and the host keyboard types into it (profile "keyboard")
+ void frontend_set_split(bool on);  // separate windows, one per screen
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index b8efe7b..18c7c3a 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -317,6 +317,12 @@
+ //       quits" on they are cleared at launch, and the CRC-32C at <block> (of the <size> bytes after it) updated;
+ //       nothing is changed unless that CRC is right to begin with.
+ //
++// The menu's "Classic 3DS layout" (from the next start; RECOMP_CLASSIC=0/1 wins) leaves the one-screen rules out
++// (focus, pip, minimap, map, bind, hub, onescreen, piece, keygreen, keyblack, hidetex, image, uinode, uihide, uitext,
++// uiwide, uipatch, startgate and the HUD's): the game shows its two screens as it made them. Its "uitop" rules then
++// move nothing: their layouts stay on their own screen and are only followed, for the "uitop<n>" values that the
++// other rules read (e.g. no autosave while a message box is up).
++//
+ // Positions are top-screen pixels (400x240); a negative x or y counts from the right or bottom edge.
+ // Conditions: <value> <op> <number> [and|or ...], with op one of == != < <= > >= & (any bit set) !& (none set);
+ // "and" binds tighter than "or". "<value> in 0xRRGGBB..0xRRGGBB" holds while the value is a colour (a "_px_" value
+@@ -370,6 +376,10 @@ static const u32 &game_class_count = guest_class_count;
+ namespace profile {
+ namespace {
+ 
++bool classic_on;          // the "Classic 3DS layout": the one-screen rules left out (set_classic, before load)
++bool one_screen_rules;    // the profile has one-screen rules (left out or not)
++int classic_left_out;     // how many
++
+ struct Value {
+     std::string name;
+     char type = 'I';  // 'b' u8, 'h' u16, 'I' u32, 'c' s8, 's' s16, 'i' s32, 'f' f32; 'r' a runtime flag
+@@ -1149,6 +1159,17 @@ bool parse_line(const std::string &line, std::string &err) {
+         t.erase(t.begin(), t.begin() + 2);
+     }
+     const std::string &d = t[0];
++    {  // the one-screen rules: left out in the "Classic 3DS layout"
++        static const std::set<std::string> one_screen = {
++            "focus",  "pip",    "minimap", "map",    "bind",    "hub",       "onescreen", "piece",
++            "keygreen", "keyblack", "hidetex", "image", "uinode", "uihide", "uitext", "uiwide",
++            "uipatch", "startgate", "hud", "counter", "pips",   "pick",      "show",      "button"};
++        if (one_screen.count(d) || d == "uitop") one_screen_rules = true;
++        if (classic_on && one_screen.count(d)) {
++            classic_left_out++;
++            return true;
++        }
++    }
+     if (d == "trace") {  // "trace <frames>": like RECOMP_PROFILE_TRACE, for players who start the game without a script
+         if (t.size() != 2) {
+             err = "expected 'trace <frames>'";
+@@ -2500,6 +2521,21 @@ void ui_top_hook(CPU *c) {
+         c->r[0] = result;
+         c->pc = c->r[14];
+     };
++    // a loaded layout's root followed: "hide when", and the "uitop<n>" value
++    auto follow = [&](u32 root, const UiTop &r) {
++        if (!root || !kernel::guest_readable(root, 0x1a8)) return;
++        DeferLog dl;
++        std::lock_guard<std::mutex> lock(ui_top_roots_m);
++        // (a new layout where an old one was: the old one's entries go, so none of them acts on the new one)
++        std::erase_if(ui_top_roots, [&](const UiTopRoot &u) { return u.root == root; });
++        std::erase_if(ui_live, [&](const UiLive &l) { return l.root == root; });
++        forget_texts(ui_top_roots, dl);  // (before the new one is followed: nothing noted under this root is its)
++        ui_top_roots.push_back({root, r32(root), (size_t)(&r - ui_tops.data())});
++        ui_top_roots.back().heap = heap_live(root);
++        if (!ui_top_roots.back().heap) dl.add("[profile] uitop: %s at %08x is not in a heap block (followed by its vtable alone)\n", r.file.c_str(), root);
++        hook_root_dtor(root, dl);
++        roots_changed();
++    };
+     for (const UiTop &r : ui_tops) {
+         if (r.fn != pc) continue;
+         const u32 name = c->r[2];
+@@ -2511,6 +2547,18 @@ void ui_top_hook(CPU *c) {
+             skipped = true;
+             continue;
+         }
++        if (classic_on) {
++            // (the "Classic 3DS layout": the layout stays on the screen the game loads it for, untouched, and is only
++            // followed for its "uitop<n>" value; a rule's own screen as below: the bottom one, the top one with "keep")
++            // ("inside" is not set: a layout loaded from within this one is followed too)
++            if (((c->r[3] & 0x01000000u) != 0) == r.keep) continue;
++            const u32 layout = c->r[0];
++            const u32 result = rt_guest_call(c, pc, c->r[0], c->r[1], c->r[2], c->r[3]);
++            follow(kernel::guest_readable(layout + 0x1c, 4) ? r32(layout + 0x1c) : 0, r);
++            c->r[0] = result;
++            c->pc = c->r[14];
++            return;
++        }
+         if (!r.keep) {
+             if (!(c->r[3] & 0x01000000u) || !kernel::guest_readable(c->r[13], 8)) continue;
+             c->r[3] &= ~0x01000000u;
+@@ -2563,19 +2611,7 @@ void ui_top_hook(CPU *c) {
+             call(root, 0x4c, r.scale, r.scale);
+             LOG("[profile] uitop: %s placed at %g,%g, %g of its size\n", r.file.c_str(), r.x, r.y, r.scale);
+         }
+-        if (root && kernel::guest_readable(root, 0x1a8)) {  // (followed: "hide when", and the "uitop<n>" value)
+-            DeferLog dl;
+-            std::lock_guard<std::mutex> lock(ui_top_roots_m);
+-            // (a new layout where an old one was: the old one's entries go, so none of them acts on the new one)
+-            std::erase_if(ui_top_roots, [&](const UiTopRoot &u) { return u.root == root; });
+-            std::erase_if(ui_live, [&](const UiLive &l) { return l.root == root; });
+-            forget_texts(ui_top_roots, dl);  // (before the new one is followed: nothing noted under this root is its)
+-            ui_top_roots.push_back({root, r32(root), (size_t)(&r - ui_tops.data())});
+-            ui_top_roots.back().heap = heap_live(root);
+-            if (!ui_top_roots.back().heap) dl.add("[profile] uitop: %s at %08x is not in a heap block (followed by its vtable alone)\n", r.file.c_str(), root);
+-            hook_root_dtor(root, dl);
+-            roots_changed();
+-        }
++        follow(root, r);
+         for (const UiNode *n : nodes) {
+             if (n->cond >= 0) continue;  // (below, once the others are placed)
+             const u32 at = ui_find_node(root, n->node);
+@@ -2887,6 +2923,7 @@ bool load() {
+             }
+     }
+     is_loaded = true;
++    if (classic_on) LOG("[profile] Classic 3DS layout: %d one-screen rules left out\n", classic_left_out);
+     LOG("[profile] %s: %zu values, %zu focus rules, %s, %zu icons, %zu buttons\n", path.c_str(), values.size(),
+         focus_rules.size(), hud_cond == -2 ? "no HUD" : "HUD", icon_list.size(), buttons.size());
+     return true;
+@@ -2910,6 +2947,9 @@ void log_guard_stats() {
+ }
+ const std::vector<Image> &images() { return image_rules; }
+ bool has_focus_rules() { return !focus_rules.empty(); }
++void set_classic(bool on) { classic_on = on; }
++bool classic() { return classic_on; }
++bool has_one_screen_rules() { return one_screen_rules; }
+ const std::vector<UnsavedMark> &unsaved_marks() { return marks; }
+ bool has_hud() { return hud_cond != -2 && !elems.empty(); }
+ 
+@@ -3030,7 +3070,7 @@ void update() {
+                 roots_changed();
+                 continue;
+             }
+-            if (ui_tops[u.rule].hide < 0) continue;
++            if (ui_tops[u.rule].hide < 0 || classic_on) continue;  // (classic: nothing hidden)
+             const bool hide = cond(ui_tops[u.rule].hide);
+             if (ui_tops[u.rule].keep && hide) {
+                 // (a kept layout is shown and hidden by the game too, by its root's own flag: what it was as the rule
+diff --git a/runtime/profile.h b/runtime/profile.h
+index 1779f0a..0684461 100644
+--- a/runtime/profile.h
++++ b/runtime/profile.h
+@@ -155,6 +155,10 @@ struct QuickSave {
+ bool load();              // games/<title id>/profile.txt (or RECOMP_PROFILE); false if the game has none
+ bool loaded();
+ bool has_focus_rules();
++// the "Classic 3DS layout" (set before load: the profile's one-screen rules left out, see profile.cpp)
++void set_classic(bool on);
++bool classic();
++bool has_one_screen_rules();  // the profile has one-screen rules (left out or not): the menu's row shows
+ bool has_hud();
+ void update();            // once per frame (UI thread): evaluates every value and condition
+ void log_guard_stats();   // a [stats] line: the followed layouts' lock (waits, holds), since the last one
+diff --git a/runtime/settings.cpp b/runtime/settings.cpp
+index 59b47b1..5026188 100644
+--- a/runtime/settings.cpp
++++ b/runtime/settings.cpp
+@@ -53,6 +53,7 @@ void settings_load() {
+     num("flight_speed", s.flight_speed);
+     num("skip_intro", s.skip_intro);
+     num("swords", s.swords);
++    num("classic_layout", s.classic_layout);
+     if (auto it = kv.find("game_language"); it != kv.end()) s.game_language = it->second;
+     num("clock_offset", s.clock_offset);
+     num("auto_backup", s.auto_backup);
+@@ -103,7 +104,7 @@ void settings_save() {
+       << "\nforgive_unsaved=" << s.forgive_unsaved << "\nautosave=" << s.autosave
+       << "\npip=" << s.pip << "\npip_corner=" << s.pip_corner << "\npip_x=" << s.pip_x << "\npip_y=" << s.pip_y
+       << "\npip_size=" << s.pip_size << "\nauto_focus=" << s.auto_focus << "\nhud=" << s.hud
+-      << "\ntex_filter=" << s.tex_filter << "\ntexture_pack=" << s.texture_pack << "\npack_ui=" << s.pack_ui << "\nfps60=" << s.fps60 << "\noutlines=" << s.outlines << "\nwidescreen=" << s.widescreen << "\nitem_stacks=" << s.stack_items << "\naim_speed=" << s.aim_speed << "\nflight_speed=" << s.flight_speed << "\nskip_intro=" << s.skip_intro << "\nswords=" << s.swords
++      << "\ntex_filter=" << s.tex_filter << "\ntexture_pack=" << s.texture_pack << "\npack_ui=" << s.pack_ui << "\nfps60=" << s.fps60 << "\noutlines=" << s.outlines << "\nwidescreen=" << s.widescreen << "\nitem_stacks=" << s.stack_items << "\naim_speed=" << s.aim_speed << "\nflight_speed=" << s.flight_speed << "\nskip_intro=" << s.skip_intro << "\nswords=" << s.swords << "\nclassic_layout=" << s.classic_layout
+       << "\nfree_camera=" << s.free_camera << "\ncamera_invert_y=" << s.camera_invert_y
+       << "\npad_prompts=" << s.pad_prompts << "\ngame_language=" << s.game_language << "\n";
+ }
+diff --git a/runtime/settings.h b/runtime/settings.h
+index c8e4f3c..86ecb44 100644
+--- a/runtime/settings.h
++++ b/runtime/settings.h
+@@ -23,6 +23,8 @@ struct Settings {
+     bool outlines = true;   // the game's outline pass (the profile's "outlines" flag: "skippost when ...")
+     bool fps60 = false;     // the game at 60 frames a second, for games whose profile can (its "fps60" flag)
+     bool show_fps = false;  // frame rate counter in the corner
++    bool classic_layout = false;  // "Classic 3DS layout": the game's two screens as made, its profile's one-screen
++                                  // rules left out (from the next start; RECOMP_CLASSIC=0/1 wins)
+     bool widescreen = false; // the top screen alone, 16:9 to 1.82:1 in a window at least 16:9 wide, with a wider 3D view
+     bool skip_intro = false; // the game's opening logos and movie skipped (games whose profile reads "skipintro")
+     std::string game_language;  // the game's text language, a name of its profile's "language" rule ("": the first)
