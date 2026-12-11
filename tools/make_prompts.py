@@ -70,7 +70,9 @@ def prompt(key, action):
     d.text(((x0 + x1 - tw) / 2 - l, (y0 + y1 - th) / 2 - t), key, font=f_key, fill=(255, 255, 255, 255))
     # what it does: white with a dark outline, as the game's own labels
     tx = x1 + h * 0.25
-    d.text((tx - al, (h - ah) / 2 - at), action, font=f_act, fill=(255, 255, 255, 255),
+    # (every language on the English word's line: an accent or a descender does not move it)
+    _, rt, _, rh = text_size(probe, "Teams", f_act)
+    d.text((tx - al, (h - rh) / 2 - rt), action, font=f_act, fill=(255, 255, 255, 255),
            stroke_width=int(h * 0.07), stroke_fill=(20, 20, 30, 255))
     return im.resize((max(1, w // SS), H * UP), Image.LANCZOS)
 
@@ -129,8 +131,8 @@ def press_start(kind, words=("Press", "to start")):
     d = ImageDraw.Draw(im)
     d.rounded_rectangle([0, 0, w - 1, h - 1], radius=h / 2, fill=(10, 12, 20, 165))
     stroke = dict(font=f_txt, fill=(255, 255, 255, 255), stroke_width=int(h * 0.07), stroke_fill=(20, 20, 30, 255))
-    # the words sit on one baseline (that of "Press"), so "to start" lines up with it
-    _, pt, _, ph = sizes[0]
+    # the words sit on one baseline (that of "Press", in every language), so "to start" lines up with it
+    _, pt, _, ph = text_size(probe, "Press", f_txt)
     y = (h - ph) / 2 - pt
     x = pad
     d.text((x - sizes[0][0], y), words[0], **stroke)
@@ -151,7 +153,8 @@ def label(text, h_px=13):
     w = int(tw + 2 * sw + h * 0.1)
     im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
-    d.text((sw - l, (h - th) / 2 - t), text, font=f, fill=(255, 255, 255, 255), stroke_width=sw,
+    _, rt, _, rh = text_size(probe, "Back", f)  # (every language on the English word's line)
+    d.text((sw - l, (h - rh) / 2 - rt), text, font=f, fill=(255, 255, 255, 255), stroke_width=sw,
            stroke_fill=(20, 20, 30, 255))
     return im.resize((max(1, w // SS), h_px * UP), Image.LANCZOS)
 
