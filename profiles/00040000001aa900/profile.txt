@@ -338,6 +338,10 @@ uitop 0x3fd2e4 btl_finsel_l2_tb.bl keep hide when teamkey == 1 and bhud == 1
 uitop 0x3fd2e4 btl_finsel_l3_tb.bl keep hide when teamkey == 1 and bhud == 1
 uitop 0x3fd2e4 btl_order_st_name01_tb.bl keep hide when teamkey == 1 and bhud == 1
 #
+# the game's text language, as its start-up stored it (the "language" rule at the end): 1 English, 5 German, 6 Spanish,
+# 7 French, 8 Italian. Rules for longer words in a language use it.
+value lang = u8 0x6fe9bc
+#
 # Title Main Menu: drawn on the top screen, at the right of the logo, over the title's own sky. The game's layout is
 # 400x240 with its root at the centre; its four buttons (Adventure Mode, Multiplayer Mode, Photo Fusions,
 # Options) are a column whose left edge is at x -190 and which spans y -56..70 (Null_1 at -190,-57 plus each button's
@@ -351,6 +355,8 @@ uitop 0x3fd2e4 top_l2_b.bl 387.5 113 0.75
 # the heading moved 25 to the left (Null_0 -175 -> -200: screen x 237.5), so its help line, about 192 wide at full
 # size, ends at x 386 instead of past the screen's edge
 uinode top_l2_b.bl Null_0 -200 -103
+# (Italian: "Scegli una modalita di gioco!" is ~15% longer: the heading and its line at 0.86 end before the edge)
+uinode top_l2_b.bl Null_0 -200 -103 0.86 when lang == 8
 # the heading's star burst (up to 312x298 at full size) would spread over the logo: not drawn, the white and red
 # letters stand on the sky as they are
 uihide top_l2_b.bl Null_midasi_back
@@ -623,6 +629,9 @@ uihide shop_cos_l3_b.bl Part_window_dra01
 uihide shop_cos_l2_b.bl Null_midasi_back Part_help01
 uihide shop_cos02_l2_b.bl Null_midasi_back
 uinode shop_cos_l2_b.bl Null_0 -83 -100
+# (French: the title "Boutique de vetements" reaches x ~282: its line "Acheter et changer de tenue" starts right of it,
+# at 0.72 of its size, and ends before the edge)
+uinode shop_cos_l2_b.bl Null_0 -44 -100 0.72 when lang == 7
 uinode shop_cos02_l2_b.bl Null_0 -83 -100
 # Back where the bottom screen has it (bottom left, under Energy Needed), with "Back" beside it
 uinode shop_cos_b.bl Part_button_back01 -321.2 120.3
@@ -1127,6 +1136,21 @@ value swords = runtime swords
 value enus = u8 0x56ae10
 set enus = 0x78 when swords == 1 and enus == 0x65
 set enus = 0x65 when swords == 0 and enus == 0x78
+# The European languages' names (de_eu, es_eu, fr_eu, it_eu, next in the same table) likewise: the European release
+# has its own versions of a sword scene (special/spc_at_0640_<language>_eu.jarc, the sword model swapped as in the US
+# one), which the language files keep; with the setting on they are not found and the original scene is loaded.
+value deeu = u8 0x56ae30
+value eseu = u8 0x56ae38
+value freu = u8 0x56ae40
+value iteu = u8 0x56ae48
+set deeu = 0x78 when swords == 1 and deeu == 0x64
+set deeu = 0x64 when swords == 0 and deeu == 0x78
+set eseu = 0x78 when swords == 1 and eseu == 0x65
+set eseu = 0x65 when swords == 0 and eseu == 0x78
+set freu = 0x78 when swords == 1 and freu == 0x66
+set freu = 0x66 when swords == 0 and freu == 0x78
+set iteu = 0x78 when swords == 1 and iteu == 0x69
+set iteu = 0x69 when swords == 0 and iteu == 0x78
 
 # New-game Character Creation (mode 1, before the game world is loaded; the Changing Room's rules above are for
 # world 9 only, so these take the same layouts' loads there): one screen, laid out as the Changing Room. The top
@@ -1748,3 +1772,10 @@ cheat "Play Coins: 300" note "The console's Play Coins, spent at the Special Mov
 # (The page's "Skip ahead one day" is the runtime's own: the game looks at the date only as it loads the save
 # (0x40833c clears its once-a-day marks, e.g. the Adventure Bonus's bit 8 of the variable at +0xdb0, when the day
 # has changed), so a skipped day shows after saving and restarting with Continue.)
+
+# More languages: the game's text language, chosen in the Esc menu's "Language" row (from the next start). The game's
+# start-up (0x104ff0) gets its locale index in r1 (the table at 0x56ae08: 1 en_us, 5 de_eu, 6 es_eu, 7 fr_eu, 8 it_eu)
+# and loads that language's text; French, German, Italian and Spanish read their own update RomFS
+# (romfs_update_<suffix>.bin, made by the builder from the player's European 2.2.0 update) and are offered only when
+# that file is there. ("Restore swords" covers their scenes too: its rules above.)
+language 0x104ff0 r1 English=1 French=7/fr German=5/de Italian=8/it Spanish=6/es

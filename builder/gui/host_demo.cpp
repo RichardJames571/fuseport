@@ -211,6 +211,7 @@ std::string pick_file(SDL_Window *, Pick what, const std::string &) {
     case Pick::Update: return "D:\\Dumps\\Dragon Ball Fusions (USA) (Update 2.2.0) (Decrypted).cia";
     case Pick::Pack: return "D:\\Downloads\\Dragon Ball Fusions 4K Textures.rar";
     case Pick::Key: return "D:\\3DS\\boot9.bin";
+    case Pick::EuUpdate: return "D:\\Dumps\\Dragon Ball Fusions (Europe) (Update 2.2.0).cia";
     }
     return "";
 }

@@ -55,7 +55,7 @@ cp "$R/tools/extract.py" "$R/tools/ctrcrypto.py" "$OUT/builder/recomp/tools/"
 cp "$R"/tools/recomp/*.py "$OUT/builder/recomp/tools/recomp/"
 touch "$OUT/builder/recomp/tools/__init__.py"
 # this edition: the builder, its profile, the hooked functions, the button prompts (drawn from scratch)
-cp "$HERE/builder/builder.py" "$OUT/builder/"
+cp "$HERE/builder/builder.py" "$HERE/builder/languages.py" "$OUT/builder/"
 # RecompLauncher: its manifest at the top of the zip, next to FuseportBuilder.exe, and its windowless setup step
 cp "$HERE/recomplauncher.json" "$OUT/"
 cp "$HERE/builder/launcher_setup.bat" "$HERE/builder/launcher_setup.ps1" "$OUT/builder/"
@@ -117,7 +117,7 @@ cp "$HERE/tools/fonts/Inter-OFL.txt" "$OUT/licenses/Inter-OFL-1.1.txt"
 
 # checks: nothing from the game, no generated code, no personal data
 for f in FuseportBuilder.exe recomplauncher.json builder/launcher_setup.bat builder/launcher_setup.ps1 builder/ui/builder.rml builder/ui/builder.rcss builder/ui/fonts/Inter-Regular.otf \
-         builder/builder.py builder/recomp/tools/extract.py builder/recomp/tools/ctrcrypto.py \
+         builder/builder.py builder/languages.py builder/recomp/tools/extract.py builder/recomp/tools/ctrcrypto.py \
          builder/recomp/tools/__init__.py builder/recomp/tools/recomp/__init__.py builder/recomp/tools/recomp/gen.py \
          builder/include/cpu.h builder/lib/libfuseport.dll.a builder/game_module.def version.txt; do
   [ -f "$OUT/$f" ] || { echo "release check failed: $f is missing" >&2; exit 1; }

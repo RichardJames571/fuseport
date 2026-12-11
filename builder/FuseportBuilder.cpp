@@ -235,6 +235,9 @@ struct Ui {
     // the texture pack
     bool pack_installed = false, pack_busy = false;
     Rml::String pack_name, pack_msg, pack_msg_kind;
+    // more languages (from the European release's update)
+    bool lang_more = false, lang_busy = false;
+    Rml::String lang_names = "English", lang_msg, lang_msg_kind;
     // saves
     std::vector<Save> saves;
     int save_sel = -1;
@@ -452,7 +455,11 @@ static void start_startup() {
         const bool has_pack = builder({"--pack-status"}, [&](const std::string &l) {
                                   if (!trim(l).empty()) pack = trim(l);
                               }, stop) == 0;
-        post([built, has_pack, pack] {
+        std::string langs;
+        const bool more_langs = builder({"--languages"}, [&](const std::string &l) {
+                                    if (!trim(l).empty()) langs = trim(l);
+                                }, stop) == 0;
+        post([built, has_pack, pack, more_langs, langs] {
             ui.ready = true;
             probe_game();
             ui.built = built;
@@ -461,6 +468,8 @@ static void start_startup() {
             if (!built && ui.screen == "ready") ui.screen = "game";
             ui.pack_installed = has_pack;
             ui.pack_name = pack.empty() ? "A texture pack is installed" : sentence(pack);
+            ui.lang_more = more_langs;
+            ui.lang_names = more_langs && !langs.empty() ? langs : "English";
             ui.status = "Checking for updates\xE2\x80\xA6";
         });
         // a newer release? (it prints "a new version is out: TAG (you have ...)" and ends with 10)
@@ -813,6 +822,44 @@ static void start_add_pack(const std::string &path) {
     });
 }
 
+// --- more languages ----------------------------------------------------------------------------------------------
+static void start_add_languages(const std::string &path) {
+    if (ui.busy || !ui.ready || path.empty()) return;
+    ui.busy = true;
+    ui.lang_busy = true;
+    ui.lang_msg = "Adding the languages from " + host::file_name(path) + "\xE2\x80\xA6";
+    ui.lang_msg_kind = "";
+    host::log("--- adding the languages from " + path);
+    work([path] {
+        host::Stop stop;
+        std::string last, names;
+        const int r = builder({"--add-languages", path}, [&](const std::string &l) {
+            const std::string t = trim(l);
+            // (an encrypted update without the keys: the message after this line says what to do; the page has no
+            // key picker, the build page does, and the keys chosen there are used here too)
+            if (t.empty() || starts(t, "need-key:")) return;
+            last = t;
+            post([t] { ui.lang_msg = sentence(t); });
+        }, stop);
+        const bool more = builder({"--languages"}, [&](const std::string &l) {
+            if (!trim(l).empty()) names = trim(l);
+        }, stop) == 0;
+        post([r, last, more, names] {
+            ui.busy = false;
+            ui.lang_busy = false;
+            ui.lang_more = more;
+            ui.lang_names = more && !names.empty() ? names : "English";
+            if (r == 0) {
+                ui.lang_msg = "Languages added. Choose one in the game's settings (Esc, Language); it applies from the next start.";
+                ui.lang_msg_kind = "ok";
+            } else {
+                ui.lang_msg = last.empty() ? "The languages could not be added." : sentence(last);
+                ui.lang_msg_kind = "bad";
+            }
+        });
+    });
+}
+
 // --- saves --------------------------------------------------------------------------------------------------------
 static Save save_of(const std::string &path) {
     std::string lower = path;
@@ -1027,6 +1074,11 @@ static void bind_model(Rml::Context *context) {
     c.Bind("pack_name", &ui.pack_name);
     c.Bind("pack_msg", &ui.pack_msg);
     c.Bind("pack_msg_kind", &ui.pack_msg_kind);
+    c.Bind("lang_more", &ui.lang_more);
+    c.Bind("lang_busy", &ui.lang_busy);
+    c.Bind("lang_names", &ui.lang_names);
+    c.Bind("lang_msg", &ui.lang_msg);
+    c.Bind("lang_msg_kind", &ui.lang_msg_kind);
     c.Bind("saves", &ui.saves);
     c.Bind("save_sel", &ui.save_sel);
     c.Bind("saves_searched", &ui.saves_searched);
@@ -1076,6 +1128,14 @@ static void bind_model(Rml::Context *context) {
         if (ui.busy) return;
         ui.solo = true;
         show_page("pack");
+    });
+    on("open_langs_page", [] {
+        if (ui.busy) return;
+        ui.solo = true;
+        show_page("langs");
+    });
+    on("add_languages", [] {
+        if (!ui.busy && ui.ready) start_add_languages(host::pick_file(g_window, host::Pick::EuUpdate, ""));
     });
     on("open_saves_page", [] {
         if (ui.busy) return;
@@ -1214,7 +1274,8 @@ static void demo_scene(const std::string &scene) {
         ui.ready = false;
         ui.status = "Getting Python (about 11 MB, once)\xE2\x80\xA6 42%";
         ui.status_busy = true;
-    } else if (scene == "ready" || scene == "ready-all" || scene == "solo-pack" || scene == "solo-saves") {
+    } else if (scene == "ready" || scene == "ready-all" || scene == "solo-pack" || scene == "solo-saves" ||
+               scene == "solo-langs" || scene == "solo-langs-on") {
         ui.built = true;
         ui.extracted = true;
         ui.screen = "ready";
@@ -1222,6 +1283,8 @@ static void demo_scene(const std::string &scene) {
             with_pack();
             ui.save_done = true;
             ui.save_from = "Brought over from Azahar";
+            ui.lang_more = true;
+            ui.lang_names = "English, French, German, Italian, Spanish";
         }
         if (scene == "solo-pack") {
             ui.solo = true;
@@ -1231,6 +1294,15 @@ static void demo_scene(const std::string &scene) {
             ui.solo = true;
             ui.screen = "saves";
             with_saves();
+        } else if (scene == "solo-langs" || scene == "solo-langs-on") {
+            ui.solo = true;
+            ui.screen = "langs";
+            if (scene == "solo-langs-on") {
+                ui.lang_more = true;
+                ui.lang_names = "English, French, German, Italian, Spanish";
+                ui.lang_msg = "Languages added. Choose one in the game's settings (Esc, Language); it applies from the next start.";
+                ui.lang_msg_kind = "ok";
+            }
         }
     } else if (scene == "banner") {
         ui.new_version = "v0.2.0";
@@ -1494,7 +1566,7 @@ static int run_app() {
                     case SDL_EVENT_QUIT:
                         // (closing during a build stops it, which loses nothing; an update, a pack or a save being
                         // put in place is let finish first, so no folder is left half swapped)
-                        if (ui.updating || ui.pack_busy || ui.save_busy) {
+                        if (ui.updating || ui.pack_busy || ui.save_busy || ui.lang_busy) {
                             g_quit_pending = true;
                             ui.status = "Closing as soon as this is done\xE2\x80\xA6";
                             ui.status_busy = true;
@@ -1523,7 +1595,7 @@ static int run_app() {
             // what the workers posted, the clock; then the whole model is refreshed (clicks change it directly too,
             // and it is small enough to compare every time)
             drain();
-            if (g_quit_pending && !ui.updating && !ui.pack_busy && !ui.save_busy) g_quit = true;
+            if (g_quit_pending && !ui.updating && !ui.pack_busy && !ui.save_busy && !ui.lang_busy) g_quit = true;
             if (ui.screen == "work") update_progress();
             g_model.DirtyAllVariables();
 

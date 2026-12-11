@@ -253,6 +253,12 @@
 					<button class="link small" data-class-off="busy" data-event-click="open_pack_page">Change</button>
 				</div>
 				<div class="sum">
+					<div class="sk">Languages</div>
+					<div class="sv grow" data-if="lang_more">English and four more</div>
+					<div class="sv grow dim" data-if="!lang_more">English</div>
+					<button class="link small" data-class-off="busy" data-event-click="open_langs_page">{{ lang_more ? 'Change' : 'Add more' }}</button>
+				</div>
+				<div class="sum">
 					<div class="sk">Save</div>
 					<div class="sv grow" data-if="save_done">{{ save_from }}</div>
 					<div class="sv grow dim" data-if="!save_done">Kept in {{ save_dir }}</div>
@@ -265,6 +271,44 @@
 					<button class="ghost grow" data-event-click="open_folder">Open folder</button>
 				</div>
 			</div>
+		</div>
+	</div>
+
+	<!-- more languages (on their own, from "ready") -->
+	<div class="page" data-if="screen == 'langs'">
+		<div class="cols">
+			<div class="side">
+				<div class="eyebrow">Optional</div>
+				<h1>More languages</h1>
+				<p>Play in French, German, Italian or Spanish: the builder takes the text from the European release's
+				update, from your own dump, and keeps everything else of your game as it is.</p>
+				<p class="small">Choose the language in the game's settings (Esc, Language). It applies from the next
+				start. English is always there.</p>
+			</div>
+			<div class="card main">
+				<div class="ctitle">Languages</div>
+				<div class="state" data-class-ok="lang_more">
+					<div class="sdot"/>
+					<div class="grow">
+						<div class="slabel">{{ lang_names }}</div>
+						<div class="ssub" data-if="lang_more">Made again by every build, so they stay in step with your game.</div>
+						<div class="ssub" data-if="!lang_more">Only English so far.</div>
+					</div>
+				</div>
+				<div class="howto">
+					<div class="hstep"><div class="hn">1</div><div class="grow">Dump the European release's 2.2.0 update (.cia) from your own 3DS, as you did the game's.</div></div>
+					<div class="hstep"><div class="hn">2</div><div class="grow">Add it here. The European game itself is not needed.</div></div>
+				</div>
+				<div class="grow"/>
+				<div class="msg" data-if="lang_msg != ''" data-class-ok="lang_msg_kind == 'ok'" data-class-bad="lang_msg_kind == 'bad'">
+					<div class="spin" data-if="lang_busy"/><div class="grow">{{ lang_msg }}</div>
+				</div>
+				<button class="primary big wide" data-class-off="busy || !ready" data-event-click="add_languages">Add the European update…</button>
+			</div>
+		</div>
+		<div class="nav">
+			<div class="grow"/>
+			<button class="primary" data-class-off="busy" data-event-click="done_solo">Done</button>
 		</div>
 	</div>
 

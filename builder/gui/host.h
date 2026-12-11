@@ -101,7 +101,7 @@ bool fetch_zip(const std::string &url, const char *want_sum, const std::string &
                const std::function<void(uint64_t, uint64_t)> &progress, Stop &stop, std::string &error);
 
 // --- pickers (on the UI thread; they block it until the player chooses) -------------------------------------------
-enum class Pick { Game, Update, Pack, Key };
+enum class Pick { Game, Update, Pack, Key, EuUpdate };
 std::string pick_file(SDL_Window *owner, Pick what, const std::string &initial);  // empty if none chosen
 std::string pick_folder(SDL_Window *owner, const char *title);                     // empty if none chosen
 

@@ -524,6 +524,12 @@ std::string pick_file(SDL_Window *owner, Pick what, const std::string &initial) 
         filter = L"Texture pack (*.zip;*.rar;*.7z)\0*.zip;*.rar;*.7z\0All files\0*.*\0";
         name = "pack";
         break;
+    case Pick::EuUpdate:
+        // (more languages: the European release's update, builder.py --add-languages)
+        title = L"Dragon Ball Fusions (Europe) update 2.2.0, .cia";
+        filter = L"3DS update (*.cia)\0*.cia\0All files\0*.*\0";
+        name = "eu update";
+        break;
     case Pick::Key:
         // (an encrypted dump: the player's own console's boot9.bin or aes_keys.txt; builder.py checks which it is)
         title = L"Your own 3DS's boot9.bin (or aes_keys.txt for the update)";

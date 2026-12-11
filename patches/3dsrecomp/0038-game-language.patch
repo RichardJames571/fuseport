@@ -1,0 +1,250 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index fee52bd..20f2fbd 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -498,6 +498,7 @@ void frontend_init() {
+     touch::set_pip_hooks(pip_finger_at, pip_finger_gesture);
+     if (g_settings.split) frontend_set_split(true);
+     profile::load();
++    profile::set_language(g_settings.game_language);  // (read as the game sets its language: the setting at launch)
+     // a game whose profile says which screen matters starts on one screen ("Top screen only"), until the player
+     // picks a layout
+     if (!g_settings.layout_saved && !TARGET_OS_IOS && profile::has_focus_rules()) {
+diff --git a/runtime/menu.cpp b/runtime/menu.cpp
+index bc714cd..c7864da 100644
+--- a/runtime/menu.cpp
++++ b/runtime/menu.cpp
+@@ -430,6 +430,16 @@ std::vector<Row> rows(Page p) {
+         if (profile::uses_runtime("skipintro"))
+             r.push_back({"Skip intro", onoff(s.skip_intro), "Goes straight to the title screen when the game starts (from the next start).",
+                          [&s](int) { s.skip_intro = !s.skip_intro; }});
++        if (profile::languages().size() >= 2) {
++            std::vector<std::string> names;
++            for (const auto &l : profile::languages()) names.push_back(l.first);
++            const std::string shown = std::find(names.begin(), names.end(), s.game_language) != names.end() ? s.game_language : names[0];
++            r.push_back({"Language", shown, "The language of the game's text (from the next start).",
++                         [&s, names](int d) {
++                             if (std::find(names.begin(), names.end(), s.game_language) == names.end()) s.game_language = names[0];
++                             cycle(s.game_language, names, d);
++                         }});
++        }
+         if (profile::uses_runtime("swords"))
+             r.push_back({"Restore swords", onoff(s.swords), "Uses the original swords in the attack and story scenes where the US release "
+                          "changed them to wooden sticks (from the next scene).",
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index 27c9964..902d66f 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -42,6 +42,13 @@
+ //       "skipintro" is 1 while the user's "Skip intro" setting is on. "flight" is the user's "Flight speed" setting: 0 (100%), 1 (150%) or 2 (200%); the row shows for the games
+ //       whose profile reads it. "swords" is 1 while the user's "Restore swords" setting is on (the row shows for the games
+ //       whose profile reads it).
++//   language <function> r<n> <name>=<number>[/<suffix>] [<name>=<number>[/<suffix>]]...
++//       The game's own text language, chosen in the menu's "Language" row (from the next start; the first name is
++//       the default): as a thread calls <function> (a direct call listed in games/<game>/dispatched.txt, or an
++//       indirect one), register r<n> is given the chosen name's number. RECOMP_GAME_LANGUAGE=<name or number> wins.
++//       E.g. the function that stores the game's locale index once at start-up. With a suffix, that language's
++//       update RomFS is romfs_update_<suffix>.bin (its files: e.g. made from another region's release), and the
++//       language is offered only when that file is there (the row shows with two or more languages).
+ //   set <value> = <number> [when <condition>]
+ //       Writes the number to the value's place in guest memory every frame while the condition holds (data
+ //       changes only: e.g. a layout pane's visible flag).
+@@ -328,6 +335,7 @@
+ #include <thread>
+ #include <cmath>
+ #include <fstream>
++#include <filesystem>
+ #include <array>
+ #include <map>
+ #include <set>
+@@ -531,6 +539,11 @@ struct DeferLog {
+     }
+ };
+ 
++static u32 lang_fn;     // "language <function> r<n> <name>=<number>..."
++static int lang_reg = -1;
++static std::vector<std::pair<std::string, int>> lang_opts;
++static std::vector<std::string> lang_sfx;  // (each option's update RomFS suffix, "" for romfs_update.bin)
++static std::string lang_chosen;  // (the setting's name, given by the frontend before the game starts)
+ static u32 text_fn, text_vt, pic_vt;  // "uitext <text update function> <text vtable> [<picture vtable>]"
+ static bool texts_dirty;
+ static u32 text_drawable_vt;
+@@ -1404,6 +1417,41 @@ bool parse_line(const std::string &line, std::string &err) {
+         ui_patches.push_back({(u32)fn & ~1u, (u32)names, (u32)index, object, file, (u32)off, (u32)value});
+         return true;
+     }
++    if (d == "language") {
++        s64 fn;
++        int reg = -1;
++        if (t.size() >= 3 && t[2].size() >= 2 && t[2].size() <= 3 && t[2][0] == 'r' &&
++            std::all_of(t[2].begin() + 1, t[2].end(), [](char ch) { return isdigit((unsigned char)ch); }))
++            reg = atoi(t[2].c_str() + 1);
++        std::vector<std::pair<std::string, int>> opts;
++        std::vector<std::string> sfx;
++        for (size_t i = 3; i < t.size(); i++) {
++            const size_t eq = t[i].find('=');
++            s64 v;
++            const std::string name = eq == std::string::npos ? "" : t[i].substr(0, eq);
++            std::string number = eq == std::string::npos ? "" : t[i].substr(eq + 1), suffix;
++            if (const size_t sl = number.find('/'); sl != std::string::npos) suffix = number.substr(sl + 1), number.resize(sl);
++            if (name.empty() || !num(number, v) ||
++                !std::all_of(suffix.begin(), suffix.end(), [](char ch) { return isalnum((unsigned char)ch) || ch == '_'; }) ||
++                std::any_of(opts.begin(), opts.end(), [&](const auto &o) { return o.first == name; })) {
++                err = "bad or repeated language '" + t[i] + "'";
++                return false;
++            }
++            opts.push_back({name, (int)v});
++            sfx.push_back(suffix);
++        }
++        if (t.size() < 4 || !num(t[1], fn) || reg < 0 || reg > 12 || opts.empty()) {
++            err = "expected 'language <function> r<n> <name>=<number> [<name>=<number>]...'";
++            return false;
++        }
++        lang_fn = (u32)fn & ~1u, lang_reg = reg, lang_opts.clear(), lang_sfx.clear();
++        for (size_t i = 0; i < opts.size(); i++)  // (only the languages whose files are there)
++            if (std::error_code ec; sfx[i].empty() ||
++                std::filesystem::exists(std::filesystem::u8path(g_game.dir + "/romfs_update_" + sfx[i] + ".bin"), ec))
++                lang_opts.push_back(opts[i]), lang_sfx.push_back(sfx[i]);
++        if (lang_opts.empty()) lang_fn = 0;
++        return true;
++    }
+     if (d == "scale") {
+         s64 fn, off, count, pct;
+         int reg = -1;
+@@ -2660,6 +2708,34 @@ void ui_patch_hook(CPU *c) {
+     }
+ }
+ 
++// the "language" rule's number for the chosen name (RECOMP_GAME_LANGUAGE: a name or a number), else the first's
++static int language_index() {  // (the chosen option, -1: a number given by RECOMP_GAME_LANGUAGE)
++    const char *e = getenv("RECOMP_GAME_LANGUAGE");
++    if (e && !*e) e = nullptr;
++    const std::string want = e ? e : lang_chosen;
++    for (size_t i = 0; i < lang_opts.size(); i++)
++        if (lang_opts[i].first == want) return (int)i;
++    if (e && isdigit((unsigned char)*e)) {  // (a number: its option, with that option's files; else the bare number)
++        for (size_t i = 0; i < lang_opts.size(); i++)
++            if (lang_opts[i].second == atoi(e)) return (int)i;
++        return -1;
++    }
++    return 0;
++}
++static int language_number() {
++    const int i = language_index();
++    if (i < 0) return atoi(getenv("RECOMP_GAME_LANGUAGE"));
++    return lang_opts.empty() ? 0 : lang_opts[i].second;
++}
++
++// (on a game thread, as it calls the "language" rule's function)
++static void language_hook(CPU *c) {
++    const int v = language_number();
++    static int logged;
++    if (logged++ < 4) LOG("[profile] language: %08x r%d %u -> %d\n", lang_fn, lang_reg, c->r[lang_reg], v);
++    c->r[lang_reg] = (u32)v;
++}
++
+ // (on a game thread, as it dispatches to a "scale" rule's function)
+ void scale_hook(CPU *c) {
+     const u32 pc = c->pc & ~1u;
+@@ -2793,6 +2869,10 @@ bool load() {
+                 hooked.push_back(r.fn);
+                 rt_add_dispatch_hook(r.fn, ui_top_hook);
+             }
++        if (lang_fn) {
++            rt_add_dispatch_hook(lang_fn, language_hook);
++            LOG("[profile] language: %zu languages, chosen %d, set at %08x r%d\n", lang_opts.size(), language_number(), lang_fn, lang_reg);
++        }
+         if (text_fn && std::find(hooked.begin(), hooked.end(), text_fn) == hooked.end())
+             rt_add_dispatch_hook(text_fn, text_hook), hooked.push_back(text_fn);
+         // (widescreen: the transforms of the layouts' nodes, the game's 2.2.0's; only with the layouts' loader known)
+@@ -3144,6 +3224,13 @@ std::vector<std::string> runtime_used(const std::string &prefix) {
+         if (v.type == 'r' && v.flag.compare(0, prefix.size(), prefix) == 0) out.push_back(v.flag);
+     return out;
+ }
++const std::vector<std::pair<std::string, int>> &languages() { return lang_opts; }
++void set_language(const std::string &name) { lang_chosen = name; }
++std::string language_romfs_suffix() {
++    const int i = language_index();
++    return i < 0 || lang_sfx.empty() ? "" : lang_sfx[i];
++}
++
+ bool uses_runtime(const std::string &flag) {
+     for (const Value &v : values)
+         if (v.type == 'r' && v.flag == flag) return true;
+diff --git a/runtime/profile.h b/runtime/profile.h
+index f8ea06d..1779f0a 100644
+--- a/runtime/profile.h
++++ b/runtime/profile.h
+@@ -173,6 +173,11 @@ bool start_gate(bool start, bool paused);  // (paused: the runtime's menu holds
+ bool key(const std::string &k, int &x, int &y);  // where a character or named key is on the bottom screen
+ const std::vector<UnsavedMark> &unsaved_marks();
+ bool uses_runtime(const std::string &flag);        // the profile has a value reading that flag
++// "language": the game's text languages (name, the game's number; the first is the default; empty: no such rule),
++// and the one chosen (the setting's name, before the game starts; read as the game sets its language)
++const std::vector<std::pair<std::string, int>> &languages();
++void set_language(const std::string &name);
++std::string language_romfs_suffix();  // the chosen language's update RomFS suffix ("": romfs_update.bin)
+ void set_runtime(const std::string &flag, s64 v);
+ // Widescreen: how far (in the top screen's 400 units; 0: not wide) the pieces by its edges are moved outward, so
+ // that they sit by the wider picture's edges ("uiwide"); and how far a piece of the runtime's own that covers lo..hi
+diff --git a/runtime/services/fs.cpp b/runtime/services/fs.cpp
+index 76bb6df..cdd0f57 100644
+--- a/runtime/services/fs.cpp
++++ b/runtime/services/fs.cpp
+@@ -11,6 +11,7 @@
+ #include <mutex>
+ 
+ #include "../cloud.h"
++#include "../profile.h"
+ #include "../loader.h"
+ #include "../service.h"
+ #include "services.h"
+@@ -668,7 +669,14 @@ struct FsUser : Service {
+             } else if (p.data.size() >= 4 && p.word(0) == 5) {
+                 // the update title's RomFS (games that layer a patch archive over the base RomFS)
+                 fs->romfs = false;
+-                fs->fd = open((g_game.dir + "/romfs_update.bin").c_str(), O_RDONLY);
++                // (another language's update RomFS, the profile's "language" rule: romfs_update_<suffix>.bin)
++                const std::string sfx = profile::language_romfs_suffix();
++                fs->fd = -1;
++                if (!sfx.empty()) {
++                    fs->fd = open((g_game.dir + "/romfs_update_" + sfx + ".bin").c_str(), O_RDONLY);
++                    if (fs->fd < 0) LOG("[fs] romfs_update_%s.bin cannot be opened: the language's text is missing\n", sfx.c_str());
++                }
++                if (fs->fd < 0) fs->fd = open((g_game.dir + "/romfs_update.bin").c_str(), O_RDONLY);
+                 VLOG("[fs] SelfNCCH update RomFS -> %s\n", fs->fd >= 0 ? "ok" : "missing");
+                 if (fs->fd < 0) return ERR_NOT_FOUND;
+             } else if (p.data.size() >= 4 && p.word(0) != 0) {
+diff --git a/runtime/settings.cpp b/runtime/settings.cpp
+index 0e6d434..59b47b1 100644
+--- a/runtime/settings.cpp
++++ b/runtime/settings.cpp
+@@ -53,6 +53,7 @@ void settings_load() {
+     num("flight_speed", s.flight_speed);
+     num("skip_intro", s.skip_intro);
+     num("swords", s.swords);
++    if (auto it = kv.find("game_language"); it != kv.end()) s.game_language = it->second;
+     num("clock_offset", s.clock_offset);
+     num("auto_backup", s.auto_backup);
+     num("forgive_unsaved", s.forgive_unsaved);
+@@ -104,7 +105,7 @@ void settings_save() {
+       << "\npip_size=" << s.pip_size << "\nauto_focus=" << s.auto_focus << "\nhud=" << s.hud
+       << "\ntex_filter=" << s.tex_filter << "\ntexture_pack=" << s.texture_pack << "\npack_ui=" << s.pack_ui << "\nfps60=" << s.fps60 << "\noutlines=" << s.outlines << "\nwidescreen=" << s.widescreen << "\nitem_stacks=" << s.stack_items << "\naim_speed=" << s.aim_speed << "\nflight_speed=" << s.flight_speed << "\nskip_intro=" << s.skip_intro << "\nswords=" << s.swords
+       << "\nfree_camera=" << s.free_camera << "\ncamera_invert_y=" << s.camera_invert_y
+-      << "\npad_prompts=" << s.pad_prompts << "\n";
++      << "\npad_prompts=" << s.pad_prompts << "\ngame_language=" << s.game_language << "\n";
+ }
+ 
+ // ---- saves
+diff --git a/runtime/settings.h b/runtime/settings.h
+index 26eeb8f..c8e4f3c 100644
+--- a/runtime/settings.h
++++ b/runtime/settings.h
+@@ -25,6 +25,7 @@ struct Settings {
+     bool show_fps = false;  // frame rate counter in the corner
+     bool widescreen = false; // the top screen alone, 16:9 to 1.82:1 in a window at least 16:9 wide, with a wider 3D view
+     bool skip_intro = false; // the game's opening logos and movie skipped (games whose profile reads "skipintro")
++    std::string game_language;  // the game's text language, a name of its profile's "language" rule ("": the first)
+     bool swords = true;      // a game's original version of what a release changed (games whose profile reads "swords")
+     int flight_speed = 100; // percent: how fast the player flies (games whose profile reads the "flight" flag: 0 = 100, 1 = 150, 2 = 200)
+     int aim_speed = 100;    // percent: aiming with the right stick and the mouse (games with an "aim" profile)

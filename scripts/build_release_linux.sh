@@ -189,7 +189,7 @@ cp "$R/runtime/cpu.h" "$OUT/builder/include/"
 cp "$R/tools/extract.py" "$R/tools/ctrcrypto.py" "$OUT/builder/recomp/tools/"
 cp "$R"/tools/recomp/*.py "$OUT/builder/recomp/tools/recomp/"
 touch "$OUT/builder/recomp/tools/__init__.py"
-cp "$HERE/builder/builder.py" "$OUT/builder/"
+cp "$HERE/builder/builder.py" "$HERE/builder/languages.py" "$OUT/builder/"
 cp "$HERE/builder/linux/launcher_setup.sh" "$OUT/builder/"
 chmod 755 "$OUT/builder/launcher_setup.sh"
 cp "$HERE/games/dispatched.txt" "$OUT/builder/dispatched.txt"
@@ -262,7 +262,7 @@ cp "$SRC/shaderc/LICENSE" "$OUT/licenses/shaderc-Apache-2.0.txt"
 
 # --- checks: nothing from the game, no generated code, no personal data; what the programs need from the system ------
 for f in AppRun FuseportBuilder lib/libSDL3.so.0 fuseport-builder.desktop fuseport-builder.png version.txt README.txt \
-         builder/builder.py builder/launcher_setup.sh builder/app/fuseport builder/app/fuseport.sh \
+         builder/builder.py builder/languages.py builder/launcher_setup.sh builder/app/fuseport builder/app/fuseport.sh \
          builder/app/lib/libSDL3.so.0 builder/app/lib/libshaderc_shared.so.1 builder/include/cpu.h \
          builder/recomp/tools/extract.py \
          builder/recomp/tools/ctrcrypto.py builder/recomp/tools/__init__.py builder/recomp/tools/recomp/gen.py \

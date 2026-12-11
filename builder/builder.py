@@ -4,6 +4,7 @@ Run by FuseportBuilder.exe with the bundled Python (on Linux by FuseportBuilder 
 the AppImage or the system's python3); can also be run by hand:
 
     python builder.py --base <game .3ds/.cci> --update <update .cia> [--out <folder>] [--jobs N]
+    python builder.py --add-languages <the European release's 2.2.0 update .cia>   (French, German, Italian, Spanish)
 
 (The bundled Python is the embeddable one: its python312._pth turns on isolated mode, so neither this script's
 folder nor the current one is on sys.path and PYTHON* variables are ignored; this script imports only the standard
@@ -1206,8 +1207,149 @@ def import_save(src, out):
     return 0
 
 
+# --- more languages: French, German, Italian and Spanish from the European release's 2.2.0 update ------------------
+# The game is the USA one; its start-up is told the language (the profile's "language" rule), and each language reads
+# its own update RomFS, romfs_update_<de|fr|es|it>.bin: the USA update's files with that language's text, pictures
+# with words and fonts from the EU update (builder\languages.py). The EU update's RomFS is kept as
+# romfs_update_eu.bin, so the four are made again whenever the USA one changes (a new build from another dump).
+EU_ROMFS = "romfs_update_eu.bin"
+EU_UPDATE = "0004000e001aaa00"
+EU_TEXT_SIZE = 5110576  # (its 2.2.0 code's .text: another version's text would not match the game's code)
+
+
+def languages_module():
+    sys.path.insert(0, HERE)  # (isolated mode: this folder is not on sys.path by itself)
+    try:
+        import languages
+    finally:
+        sys.path.remove(HERE)
+    return languages
+
+
+LANG_NAMES = (("fr", "French"), ("de", "German"), ("it", "Italian"), ("es", "Spanish"))
+
+
+def language_files(game_dir):
+    return [os.path.join(game_dir, f"romfs_update_{lg}.bin") for lg, _ in LANG_NAMES]
+
+
+def drop_languages(game_dir, keep_eu=True):
+    """The language files (and their stamp, any half-written one) taken away: the game is then English only."""
+    names = ["languages.json"] + [os.path.basename(f) for f in language_files(game_dir)]
+    names += [n + ".tmp" for n in names[1:]] + ([] if keep_eu else [EU_ROMFS])
+    for n in names:
+        try:
+            os.remove(os.path.join(game_dir, n))
+        except OSError:  # (not there; or held open by a running game: making them again then fails, and says so)
+            pass
+
+
+def languages_stamp(game_dir):
+    """What the language files are made from: the two update RomFS (by size and time: moving the folder changes
+    nothing) and this release's maker."""
+    def fid(n):
+        st = os.stat(os.path.join(game_dir, n))
+        return [st.st_size, int(st.st_mtime)]
+    return {"usa": fid("romfs_update.bin"), "eu": fid(EU_ROMFS), "maker": sha256(os.path.join(HERE, "languages.py"))}
+
+
+def languages_current(game_dir):
+    try:
+        with open(os.path.join(game_dir, "languages.json")) as f:
+            return json.load(f) == languages_stamp(game_dir) and all(os.path.isfile(o) for o in language_files(game_dir))
+    except (OSError, ValueError):
+        return False
+
+
+def make_languages(game_dir):
+    """The language files, made (again) if the EU update's RomFS is there and they are missing or out of date. Never
+    fails: if they cannot be made, they are taken away (the game is then English only) and False is returned."""
+    if not os.path.isfile(os.path.join(game_dir, EU_ROMFS)):
+        return True
+    if languages_current(game_dir):
+        return True
+    drop_languages(game_dir)  # (none of the old ones is used while the new ones are made)
+    try:
+        L = languages_module()
+        usa, src = os.path.join(game_dir, "romfs_update.bin"), os.path.join(game_dir, EU_ROMFS)
+        for (lg, name), o in zip(LANG_NAMES, language_files(game_dir)):
+            say(f"  {name}...")
+            L.make(usa, src, lg, o)
+        with open(os.path.join(game_dir, "languages.json"), "w") as f:
+            json.dump(languages_stamp(game_dir), f)
+        return True
+    except Exception as e:
+        import traceback
+        log_only("# " + traceback.format_exc().replace("\n", "\n# "))
+        drop_languages(game_dir)
+        say(f"  The other languages could not be made ({e or type(e).__name__}): the game is in English only. "
+            "Add the European update again on the Languages page to try once more.")
+        return False
+
+
+def languages_status(out):
+    """Exit 0 and the languages there besides English, if they are all there and current."""
+    game_dir = os.path.join(out, "games", GAME)
+    if not os.path.isfile(os.path.join(game_dir, EU_ROMFS)) or not languages_current(game_dir):
+        say("English only")
+        return 1
+    say("English, " + ", ".join(n for _, n in LANG_NAMES))
+    return 0
+
+
+def add_languages(path, out):
+    """Adds French, German, Italian and Spanish from the player's own EU 2.2.0 update (.cia; encrypted ones as the
+    game's own dump: the keys the player chose before are used): its RomFS is kept as romfs_update_eu.bin and the
+    four language files are made from it."""
+    game_dir = os.path.join(out, "games", GAME)
+    tmp = os.path.join(out, "build", "eu_update")
+    try:
+        if not extracted(game_dir):
+            raise RuntimeError("build the game first (the languages are added to a built game)")
+        if not os.path.isfile(path):
+            raise RuntimeError(f"not found: {path}")
+        say("Reading the European update...")
+        shutil.rmtree(tmp, ignore_errors=True)
+        extract_dump(os.path.abspath(path), tmp, "European update")
+        pid = program_id(tmp)
+        if pid == "00040000001aaa00":
+            raise RuntimeError("that is the European game itself: choose its 2.2.0 update (.cia)")
+        if pid != EU_UPDATE:
+            raise RuntimeError("that is not the European release's update of Dragon Ball Fusions "
+                               f"(its title is {pid or 'unknown'}, the update's is {EU_UPDATE.upper()})")
+        try:
+            with open(os.path.join(tmp, "info.json")) as f:
+                text = json.load(f).get("text", {}).get("size")
+        except (OSError, ValueError):
+            text = None
+        if text != EU_TEXT_SIZE:
+            raise RuntimeError("that is another version of the European update: the 2.2.0 one (v1040) is needed")
+        if not os.path.isfile(os.path.join(tmp, "romfs.bin")):
+            raise RuntimeError("the European update has no RomFS")
+        drop_languages(game_dir, keep_eu=False)
+        put(os.path.join(tmp, "romfs.bin"), os.path.join(game_dir, EU_ROMFS))
+        say("Making the languages (about a minute)...")
+        if not make_languages(game_dir):
+            drop_languages(game_dir, keep_eu=False)  # (a file that cannot be used is not kept for later builds)
+            return 1
+    except PermissionError as e:
+        say(f"The languages were not added: a file is in use ({e.filename}): close fuseport if it is running")
+        drop_languages(game_dir, keep_eu=False)
+        return 1
+    except Exception as e:
+        drop_languages(game_dir, keep_eu=False)
+        say(f"The languages were not added: {e or type(e).__name__}")
+        import traceback
+        log_only("# " + traceback.format_exc().replace("\n", "\n# "))
+        return 1
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    say("Languages added: choose one in the game's settings (Esc, Language; from the next start).")
+    return languages_status(out)
+
+
 def build_stamp():
-    files = [os.path.join(HERE, n) for n in ("builder.py", "dispatched.txt", "profile.txt", "game_module.def",
+    files = [os.path.join(HERE, n) for n in ("builder.py", "languages.py", "dispatched.txt", "profile.txt", "game_module.def",
                                               os.path.join("include", "cpu.h"), os.path.join("lib", "libfuseport.dll.a"))]
     files += sorted(set(glob.glob(os.path.join(HERE, "include", "*.h"))) - set(files))  # (every header shipped)
     files += sorted(glob.glob(os.path.join(HERE, "app", "*")))
@@ -1246,6 +1388,9 @@ def main():
     ap.add_argument("--status", action="store_true", help="only say whether the game is built and current (exit 0 if so)")
     ap.add_argument("--add-pack", metavar="ZIP_OR_FOLDER", help="install a texture pack")
     ap.add_argument("--pack-status", action="store_true", help="say whether a texture pack is installed (exit 0 if so)")
+    ap.add_argument("--add-languages", metavar="EU_UPDATE",
+                    help="add French, German, Italian and Spanish from the European release's 2.2.0 update (.cia)")
+    ap.add_argument("--languages", action="store_true", help="say which languages are there (exit 0 if more than English)")
     ap.add_argument("--find-saves", action="store_true", help="list the emulators' saves of the game on this PC")
     ap.add_argument("--import-save", metavar="FOLDER", help="copy a save (a folder of .jprm files) into the game")
     ap.add_argument("--out", default=os.path.join(HOME, "fuseport"), help="where the game goes")
@@ -1276,6 +1421,12 @@ def main():
         return add_pack(a.add_pack, out)
     if a.import_save:
         return import_save(a.import_save, out)
+    if a.languages:
+        return languages_status(out)
+    if a.add_languages:
+        for k in a.key:
+            add_key(os.path.abspath(k))
+        return add_languages(os.path.abspath(a.add_languages), out)
     if a.status:
         return 0 if is_current(out) else 1
     if a.prepare:
@@ -1322,6 +1473,7 @@ def main():
         link(cc, objs, os.path.join(out, MODULE), work)
         step(5, 5, "Putting the game folder together")
         assemble(out, game_dir)
+        make_languages(game_dir)  # (the languages added before, made again if this dump's update changed; never fails)
         with open(os.path.join(work, "built.json"), "w") as f:
             json.dump(build_stamp(), f)
     except PermissionError as e:

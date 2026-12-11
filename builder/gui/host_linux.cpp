@@ -291,6 +291,9 @@ std::string pick_file(SDL_Window *owner, Pick what, const std::string &initial) 
     case Pick::Pack:
         return ask(owner, SDL_FILEDIALOG_OPENFILE, "The texture pack you downloaded (.zip, .rar or .7z)", "pack", pack, 2,
                    initial);
+    case Pick::EuUpdate:
+        return ask(owner, SDL_FILEDIALOG_OPENFILE, "Dragon Ball Fusions (Europe) update 2.2.0, .cia", "eu update", update, 2,
+                   initial);
     case Pick::Key:
         return ask(owner, SDL_FILEDIALOG_OPENFILE, "Your own 3DS's boot9.bin (or aes_keys.txt for the update)", "key", key, 2,
                    initial);
