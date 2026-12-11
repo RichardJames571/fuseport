@@ -9,7 +9,8 @@ On the title screen: a centred "Press [key] to start" banner, START named as eac
 (Enter on a keyboard, the runtime's START key; Menu on an Xbox pad, OPTIONS on a PlayStation one, + on a Nintendo
 one), drawn the same way.
 
-Beside the game's Back button (bottom left of its menus): the word "Back".
+Beside the game's Back button (bottom left of its menus): the word "Back" (and its French, German, Italian and
+Spanish words, for those languages).
 
 Usage: tools/make_prompts.py
 """
@@ -106,12 +107,18 @@ def start_key(d, kind, x0, h, f_key):
     return x1
 
 
-def press_start(kind):
+# the other languages' words (pictures <name>_<language>.png, used while the game runs in that language): the battle
+# prompt's action (German keeps "Teams") and the title banner's two parts around the key
+TEAMS = {"fr": "\u00c9quipes", "it": "Squadre", "es": "Equipos"}
+START_WORDS = {"de": ("Dr\u00fccke", "zum Starten"), "fr": ("Appuie sur", "pour commencer"),
+               "it": ("Premi", "per iniziare"), "es": ("Pulsa", "para empezar")}
+
+
+def press_start(kind, words=("Press", "to start")):
     k = UP * SS
     h = START_H * k
     f_txt = ImageFont.truetype(FONT, int(h * 0.56))
     f_key = ImageFont.truetype(FONT, int(h * (0.36 if kind == "playstation" else 0.42)))
-    words = ("Press", "to start")
     probe = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
     sizes = [text_size(probe, s, f_txt) for s in words]
     gap, pad = h * 0.22, h * 0.5
@@ -150,6 +157,10 @@ def label(text, h_px=13):
 
 
 LABELS = {"back_label.png": "Back"}  # next to the game's Back button (bottom left of its menus)
+# (the other languages' words: <name>_<language>.png, used instead while the game runs in that language, by the
+# profile's "language" rule's file names)
+LABELS.update({"back_label_de.png": "Zur\u00fcck", "back_label_fr.png": "Retour", "back_label_es.png": "Atr\u00e1s",
+               "back_label_it.png": "Indietro"})
 
 
 def main():
@@ -166,6 +177,18 @@ def main():
         im = press_start(kind)
         im.save(os.path.join(OUT, name))
         print(name, "%dx%d" % im.size, "(%.1f top-screen pixels wide)" % (im.size[0] / UP))
+    for lg, action in TEAMS.items():
+        for name, (key, _) in PROMPTS.items():
+            n = name.replace(".png", "_%s.png" % lg)
+            im = prompt(key, action)
+            im.save(os.path.join(OUT, n))
+            print(n, "%dx%d" % im.size)
+    for lg, words in START_WORDS.items():
+        for name, kind in START.items():
+            n = name.replace(".png", "_%s.png" % lg)
+            im = press_start(kind, words)
+            im.save(os.path.join(OUT, n))
+            print(n, "%dx%d" % im.size)
 
 
 if __name__ == "__main__":

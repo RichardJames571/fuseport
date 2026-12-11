@@ -1,0 +1,84 @@
+diff --git a/runtime/hud.cpp b/runtime/hud.cpp
+index e16f8f5..36d9f3a 100644
+--- a/runtime/hud.cpp
++++ b/runtime/hud.cpp
+@@ -27,6 +27,7 @@ namespace {
+ struct Tex {
+     SDL_Texture *t = nullptr;
+     float w = 0, h = 0;  // in top-screen pixels
++    float wide = 1;      // (a profile picture in the chosen language's own version: how much wider it is drawn)
+ };
+ 
+ u16 le16(const u8 *p) { return (u16)(p[0] | p[1] << 8); }
+@@ -310,7 +311,21 @@ void draw_images(SDL_Renderer *r, const SDL_FRect &top, const SDL_FRect &bottom)
+             Tex t;
+             std::vector<u32> px;
+             int w = 0, h = 0;
+-            if (texpack::load_png(im.path, px, w, h) && w > 0 && h > 0) {
++            // (the chosen language's own picture, <name>_<suffix>.png, if there is one: e.g. its word for "Back".
++            // It keeps the picture's height: a longer word is drawn wider, as far as there is room, then smaller)
++            bool own = false;
++            const std::string sfx = profile::language_romfs_suffix();
++            const size_t dot = im.path.rfind('.');
++            if (!sfx.empty() && dot != std::string::npos) {
++                own = texpack::load_png(im.path.substr(0, dot) + "_" + sfx + im.path.substr(dot), px, w, h) && w > 0 && h > 0;
++                if (own) {
++                    std::vector<u32> bpx;
++                    int bw = 0, bh = 0;
++                    if (texpack::load_png(im.path, bpx, bw, bh) && bw > 0 && bh > 0)
++                        t.wide = ((float)w / h) / ((float)bw / bh);
++                }
++            }
++            if (own || (texpack::load_png(im.path, px, w, h) && w > 0 && h > 0)) {
+                 t.t = SDL_CreateTexture(r, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, w, h);
+                 if (t.t) {
+                     SDL_UpdateTexture(t.t, nullptr, px.data(), w * 4);
+@@ -327,7 +342,22 @@ void draw_images(SDL_Renderer *r, const SDL_FRect &top, const SDL_FRect &bottom)
+         if (!t.t || t.w <= 0) continue;
+         // (widescreen: a picture by an edge of the top screen moves out with the game's own pieces there)
+         const float ax = im.bottom ? 0 : profile::wide_shift(im.x, im.x + im.w);
+-        const SDL_FRect d{scr.x + (im.x + ax) * k, scr.y + im.y * k, im.w * k, im.w * t.h / t.w * k};
++        // a language's own picture: as tall as the rule's picture, as wide as its words need, grown from where the
++        // rule anchors it: one centred on the screen stays centred (up to 10 from the edges), one ending at the right
++        // edge grows to the left, any other to the right (not past the edge: a label beside a button); those two by at most
++        // 1.42 times (the other pieces beside them), then the picture is drawn smaller
++        float iw = im.w, ix = im.x;
++        if (t.wide != 1) {
++            const float sw = im.bottom ? 320.0f : 400.0f;
++            const bool centred = std::fabs(im.x + im.w / 2 - sw / 2) < 2;
++            const bool right = !centred && im.x + im.w >= sw - 2;
++            const float room = centred ? sw - 20 : right ? im.x + im.w : sw - im.x;
++            float f = std::min(t.wide, room / im.w);
++            if (!centred) f = std::min(f, 1.42f);
++            iw = im.w * f;
++            ix = centred ? (sw - iw) / 2 : right ? im.x + im.w - iw : im.x;
++        }
++        const SDL_FRect d{scr.x + (ix + ax) * k, scr.y + im.y * k, iw * k, iw * t.h / t.w * k};
+         SDL_RenderTexture(r, t.t, nullptr, &d);
+     }
+ }
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index 902d66f..b8efe7b 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -2871,7 +2871,7 @@ bool load() {
+             }
+         if (lang_fn) {
+             rt_add_dispatch_hook(lang_fn, language_hook);
+-            LOG("[profile] language: %zu languages, chosen %d, set at %08x r%d\n", lang_opts.size(), language_number(), lang_fn, lang_reg);
++            LOG("[profile] language: %zu languages, set at %08x r%d\n", lang_opts.size(), lang_fn, lang_reg);
+         }
+         if (text_fn && std::find(hooked.begin(), hooked.end(), text_fn) == hooked.end())
+             rt_add_dispatch_hook(text_fn, text_hook), hooked.push_back(text_fn);
+@@ -3225,7 +3225,10 @@ std::vector<std::string> runtime_used(const std::string &prefix) {
+     return out;
+ }
+ const std::vector<std::pair<std::string, int>> &languages() { return lang_opts; }
+-void set_language(const std::string &name) { lang_chosen = name; }
++void set_language(const std::string &name) {
++    lang_chosen = name;
++    if (lang_fn) LOG("[profile] language: the setting is '%s': %d\n", name.c_str(), language_number());
++}
+ std::string language_romfs_suffix() {
+     const int i = language_index();
+     return i < 0 || lang_sfx.empty() ? "" : lang_sfx[i];

@@ -210,6 +210,8 @@ value pmenu = runtime uitop123   # PAUSE-NATIVE
 # title is there (Options' rules))
 value pa = runtime bottom_px_38_22
 value ps = runtime bottom_px_144_22
+# (German, "Pausenmenue": its "ausen" is red, so pa is not white; a point in its white "P" instead)
+value pade = runtime bottom_px_14_22
 # the game's own battle state: bptr (and bf4) are set from the "Want to fight?" intro until back in the field
 # (bf1-bf3 stay set once a fight has happened); battle rules ask for it so field screens never pass for one
 value bf1 = u32 0x6fc14c
@@ -1533,7 +1535,7 @@ uitop 0x3fd2e4 btl_result_b.bl 200 120 1 only when world == 9 and bptr != 0
 uitop 0x3fd2e4 btl_result02_b.bl 200 120 1 only when world == 9 and bptr != 0
 uitop 0x3fd2e4 learn_char_sel_b.bl 200 120 1 only when world == 9
 uitop 0x3fd2e4 adv_pause_b.bl 305 115 0.672 only when world == 9
-uitop 0x3fd2e4 adv_pause_l2_b.bl 200 120 1 hide when prof1 == 0 and pa !in 0xf0f0f0..0xffffff only when world == 9
+uitop 0x3fd2e4 adv_pause_l2_b.bl 200 120 1 hide when prof1 == 0 and pa !in 0xf0f0f0..0xffffff and lang != 5 or prof1 == 0 and pade !in 0xf0f0f0..0xffffff and lang == 5 only when world == 9
 # Photo Fusions, the Take Photo page (photo_t top: the camera view, two face outlines over all of it, x ~27-173 and
 # ~227-373; its help band y ~205-226): the bottom screen's START FUSION! orb (photo_b, a 400x240 layout, the orb
 # ~147 across) on the top screen at 0.42, between the two faces (root at 200,120: the orb x ~169-231)
