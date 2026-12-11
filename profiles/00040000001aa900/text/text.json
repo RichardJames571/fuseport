@@ -1,0 +1,343 @@
+{
+ "fonts": 46,
+ "languages": [
+  "de",
+  "en",
+  "es",
+  "fr",
+  "it"
+ ],
+ "letters": 170,
+ "sheets": {
+  "tex1_1024x128_1C0EDE91D9F31B86_9": {
+   "font": "es/ui/common/en/special01_m.jfnt",
+   "letters": 154,
+   "order": 0.79
+  },
+  "tex1_1024x128_2E5927762B6B6222_9": {
+   "font": "en/ui/common/en/special02_l.jfnt",
+   "letters": 53,
+   "order": 0.66
+  },
+  "tex1_1024x128_3686A8601299C8C2_9": {
+   "font": "fr/ui/common/en/special01_m.jfnt",
+   "letters": 154,
+   "order": 0.78
+  },
+  "tex1_1024x128_36B66226179EB186_9": {
+   "font": "en/ui/common/en/special01_m.jfnt",
+   "letters": 153,
+   "order": 0.79
+  },
+  "tex1_1024x128_42D026D481D7668B_9": {
+   "font": "it/ui/common/en/special03_m.jfnt",
+   "letters": 155,
+   "order": 0.91
+  },
+  "tex1_1024x128_4CA46838F684D31F_9": {
+   "font": "fr/ui/common/en/special03_m.jfnt",
+   "letters": 155,
+   "order": 0.91
+  },
+  "tex1_1024x128_6C2663BED774C8F1_9": {
+   "font": "es/ui/common/en/special03_m.jfnt",
+   "letters": 157,
+   "order": 0.9
+  },
+  "tex1_1024x128_8C3507F1512EB623_9": {
+   "font": "es/ui/common/en/special03_m.jfnt",
+   "letters": 157,
+   "order": 0.9
+  },
+  "tex1_1024x128_90F312E12765982E_9": {
+   "font": "en/ui/common/en/special02_l.jfnt",
+   "letters": 53,
+   "order": 0.66
+  },
+  "tex1_1024x128_95AC7742B4F7E55B_9": {
+   "font": "en/ui/common/en/special01_m.jfnt",
+   "letters": 153,
+   "order": 0.79
+  },
+  "tex1_1024x128_971D4A869E054953_9": {
+   "font": "es/ui/common/en/special01_m.jfnt",
+   "letters": 154,
+   "order": 0.79
+  },
+  "tex1_1024x128_9A1FE7A74F31C999_9": {
+   "font": "fr/ui/common/en/special03_m.jfnt",
+   "letters": 155,
+   "order": 0.91
+  },
+  "tex1_1024x128_A118DD10F2FD06C3_9": {
+   "font": "en/ui/common/en/special03_m.jfnt",
+   "letters": 154,
+   "order": 0.91
+  },
+  "tex1_1024x128_AA8BDFC4C85D12AB_9": {
+   "font": "it/ui/common/en/special03_m.jfnt",
+   "letters": 155,
+   "order": 0.91
+  },
+  "tex1_1024x128_ADAC6FA47FBA09E6_9": {
+   "font": "en/ui/common/en/special03_m.jfnt",
+   "letters": 154,
+   "order": 0.91
+  },
+  "tex1_1024x128_E842C4443A03ED60_9": {
+   "font": "fr/ui/common/en/special01_m.jfnt",
+   "letters": 154,
+   "order": 0.78
+  },
+  "tex1_1024x256_0CA29C8C5E1BC8CA_9": {
+   "font": "fr/ui/common/en/special01_l.jfnt",
+   "letters": 155,
+   "order": 0.78
+  },
+  "tex1_1024x256_29C3421C32F5726A_9": {
+   "font": "it/ui/common/en/special01_l.jfnt",
+   "letters": 155,
+   "order": 0.78
+  },
+  "tex1_1024x256_4CE811A55D6BE779_9": {
+   "font": "en/ui/common/en/special01_l.jfnt",
+   "letters": 154,
+   "order": 0.78
+  },
+  "tex1_1024x256_58B41657EBF20ABD_9": {
+   "font": "es/ui/common/en/special01_l.jfnt",
+   "letters": 157,
+   "order": 0.79
+  },
+  "tex1_1024x256_646CE47E809A7360_9": {
+   "font": "it/ui/common/en/special01_l.jfnt",
+   "letters": 155,
+   "order": 0.78
+  },
+  "tex1_1024x256_72FE7A33076C5EFB_9": {
+   "font": "en/ui/common/en/special01_l.jfnt",
+   "letters": 154,
+   "order": 0.78
+  },
+  "tex1_1024x256_7705B847FECB4C5D_9": {
+   "font": "es/ui/common/en/special01_l.jfnt",
+   "letters": 157,
+   "order": 0.79
+  },
+  "tex1_1024x256_F4F740B3FBA283B9_9": {
+   "font": "fr/ui/common/en/special01_l.jfnt",
+   "letters": 155,
+   "order": 0.78
+  },
+  "tex1_1024x64_1F0F7A4098078936_9": {
+   "font": "it/ui/common/en/special02_s.jfnt",
+   "letters": 72,
+   "order": 0.88
+  },
+  "tex1_1024x64_21CFEC10394F163C_9": {
+   "font": "en/ui/common/en/special01_s.jfnt",
+   "letters": 58,
+   "order": 0.68
+  },
+  "tex1_1024x64_257CCB11589FDED2_9": {
+   "font": "en/ui/common/en/special02_s.jfnt",
+   "letters": 75,
+   "order": 0.89
+  },
+  "tex1_1024x64_2713C4DEBF71049F_9": {
+   "font": "fr/ui/common/en/special01_s.jfnt",
+   "letters": 61,
+   "order": 0.7
+  },
+  "tex1_1024x64_37196B30907104CB_9": {
+   "font": "de/ui/common/en/special01_s.jfnt",
+   "letters": 55,
+   "order": 0.73
+  },
+  "tex1_1024x64_3B5C63994266E233_9": {
+   "font": "fr/ui/common/en/special02_m.jfnt",
+   "letters": 100,
+   "order": 0.81
+  },
+  "tex1_1024x64_439AE8FB9AFA6892_9": {
+   "font": "en/ui/photo/special04_l.jfnt",
+   "letters": 11,
+   "order": 0.89
+  },
+  "tex1_1024x64_4560D8732C5B7516_9": {
+   "font": "it/ui/common/en/special01_s.jfnt",
+   "letters": 62,
+   "order": 0.67
+  },
+  "tex1_1024x64_4CBE794298BF43A0_9": {
+   "font": "fr/ui/common/en/special02_s.jfnt",
+   "letters": 75,
+   "order": 0.89
+  },
+  "tex1_1024x64_52B29CEEE7D4607F_9": {
+   "font": "fr/ui/common/en/special02_m.jfnt",
+   "letters": 100,
+   "order": 0.81
+  },
+  "tex1_1024x64_547CD0BF301948C6_9": {
+   "font": "it/ui/common/en/special02_s.jfnt",
+   "letters": 72,
+   "order": 0.88
+  },
+  "tex1_1024x64_5EACFFA6DCF992DE_9": {
+   "font": "it/ui/common/en/special01_s.jfnt",
+   "letters": 62,
+   "order": 0.67
+  },
+  "tex1_1024x64_70297A1E3C4E9379_9": {
+   "font": "de/ui/common/en/special02_m.jfnt",
+   "letters": 94,
+   "order": 0.69
+  },
+  "tex1_1024x64_702EDE1757717D1D_9": {
+   "font": "de/ui/common/en/special01_s.jfnt",
+   "letters": 55,
+   "order": 0.73
+  },
+  "tex1_1024x64_70E8702839A23B4A_9": {
+   "font": "en/ui/common/en/special02_s.jfnt",
+   "letters": 75,
+   "order": 0.89
+  },
+  "tex1_1024x64_7A876CC77A9CB14E_9": {
+   "font": "es/ui/common/en/special01_s.jfnt",
+   "letters": 58,
+   "order": 0.69
+  },
+  "tex1_1024x64_7B19B281317E7729_9": {
+   "font": "es/ui/common/en/special02_s.jfnt",
+   "letters": 80,
+   "order": 0.9
+  },
+  "tex1_1024x64_7B4FACA8F56BB3CD_9": {
+   "font": "de/ui/common/en/special02_s.jfnt",
+   "letters": 77,
+   "order": 0.88
+  },
+  "tex1_1024x64_8C2276B187C74C73_9": {
+   "font": "es/ui/common/en/special02_s.jfnt",
+   "letters": 80,
+   "order": 0.9
+  },
+  "tex1_1024x64_948D9DA6B0B3F350_9": {
+   "font": "it/ui/common/en/special02_m.jfnt",
+   "letters": 88,
+   "order": 0.68
+  },
+  "tex1_1024x64_97A0702831CB5E10_9": {
+   "font": "en/ui/common/en/special02_m.jfnt",
+   "letters": 95,
+   "order": 0.83
+  },
+  "tex1_1024x64_99CD026ED27C1BC7_9": {
+   "font": "fr/ui/common/en/special01_s.jfnt",
+   "letters": 61,
+   "order": 0.7
+  },
+  "tex1_1024x64_BC55BB49E85D92B1_9": {
+   "font": "it/ui/common/en/special02_m.jfnt",
+   "letters": 88,
+   "order": 0.68
+  },
+  "tex1_1024x64_BF1082C20D98E22E_9": {
+   "font": "es/ui/common/en/special02_m.jfnt",
+   "letters": 98,
+   "order": 0.8
+  },
+  "tex1_1024x64_C3AA69E2D4045E8F_9": {
+   "font": "de/ui/common/en/special02_m.jfnt",
+   "letters": 94,
+   "order": 0.69
+  },
+  "tex1_1024x64_D3F7E63F46ADBDF5_9": {
+   "font": "en/ui/photo/special04_l.jfnt",
+   "letters": 11,
+   "order": 0.89
+  },
+  "tex1_1024x64_DC2D72B1293D28FE_9": {
+   "font": "fr/ui/common/en/special02_s.jfnt",
+   "letters": 75,
+   "order": 0.89
+  },
+  "tex1_1024x64_E94A10DDCC29F7BB_9": {
+   "font": "en/ui/common/en/special01_s.jfnt",
+   "letters": 58,
+   "order": 0.68
+  },
+  "tex1_1024x64_F3FAE3F96FE01BCC_9": {
+   "font": "en/ui/common/en/special02_m.jfnt",
+   "letters": 95,
+   "order": 0.83
+  },
+  "tex1_1024x64_F83A8CB32A23A97F_9": {
+   "font": "es/ui/common/en/special01_s.jfnt",
+   "letters": 58,
+   "order": 0.69
+  },
+  "tex1_1024x64_FA061A7DC99ED83A_9": {
+   "font": "es/ui/common/en/special02_m.jfnt",
+   "letters": 98,
+   "order": 0.8
+  },
+  "tex1_1024x64_FD9642266A2B0FF4_9": {
+   "font": "de/ui/common/en/special02_s.jfnt",
+   "letters": 77,
+   "order": 0.88
+  },
+  "tex1_256x128_152E4BBB592F9C0E_9": {
+   "font": "es/ui/common/en/ruby01_m.jfnt",
+   "letters": 108,
+   "order": 0.85
+  },
+  "tex1_256x128_1B4EA93F6E013D25_9": {
+   "font": "en/ui/common/en/ruby01_m.jfnt",
+   "letters": 104,
+   "order": 0.84
+  },
+  "tex1_256x128_277ED0DD1E4A3021_9": {
+   "font": "en/ui/common/en/ruby01_m.jfnt",
+   "letters": 104,
+   "order": 0.84
+  },
+  "tex1_256x128_6C21305221371D3B_9": {
+   "font": "it/ui/common/en/ruby01_m.jfnt",
+   "letters": 105,
+   "order": 0.84
+  },
+  "tex1_256x128_97EFA160637553B2_9": {
+   "font": "it/ui/common/en/ruby01_m.jfnt",
+   "letters": 105,
+   "order": 0.84
+  },
+  "tex1_256x128_A898786E274851A7_9": {
+   "font": "de/ui/common/en/ruby01_m.jfnt",
+   "letters": 107,
+   "order": 0.85
+  },
+  "tex1_256x128_AAF7DE0D4D6023CC_9": {
+   "font": "fr/ui/common/en/ruby01_m.jfnt",
+   "letters": 109,
+   "order": 0.85
+  },
+  "tex1_256x128_B912C4C96068204B_9": {
+   "font": "fr/ui/common/en/ruby01_m.jfnt",
+   "letters": 109,
+   "order": 0.85
+  },
+  "tex1_256x128_C64685FCD747499D_9": {
+   "font": "de/ui/common/en/ruby01_m.jfnt",
+   "letters": 107,
+   "order": 0.85
+  },
+  "tex1_256x128_D92A69486DC162C0_9": {
+   "font": "es/ui/common/en/ruby01_m.jfnt",
+   "letters": 108,
+   "order": 0.85
+  }
+ }
+}

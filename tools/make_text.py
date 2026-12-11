@@ -1,39 +1,56 @@
 #!/usr/bin/env python3
-"""Draws the game's font sheets again at 4x with a free font, for sharp text without upscaling.
+"""Draws the game's letter sheets again at 4x with free fonts, for sharp text without upscaling.
 
-The game draws text one letter at a time from a few font sheets (textures holding every letter it needs in a size,
-luminance + alpha). This reads the sheets from the player's own texture dump (RECOMP_TEXDUMP: only to find where
-each letter sits and how its outline looks) and draws each letter again, four times larger, in the same place with a
-free font (by default M PLUS Rounded 1c, SIL Open Font License). Nothing of the game's own art ends up in the
-output but the letters' places, except for the few letters the free font lacks (those are the game's own, enlarged).
+The game draws text one letter at a time from its fonts (.jfnt files): each holds a table of the characters it has
+and, for the bigger fonts, a sheet with every one of them drawn (IA4 texels; the texture the GPU samples). This reads
+every font of every language the game folder has (the update's RomFS, romfs_update.bin, and each language's,
+romfs_update_<de|fr|es|it>.bin, made by the builder), finds each letter of a sheet in the table's order (the sheet
+holds exactly the table's characters, one cell each, row by row: checked, a font that differs stops the tool), and
+draws each one again, four times larger, in the same place with a free font (by default M PLUS Rounded 1c, SIL Open
+Font License). Nothing of the game's own art ends up in the output but the letters' places. A sheet is saved under
+both names a texture pack can give it (tex1_<w>x<h>_<hash>_9.png: CityHash64 of the texels as stored, and of the
+decoded picture, as older packs name it).
 
-It also draws every letter on its own (letters.png), for the smaller text the game builds a letter at a time.
-The output goes to <game folder>/text/ (the port loads every sheet there, whatever the texture pack settings).
-It is made on the player's computer from their own dump and is not part of this repository.
+It also draws every character of every font, in every language, on its own (letters.png), for the smaller text the
+game builds a letter at a time (the default font has no sheet).
 
-Usage: tools/make_text.py <dump folder> <output folder> [font.ttf]
+Every character is drawn: a letter no free font here has stops the tool (no silent gaps). tools/check_text.py checks
+a text folder against a game folder the same way.
+
+Usage: tools/make_text.py <game folder (games/dof)> <output folder> [font.ttf]
 """
 import glob
 import os
 import sys
 
+import struct
+
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from jfnt import BLANK, FontError, font_chars, font_sheet, game_fonts, has_sheet, sheet_names  # noqa: E402
 
 UP = 4  # output scale
 SS = 3  # drawn larger still, then reduced
 DEFAULT_FONT = os.path.join(os.path.dirname(__file__), "fonts", "MPLUSRounded1c-800.ttf")
 # the battle menus' font is a heavy grotesque: those sheets (by texture hash) get Inter Black (SIL Open Font License)
 BATTLE_FONT = os.path.join(os.path.dirname(__file__), "fonts", "Inter-Black.otf")
-# (two names for each: the game makes the sheet again, the same to the texel, with a new hash in some places)
-BATTLE_SHEETS = ("2E5927762B6B6222", "90F312E12765982E", "36B66226179EB186", "95AC7742B4F7E55B")
+BATTLE_FONTS = ("special01_m", "special02_l")  # (the battle menus' fonts)
 LETTERS_FONT = os.path.join(os.path.dirname(__file__), "fonts", "Arimo-600.ttf")  # (the smaller text: the game draws it in a font of the same shapes and widths)
 
-# the order of the letters in a full sheet (154 of them); '|' is drawn as a broken bar
-FULL = (list("!\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{¦}~")
-        + list("©®ÀÁÂÄÆÇÈÉÊËÌÍÎÏÑÒÓÔÖ×ÙÚÛÜßàáâäæçèéêëìíîïñòóôöùúûüÿŒœŸ")
-        + list("？。「」、・"))
-assert len(FULL) == 154
+_MORTON = [((i & 1) | ((i >> 1) & 2) | ((i >> 2) & 4), ((i >> 1) & 1) | ((i >> 2) & 2) | ((i >> 3) & 4)) for i in range(64)]
+
+
+def decode_ia4(raw, w, h):
+    """The sheet as an RGBA picture (top row first), from IA4 texels in 8x8 Morton tiles (the GPU's rows run from the
+    bottom: the picture's last row is the texture's first)."""
+    a = np.frombuffer(raw, np.uint8).reshape(h // 8, w // 8, 64)
+    img = np.zeros((h, w), np.uint8)
+    for i, (x, y) in enumerate(_MORTON):
+        img[y::8, x::8] = a[:, :, i]
+    i_, a_ = (img >> 4) * 17, (img & 15) * 17
+    return np.stack([i_, i_, i_, a_], -1).astype(np.uint8)
 
 
 def segment(alpha, thr=8):
@@ -70,47 +87,34 @@ def ink(rgba, box):
     return c[:, :, 0].astype(np.float32) * c[:, :, 3] / 255
 
 
-def match_scores(rgba, cells, fulls):
-    """How well each letter of a partial sheet matches each letter of the full order: every full sheet's letter is
-    reduced to the partial letter's own size and compared texel by texel, with a cost for a different shape."""
-    score = np.zeros((len(cells), len(FULL)), np.float32)
-    for _, frgba, fcells in fulls:
-        for i, b in enumerate(cells):
-            w, h = b[2] - b[0], b[3] - b[1]
-            a = ink(rgba, b).ravel()
-            a -= a.mean()
-            a /= np.linalg.norm(a) + 1e-6
-            fchars = FULL if len(fcells) == len(FULL) else [c for c in FULL if c != "×"]
-            for fch, fb in zip(fchars, fcells):
-                j = FULL.index(fch)
-                v = np.asarray(Image.fromarray(ink(frgba, fb).astype(np.uint8)).resize((w, h), Image.BOX),
-                               np.float32).ravel()
-                v -= v.mean()
-                v /= np.linalg.norm(v) + 1e-6
-                fw, fh = fb[2] - fb[0], fb[3] - fb[1]
-                score[i, j] += float(a @ v) - 0.5 * abs(np.log((w / h) / (fw / fh)))
-    return score / len(fulls)
-
-
-def align(score):
-    """Which letter of the full order each of a partial sheet's letters is (they keep the order): the best monotone
-    match."""
-    n, m = score.shape
-    best = np.full((n + 1, m + 1), -1e9, np.float32)
-    best[0, :] = 0
-    take = np.zeros((n + 1, m + 1), bool)
-    for i in range(1, n + 1):
-        for j in range(i, m + 1):
-            a = best[i, j - 1]
-            b = best[i - 1, j - 1] + score[i - 1, j - 1]
-            best[i, j], take[i, j] = (b, True) if b >= a else (a, False)
-    out, i, j = [], n, m
-    while i > 0:
-        if take[i, j]:
-            out.append(j - 1)
-            i -= 1
-        j -= 1
-    return out[::-1]
+def order_check(game, drawn, cells):
+    """Whether the drawn sheet's letters sit in the game's order: for each letter, our letter in its cell should
+    match the game's letter there better than our letters in the cells beside it do (a sheet whose letters are
+    shifted by one has the neighbour win). Measured on every sheet of 12-11: right order wins 66% to 91% of the
+    letters that look different enough from their neighbours, with at most 4 losses to the same side in a row; shifted
+    by one, at most 18% and runs of 6 or more. Returns (share won, longest run, where it is) or raises nothing."""
+    def vec(img, box, size):
+        x0, y0, x1, y1 = box
+        c = np.asarray(Image.fromarray(np.ascontiguousarray(img[y0:y1, x0:x1])).resize(size, Image.BOX), np.float32)
+        a = (c[:, :, 0] * c[:, :, 3] / 255).ravel()
+        a -= a.mean()
+        return a / (np.linalg.norm(a) + 1e-6)
+    wins = tot = run = longest = at = last = 0
+    for i in range(1, len(cells) - 1):
+        box = cells[i]
+        size = (max(1, box[2] - box[0]), max(1, box[3] - box[1]))
+        g = vec(game, box, size)
+        sc = [float(g @ vec(drawn, cells[k], size)) for k in (i - 1, i, i + 1)]
+        if max(sc) - min(sc) < 0.05:
+            continue  # (letters alike: no say)
+        tot += 1
+        d = 0 if sc[1] >= max(sc) else (-1 if sc[0] > sc[2] else 1)
+        wins += d == 0
+        run = run + 1 if d and d == last else (1 if d else 0)
+        last = d
+        if run > longest:
+            longest, at = run, i
+    return wins / max(1, tot), longest, at
 
 
 def style(rgba):
@@ -165,15 +169,11 @@ def draw_letter(ch, box, font_path, size, fill, line, stroke):
 
 # Japanese punctuation left in the sheets (the font has no Japanese): the question mark and the middle dot from the
 # font, the rest drawn as shapes filling the game's box for it, so every letter of a sheet is drawn here
-SUBST = {"？": "?", "・": "·"}
+SUBST = {"？": "?", "・": "·", "･": "·", "｡": "。", "｢": "「", "｣": "」", "､": "、"}  # (half-width ones too)
 SHAPES = set("。「」、")
-# signs the order cannot name (a partial sheet's letter that matched an accented one, or another sign), by sheet
-# and place: the same for every copy of the game (looked at by eye)
-# (two names for each of these sheets: the game makes it again with a new hash in some places)
-KNOWN = {(h, x): c for hs, signs in ((("21CFEC10394F163C", "E94A10DDCC29F7BB"), ((1, "®"), (1001, "©"))),
-                                     (("1B4EA93F6E013D25", "277ED0DD1E4A3021"), ((16, "↑"), (29, "↓"))))
-         for h in hs for x, c in signs}
 FALLBACK_FONT = os.path.join(os.path.dirname(__file__), "fonts", "Inter-Black.otf")  # (a sign the sheet's font lacks)
+# (and then, for a sign none of the others has, such as the reference mark, the rounded font, which has it)
+LAST_FONT = DEFAULT_FONT
 
 
 def draw_shape(ch, box, size, fill, line, stroke):
@@ -219,8 +219,34 @@ def has_glyph(font_path, ch):
 has_glyph.cache = {}
 
 
-def make_letters(out, font, size=96, stroke_ratio=0.05):
-    """letters.png / letters.txt: every letter of the full order drawn large on its own, red = the fill's coverage,
+def letter_shape(ch, size, sw, half=False):
+    """。「」、 for the letters: (coverage with the outline, fill), as draw_shape draws them in the sheets, at the size
+    of a letter (a box of about two thirds of the font size, the bracket taller)."""
+    stroke = max(2, int(size * 0.11))
+    w, h = (int(size * 0.45), int(size * 0.45)) if ch in "。、" else (int(size * 0.4), int(size * 0.75))
+    if half:
+        w, h = int(w * 0.6), int(h * 0.8)
+    pad = sw + stroke
+    W, H = w + 2 * pad, h + 2 * pad
+    m = Image.new("L", (W, H), 0)
+    d = ImageDraw.Draw(m)
+    a = pad + stroke // 2
+    L, T, R, B = a, a, W - a - 1, H - a - 1
+    if ch == "。":
+        d.ellipse((pad, pad, W - pad - 1, H - pad - 1), outline=255, width=stroke)
+    elif ch == "「":
+        d.line([(R, T), (L, T), (L, B)], fill=255, width=stroke, joint="curve")
+    elif ch == "」":
+        d.line([(L, B), (R, B), (R, T)], fill=255, width=stroke, joint="curve")
+    else:
+        d.line([(L, T), (R, B)], fill=255, width=stroke)
+    cover = m.filter(ImageFilter.MaxFilter(2 * sw + 1))
+    box = cover.getbbox()
+    return cover.crop(box), m.crop(box)
+
+
+def make_letters(out, font, chars, size=96, stroke_ratio=0.05):
+    """letters.png / letters.txt: every character of every font (chars) drawn large on its own, red = the fill's coverage,
     alpha = the outline's and the fill's together. The port redraws the game's letter caches (the smaller text, whose
     sheets fill up while the game runs) from it: a letter's place in a cache and its character come from the game's
     own list of the letters it holds."""
@@ -228,21 +254,37 @@ def make_letters(out, font, size=96, stroke_ratio=0.05):
     sw = max(1, round(size * stroke_ratio))
     d = ImageDraw.Draw(Image.new("L", (1, 1)))
     tiles = []
-    for ch in FULL:
-        if not has_glyph(font, ch):
+    missing = []
+    for ch in chars:
+        if ch in BLANK:
             continue
-        c = "|" if ch == "¦" else ch
-        l, t, r, b = d.textbbox((0, 0), c, font=f, stroke_width=sw)
-        w, h = r - l, b - t
-        if w <= 0 or h <= 0:
+        c = "|" if ch == "\u00a6" else SUBST.get(ch, ch)
+        if c in SHAPES:  # (drawn as strokes, as in the sheets; the half-width ones narrower)
+            cover, fill = letter_shape(c, size, sw, half=ch != c)
+            w, h = cover.size
+            tiles.append((ord(ch), Image.merge("RGBA", (fill, Image.new("L", (w, h), 0), Image.new("L", (w, h), 0), cover))))
             continue
-        cover = Image.new("L", (w, h), 0)
-        ImageDraw.Draw(cover).text((-l, -t), c, font=f, fill=255, stroke_width=sw, stroke_fill=255)
-        fill = Image.new("L", (w, h), 0)
-        ImageDraw.Draw(fill).text((-l, -t), c, font=f, fill=255)
-        ink = cover.getbbox()
-        if not ink:
+        got = None
+        for path in (font, FALLBACK_FONT, LAST_FONT):  # (the first font whose drawing of it is not empty)
+            if not has_glyph(path, c):
+                continue
+            ff = f if path == font else ImageFont.truetype(path, size)
+            l, t, r, b = d.textbbox((0, 0), c, font=ff, stroke_width=sw)
+            w, h = r - l, b - t
+            if w <= 0 or h <= 0:
+                continue
+            cover = Image.new("L", (w, h), 0)
+            ImageDraw.Draw(cover).text((-l, -t), c, font=ff, fill=255, stroke_width=sw, stroke_fill=255)
+            fill = Image.new("L", (w, h), 0)
+            ImageDraw.Draw(fill).text((-l, -t), c, font=ff, fill=255)
+            ink = cover.getbbox()
+            if ink:
+                got = cover, fill, ink
+                break
+        if not got:
+            missing.append(ch)
             continue
+        cover, fill, ink = got
         cover, fill = cover.crop(ink), fill.crop(ink)
         w, h = cover.size
         tiles.append((ord(ch), Image.merge("RGBA", (fill, Image.new("L", (w, h), 0), Image.new("L", (w, h), 0), cover))))
@@ -262,42 +304,52 @@ def make_letters(out, font, size=96, stroke_ratio=0.05):
         for p in places:
             t.write("%d %d %d %d %d\n" % p)
     print(f"letters.png: {len(places)} letters for the letter caches")
+    return missing
 
 
 def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
-    dump, out = sys.argv[1], sys.argv[2]
+    game, out = sys.argv[1], sys.argv[2]
     font = sys.argv[3] if len(sys.argv) > 3 else DEFAULT_FONT
     os.makedirs(out, exist_ok=True)
-    make_letters(out, LETTERS_FONT if len(sys.argv) <= 3 else font)
-    sheets = sorted(glob.glob(os.path.join(dump, "**", "tex1_*_9_mip0.png"), recursive=True))
-    loaded = []
-    for p in sheets:
-        rgba = np.array(Image.open(p).convert("RGBA"))
-        cells = segment(rgba[:, :, 3])
-        if len(cells) < 40:
-            continue  # (not a font sheet)
-        loaded.append((p, rgba, cells))
-    # (the battle font's sheet has every letter but the multiplication sign: a full sheet too)
-    NO_TIMES = [c for c in FULL if c != "×"]
-    fulls = [x for x in loaded if len(x[2]) == len(FULL)]
-    if not fulls:
-        fulls = [x for x in loaded if len(x[2]) == len(NO_TIMES)]
-    if not fulls:
-        sys.exit("no full font sheet in the dump (open a menu with text while dumping)")
-    for p, rgba, cells in loaded:
+    manifest = os.path.join(out, "text.json")
+    if os.path.exists(manifest):
+        os.remove(manifest)  # (written again only when every letter of every font is drawn)
+    try:
+        fonts = game_fonts(game)
+    except FontError as e:
+        sys.exit(f"NOT EVERY LETTER IS DRAWN: {e}")
+    try:
+        allchars = sorted({ch for _, _, b in fonts for ch in font_chars(b)})
+    except FontError as e:
+        sys.exit(f"NOT EVERY LETTER IS DRAWN: a font's table: {e}")
+    problems = make_letters(out, LETTERS_FONT if len(sys.argv) <= 3 else font, allchars)
+    problems = [f"letters: no font here has {ch!r} (U+{ord(ch):04X})" for ch in problems]
+    done, sheets = set(), {}
+    for lg, fname, b in fonts:
+        try:
+            sheet = font_sheet(fname, b)
+        except FontError as e:
+            problems.append(f"{lg} {fname}: {e}")
+            continue
+        if not sheet:
+            continue
+        w, h, raw = sheet
+        rgba = decode_ia4(raw, w, h)
+        names = sheet_names(w, h, raw)
         A = rgba[:, :, 3]
-        if len(cells) == len(FULL):
-            chars = FULL
-        elif len(cells) == len(NO_TIMES):
-            chars = NO_TIMES
-        else:  # a partial sheet: match its letters against the full sheet closest in size
-            chars = [FULL[j] for j in align(match_scores(rgba, cells, fulls))]
-            # (a partial sheet holds what English text needs: a letter matched to an accented one is some other
-            # sign, such as an arrow, and stays the game's own)
-            chars = [ch if ord(ch) < 0xc0 or ord(ch) > 0x2000 else None for ch in chars]
-        sfont = BATTLE_FONT if len(sys.argv) <= 3 and any(h in os.path.basename(p) for h in BATTLE_SHEETS) else font
+        cells = segment(A)
+        chars = font_chars(b)
+        if len(cells) != len(chars):
+            problems.append(f"{lg} {fname}: {len(cells)} letters in its sheet, {len(chars)} in its table")
+            continue
+        if names[0] in done:
+            continue  # (the same sheet, and table, in another language)
+        done.add(names[0])
+        p = f"{lg}/{fname}"
+        battle = any(n in fname for n in BATTLE_FONTS)
+        sfont = BATTLE_FONT if len(sys.argv) <= 3 and battle else font
         fill, line, width = style(rgba)
         H, W = A.shape
         canvas = Image.new("RGBA", (W * UP, H * UP), (line, line, line, 0))
@@ -314,7 +366,8 @@ def main():
         kept = 0
         for ch, (x0, y0, x1, y1) in zip(chars, cells):
             box = (x0 * UP, y0 * UP, x1 * UP, y1 * UP)
-            ch = KNOWN.get((os.path.basename(p).split("_")[2].upper(), x0), ch)
+            if ch in BLANK:
+                continue  # (a space: nothing to draw)
             ch = SUBST.get(ch, ch)
             if ch in SHAPES:
                 got = draw_shape(ch, box, size, fill, line, width * UP)
@@ -322,16 +375,34 @@ def main():
                 got = draw_letter(ch, box, sfont, size, fill, line, width * UP)
             elif ch and has_glyph(FALLBACK_FONT, ch):
                 got = draw_letter(ch, box, FALLBACK_FONT, size, fill, line, width * UP)
+            elif ch and has_glyph(LAST_FONT, ch):
+                got = draw_letter(ch, box, LAST_FONT, size, fill, line, width * UP)
             else:
                 got = None
-            if got is None:  # the game's own letter, enlarged
+            if got is None:  # the game's own letter, enlarged (and reported: every letter should be drawn)
                 im = Image.fromarray(rgba[y0:y1, x0:x1]).resize(((x1 - x0) * UP, (y1 - y0) * UP), Image.LANCZOS)
                 got = (im, box[:2])
                 kept += 1
+                problems.append(f"{lg} {fname}: {ch!r} (U+{ord(ch):04X}) kept from the game (no free font has it)")
             canvas.alpha_composite(got[0], got[1])
-        name = os.path.basename(p).replace("_mip0", "")
-        canvas.save(os.path.join(out, name))
-        print(f"{name}: {len(cells)} letters, fill {fill} outline {line} ({width:.2f} texels), {kept} kept from the game")
+        drawn = np.asarray(canvas.resize((W, H), Image.BOX))
+        share, run, at = order_check(rgba, drawn, cells)
+        if share < 0.45 or run >= 6:
+            problems.append(f"{lg} {fname}: its letters do not look in the game's order (our letter matches the game's "
+                            f"in {share:.0%} of the cells, {run} wrong in a row near {chars[at]!r})")
+        for name in names:
+            canvas.save(os.path.join(out, name + ".png"))
+        sheets[names[0]] = sheets[names[1]] = {"font": p, "letters": len(chars), "order": round(share, 2)}
+        print(f"{p} -> {names[0]}, {names[1]}: {len(cells)} letters, fill {fill} outline {line} ({width:.2f} texels), "
+              f"{kept} kept from the game")
+    if problems:
+        print("\n".join(["NOT EVERY LETTER IS DRAWN:"] + problems))
+        sys.exit(1)
+    import json
+    with open(manifest, "w") as f:
+        json.dump({"languages": sorted({lg for lg, _, _ in fonts}), "fonts": len(fonts), "letters": len(allchars)
+                   - sum(ch in BLANK for ch in allchars), "sheets": sheets}, f, indent=1, sort_keys=True)
+    print(f"every letter of every font drawn ({len(fonts)} fonts, {len(allchars)} characters, {len(done)} sheets)")
 
 
 if __name__ == "__main__":

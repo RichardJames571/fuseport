@@ -65,7 +65,14 @@ cp "$HERE/profiles/00040000001aa900/profile.txt" "$OUT/builder/profile.txt"
 # REDRAW=1 draws them again first, with tools/make_glyphs.py and tools/make_prompts.py: commit the result)
 [ -z "${REDRAW:-}" ] || python3 "$HERE/tools/make_glyphs.py" > /dev/null
 cp -r "$HERE/profiles/00040000001aa900/glyphs" "$OUT/builder/glyphs"
-# the font sheets drawn again (sharp text: every letter drawn by tools/make_text.py, none of the game's)
+# the font sheets drawn again (sharp text: every letter drawn by tools/make_text.py, none of the game's), checked
+# first against every font of every language (the workdir's game folder needs each language's update RomFS,
+# romfs_update_<de|fr|es|it>.bin, made by builder/languages.py from a European 2.2.0 update): a missing letter or
+# sheet stops the release. TEXT_CHECK=0 skips it (a workdir without the European files).
+if [ "${TEXT_CHECK:-1}" != 0 ]; then
+  python3 "$HERE/tools/check_text.py" "$W/game" "$HERE/profiles/00040000001aa900/text" ||
+    { echo "release check failed: the redrawn text does not cover every letter (tools/make_text.py)" >&2; exit 1; }
+fi
 cp -r "$HERE/profiles/00040000001aa900/text" "$OUT/builder/text"
 # the profile's pictures (battle "Teams" prompts, drawn by tools/make_prompts.py); builder\ui is the window's own
 [ -z "${REDRAW:-}" ] || python3 "$HERE/tools/make_prompts.py" > /dev/null
