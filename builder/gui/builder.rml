@@ -264,6 +264,7 @@
 					<div class="sv grow dim" data-if="!save_done">Kept in {{ save_dir }}</div>
 					<button class="link small" data-class-off="busy" data-event-click="open_saves_page">Bring one over</button>
 				</div>
+				<div class="csub keys">On the keyboard: arrow keys move, <b>X</b> confirms (A), <b>Z</b> goes back (B), <b>Enter</b> is Start, <b>Esc</b> opens the settings. Gamepads work as on the 3DS.</div>
 				<div class="grow"/>
 				<button class="primary big wide" data-event-click="play">Play</button>
 				<div class="row two">

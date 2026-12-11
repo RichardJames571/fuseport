@@ -1,0 +1,273 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index 17e3c6f..674dcaa 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -2323,6 +2323,7 @@ void frontend_run() {
+             if (paused || menu::keyboard_open()) b = 0, cx = cy = sx = sy = 0, touch = false;
+             if (profile::start_gate((b & BTN_START) != 0, paused))  // ("startgate": a title's Press Start)
+                 b = 0, cx = cy = sx = sy = 0, touch = false;
++            b = profile::start_as(b, paused);  // ("startas": START played as A on a message only A closes)
+             {
+                 std::lock_guard<std::mutex> lk(input_m);
+                 input_now = {b, cx, cy, touch, tx, ty, sx, sy};
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index 18c7c3a..3176796 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -171,6 +171,13 @@
+ //       up again after a quick load, if the "place" values are what they were (else the game's own spot stands).
+ //       "continue": after a quick load restarts the game, those presses in turn (held 4 frames) every so many frames
+ //       until the condition holds (the title screen and its Continue gone through for the player; 2 minutes at most).
++//   quicksave withdraw <value>
++//       The game's own request, as "request" sets it, as a value (a flag the game clears itself as it starts the
++//       save). A request made by the runtime (F5, an autosave) that the game has not started yet when the player
++//       loses control ("autosave when", else "quicksave when", no longer holds in the field: a talk, a shop, a menu
++//       begun in the moment before the game would have saved) is withdrawn, the value set to 0 on the game's
++//       thread, so that the game does not make it on whatever comes next (a shop's first list); an autosave is then
++//       asked for again once the player has control again, a quick save is dropped (F5 again).
+ //   autosave after <condition>
+ //   autosave when <condition>
+ //   autosave settle <frames>
+@@ -296,6 +303,11 @@
+ //       condition first holds, for a minute at most; then never again until the game is started again. For
+ //       skipping a game's opening logos and movie: "until" a setting is off or the title screen is up. Not START
+ //       (it would open a "startgate").
++//   startas <buttons> [after <frames>] when <condition>
++//       While the condition holds, START (Return, a gamepad's Start, a script's START) is played as those 3DS
++//       buttons instead: a message only A closes, which a new player meets with Return (a first boot's "No
++//       initialized save data detected"). "after": the condition must have held that many VBlanks in a row (a
++//       page that waits, not the passing frames of a fade that look the same).
+ //   startgate when <condition> [reset [after <frames>] when <condition>]
+ //       A "Press Start" gate (a title screen): while it is armed and the first condition holds, the game gets no
+ //       input at all (buttons, circle pads, touch; from the keyboard, gamepads, the mouse, fingers and RECOMP_INPUT
+@@ -436,6 +448,9 @@ std::vector<Icon> icon_list;
+ std::vector<Button> buttons;
+ int keyboard_cond = -2;  // -2: no keyboard
+ int gate_cond = -2, gate_reset = -1;  // "startgate": -2 none; reset -1: never re-armed
++int startas_cond = -2;  // "startas": -2 none
++u32 startas_buttons = 0;
++int startas_after = 0, startas_held = 0;  // (VBlanks the condition must hold; how long it has)
+ int gate_reset_after = 0, gate_reset_held = 0;  // (VBlanks the reset must hold; how long it has)
+ bool gate_armed = true, gate_start = false;  // (start: held last frame)
+ std::map<std::string, std::pair<int, int>> keys;  // a character (UTF-8) or a named key -> bottom-screen pixel
+@@ -1880,6 +1895,14 @@ bool parse_line(const std::string &line, std::string &err) {
+             return true;
+         }
+         if (t[1] == "when") return (q.cond = parse_cond(t, 2, err)) != -2;
++        if (t[1] == "withdraw") {
++            if (t.size() != 3 || (q.withdraw = value_index(t[2])) < 0 || values[q.withdraw].type == 'r') {
++                q.withdraw = -1;
++                err = "expected 'quicksave withdraw <value in guest memory>'";
++                return false;
++            }
++            return true;
++        }
+         if (t[1] == "player") {
+             if (t.size() != 9 || !num(t[2], a) || (q.player_arg = value_index(t[3])) < 0 || !num(t[4], n) ||
+                 t[5] != "pos" || !num(t[6], p) || t[7] != "angle" || !num(t[8], b)) {
+@@ -2177,6 +2200,22 @@ bool parse_line(const std::string &line, std::string &err) {
+         buttons.push_back(b);
+         return true;
+     }
++    if (d == "startas") {
++        u32 b = 0;
++        s64 after = 0;
++        const size_t w = t.size() > 4 && t[2] == "after" ? 4 : 2;  // (the "when")
++        if (t.size() < w + 2 || !(b = button_mask(t[1])) || (b >> 28) || (b & button_mask("START")) || t[w] != "when" ||
++            (w == 4 && (!num(t[3], after) || after < 0 || after > 100000))) {
++            err = "expected 'startas <buttons, not START> [after <frames>] when <condition>'";
++            return false;
++        }
++        const int c = parse_cond(t, w + 1, err);
++        if (c == -2) return false;
++        startas_cond = c;
++        startas_buttons = b;
++        startas_after = (int)after;
++        return true;
++    }
+     if (d == "startgate") {
+         size_t r = 1;
+         auto reset_at = [&](size_t i) {  // "reset when" or "reset after <n> when"
+@@ -3357,6 +3396,23 @@ bool start_gate(bool start, bool paused) {
+     runtime_flags["startgate"] = active && gate_armed;
+     return active && !opens;
+ }
++u32 start_as(u32 b, bool paused) {  // (once a VBlank)
++    static const u32 start = button_mask("START");
++    if (startas_cond == -2 || paused) return b;  // (not counted while the runtime's menu holds the game)
++    startas_held = cond(startas_cond) ? std::min(startas_held + 1, 1 << 30) : 0;
++    if (!(b & start) || startas_held <= startas_after) return b;
++    return (b & ~start) | startas_buttons;
++}
++bool value_clear(int i, s64 &was) {
++    if (i < 0 || i >= (int)values.size()) return false;
++    Value v = values[i];  // (a copy, read now: the frame's reading may be old)
++    if (v.type == 'r') return false;
++    read_value(v);
++    if (!v.ok) return false;
++    was = v.v;
++    if (v.v) write_value(v, 0);
++    return true;
++}
+ bool keyboard_active() { return keyboard_cond != -2 && (keyboard_cond == -1 || conds[keyboard_cond].state); }
+ bool key(const std::string &k, int &x, int &y) {
+     auto it = keys.find(k);
+diff --git a/runtime/profile.h b/runtime/profile.h
+index 0684461..f5ca1aa 100644
+--- a/runtime/profile.h
++++ b/runtime/profile.h
+@@ -150,6 +150,7 @@ struct QuickSave {
+     int auto_always = -2;      // engagements during which this held (battles) are saved after whatever the gap
+     int auto_gap = 0;          // other engagements: at most one save per this many game frames (held until then)
+     int auto_pending = -2;    // the game already holds a save request (not asked again: waited for) (-2: unknown)
++    int withdraw = -1;         // the game's request (a value), set to 0 to withdraw one not made yet (-1: never)
+ };
+ 
+ bool load();              // games/<title id>/profile.txt (or RECOMP_PROFILE); false if the game has none
+@@ -174,6 +175,11 @@ bool keyboard_active();   // the game's own keyboard is up ("keyboard when ...")
+ // "startgate": called once a frame with whether the game's START is held; true while the game is to get no input
+ // (the press of START that opens the gate goes on to the game)
+ bool start_gate(bool start, bool paused);  // (paused: the runtime's menu holds the game)
++// "startas": the game's buttons this frame, START played as the rule's buttons while its condition holds
++u32 start_as(u32 buttons, bool paused);  // (paused: the runtime's menu holds the game)
++// a value in guest memory read now and, if it is not 0, set to 0 (on the caller's thread: the game's, for memory
++// the game itself is about to read); false if it cannot be read
++bool value_clear(int i, s64 &was);
+ bool key(const std::string &k, int &x, int &y);  // where a character or named key is on the bottom screen
+ const std::vector<UnsavedMark> &unsaved_marks();
+ bool uses_runtime(const std::string &flag);        // the profile has a value reading that flag
+diff --git a/runtime/quicksave.cpp b/runtime/quicksave.cpp
+index 80a8769..527cafb 100644
+--- a/runtime/quicksave.cpp
++++ b/runtime/quicksave.cpp
+@@ -12,6 +12,10 @@
+ // made, and that is all: the game saves its own save as it does by itself ("Saving...", its box and all), and no
+ // quick save slot is touched. Walking or flying about, and menus, never ask for one. One that falls due while a save
+ // is still being written (an autosave's, a quick save's, the game's own) waits for it to be done, then is made.
++// A request of the runtime's (F5, an autosave) that the game has not started yet when the player loses control (a
++// talk, a shop, a menu begun in the moment before the game would have saved) is withdrawn ("quicksave withdraw"),
++// so that the game does not make it on whatever comes next, where it may not be safe (a shop's first list): an
++// autosave is asked for again once the player has control again, a quick save is dropped (F5 again).
+ // The first time the player has control after the field comes up (after the title, a load, a game over) is not
+ // one: once the field has been down ("quicksave continue ... until" does not hold) for 10 seconds, longer than a map
+ // or a battle takes to load, all of this is forgotten. Off in test
+@@ -107,6 +111,12 @@ u64 auto_after_at;                // the last frame the "after" condition held
+ u64 auto_engage_end;              // ...as control came back after the engagement
+ std::atomic<bool> auto_wrote;
+ std::atomic<u64> auto_last_write;
++bool auto_always_asked;           // auto_always as the last autosave was asked for (kept if it is withdrawn)
++// withdrawing a request the game has not made yet
++std::atomic<bool> made;           // the game's thread made the runtime's last request (since it was set)
++std::atomic<bool> withdraw_ask;   // (UI thread -> game's thread) withdraw it, if the game has not started it
++std::atomic<int> withdraw_done;   // (game's thread -> UI thread) 1: withdrawn, 2: the game had started it already
++bool withdrawing;                 // asked, no answer yet
+ Uint64 f9_at;                     // the last F9 that asked for a second one (0: none)
+ 
+ // paths are UTF-8 strings in the runtime (as Windows' narrow paths are not)
+@@ -147,10 +157,17 @@ Spot read_spot(CPU *c) {
+ 
+ void hook(CPU *c) {
+     const profile::QuickSave &q = profile::quicksave();
++    if (withdraw_ask.exchange(false)) {  // (here, between two of the game's frames: it cannot start the save meanwhile)
++        s64 was = 0;
++        const bool withdrawn = profile::value_clear(q.withdraw, was) && was != 0;
++        made = false;
++        withdraw_done = withdrawn ? 1 : 2;
++    }
+     if (ask.exchange(false)) {
+         s64 arg;
+         if (profile::value_now(q.arg, arg)) {
+             rt_guest_call(c, q.request, (u32)arg);
++            made = true;
+             LOG("[quicksave] asked the game to save (%08x(%08x))\n", q.request, (u32)arg);
+         }
+     }
+@@ -446,6 +463,7 @@ void save_written(const std::string &path) {
+     auto_wrote = true;
+     any_write = now;
+     any_wrote = true;
++    made = false;  // (the request the runtime made, if any, has been made: what is held from now on is the game's)
+ }
+ 
+ bool autosave_configured() { return configured() && profile::quicksave().auto_after >= 0; }
+@@ -537,6 +555,7 @@ void autosave_update(const profile::QuickSave &q, u64 now) {
+         auto_held = true;
+         return;
+     }
++    auto_always_asked = auto_always;
+     auto_due = auto_always = auto_held = false;
+     auto_asked = true;
+     auto_asked_at = now;
+@@ -547,9 +566,49 @@ void autosave_update(const profile::QuickSave &q, u64 now) {
+         LOG("[autosave] the game already means to save: waited for (frame %llu)\n", (unsigned long long)now);
+         return;
+     }
++    made = false;
+     ask = true;
+     LOG("[autosave] asked the game to save (frame %llu)\n", (unsigned long long)now);
+ }
++
++// the runtime's request withdrawn while the game has not started it, if the player lost control meanwhile
++void withdraw_update(const profile::QuickSave &q) {
++    if (q.withdraw < 0) return;
++    if (const int r = withdraw_done.exchange(0)) {
++        withdrawing = false;
++        if (r == 2) {
++            LOG("[quicksave] control was lost, but the game had started the save already\n");
++        } else {
++            bool told = false;
++            if (state == ASKED && !wrote) {
++                state = IDLE;
++                ask = false;
++                menu::notice("Quick save not made: something started first (F5 again once you can move)", 4000);
++                LOG("[quicksave] control was lost before the game saved: the quick save is withdrawn\n");
++                told = true;
++            }
++            if (auto_asked && !auto_wrote) {
++                auto_asked = false;
++                auto_due = true;
++                auto_always = auto_always || auto_always_asked;
++                LOG("[autosave] control was lost before the game saved: the save is withdrawn, asked again once "
++                    "control is back\n");
++                told = true;
++            }
++            if (!told) LOG("[quicksave] control was lost before the game saved: its request is withdrawn\n");
++        }
++    }
++    if (withdrawing || !made) return;
++    const bool ours = (state == ASKED && !wrote) || (auto_asked && !auto_wrote);
++    // (in the field, the request still held: the game clears it itself as it starts the save)
++    s64 held = 0;
++    if (!ours || !profile::cond(q.cont_until) || !profile::value_now(q.withdraw, held) || !held) return;
++    const bool control = state == ASKED ? profile::cond(q.cond)
++                                        : profile::cond(q.auto_when != -2 ? q.auto_when : q.cond);
++    if (control) return;
++    withdrawing = true;
++    withdraw_ask = true;
++}
+ }  // namespace
+ 
+ void update(bool game_ran) {
+@@ -566,6 +625,8 @@ void update(bool game_ran) {
+     if (want_save.exchange(false)) {
+         if (state == ASKED) {
+             menu::notice("Saving…");
++        } else if (withdrawing) {  // (the game's thread has yet to answer a withdrawal: it would be taken for this one)
++            menu::notice("Can't save yet: try again in a moment");
+         } else if (!profile::cond(q.cond)) {
+             menu::notice("Can't save here");
+             LOG("[quicksave] refused: not in the field with control\n");
+@@ -578,11 +639,13 @@ void update(bool game_ran) {
+                 std::lock_guard<std::mutex> g(m);
+                 spot = {};
+             }
++            made = false;
+             ask = true;
+             menu::notice("Saving…", 60000);
+         }
+     }
+     if (game_ran && autosave_configured()) autosave_update(q, now);
++    if (game_ran) withdraw_update(q);
+     if (state == ASKED) {
+         if (wrote && now - last_write >= kQuiet) {
+             finish_save();

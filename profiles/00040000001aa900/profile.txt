@@ -183,6 +183,13 @@ focus both when mode == 1 and world != 9
 # (Drawing the map layout on the top screen itself works, "uitop 0x3fd2e4 adv_map* 318 62 0.4 hide when fctl != 1"
 # with its backdrop cleared, but it is a rectangle with the map's dark unexplored areas; the round one was asked for.)
 value fctl = u8 0x6fe58b
+# First boot (no save yet): "No initialized save data detected. Initializing save data." waits for A alone, and a new
+# player presses Enter (Start) there and is stuck (a first Linux player, 12-04). Start is played as A on a system
+# message without answers before the title menu.
+# The update's "Warning: This will create/modify your save data for version 2.2.0" page that follows waits for A
+# too: before the title, the control state 3 with the logo's and the sky's points black (the intro's black frames
+# between pictures look the same for at most ~30 frames: the rule needs 90 in a row).
+startas A after 90 when mode == 1 and world == 0 and smsg != 0 and smenu == 0 and tmenu == 0 or mode == 1 and world == 0 and fctl == 3 and tlogo1 == 0 and tsky == 0 and tmenu == 0 and smsg == 0
 minimap 160 106 106 below 25 when world == 9 and fctl == 1 and helpbtn == 0 and choice == 0 and rbat == 0 or world == 9 and fctl == 1 and helpbtn == 0 and choice == 0 and rbl2 == 0 and rbb == 0 and rb02 == 0
 # Select (Backspace or right Shift; a gamepad's Back / View / Select / Share / minus): the full-screen map, while the
 # minimap is up (in the field with control; elsewhere Select is the game's own). The bottom screen's map, the part
@@ -1028,6 +1035,10 @@ focus top when world == 9 and loc == 1 or world == 9 and loct == 1 and fctl != 1
 value prof1 = runtime uitop78
 value prof2 = runtime uitop79
 value prof3 = runtime uitop82
+# the Profile page's yellow header (between "Profile" and the date, clear of both in every language): yellow only once the page has faded in, ~12 frames after
+# its layout is up (the pause menu's hint line, its help line, waits for it: it stood alone, sharp over the black
+# screen, while the page faded in)
+value proft = runtime top_px_110_12
 value arena02 = runtime uitop86
 value atnm = runtime uitop88
 value abtl = runtime uitop90
@@ -1541,7 +1552,7 @@ uitop 0x3fd2e4 btl_result_b.bl 200 120 1 only when world == 9 and bptr != 0
 uitop 0x3fd2e4 btl_result02_b.bl 200 120 1 only when world == 9 and bptr != 0
 uitop 0x3fd2e4 learn_char_sel_b.bl 200 120 1 only when world == 9
 uitop 0x3fd2e4 adv_pause_b.bl 305 115 0.672 only when world == 9
-uitop 0x3fd2e4 adv_pause_l2_b.bl 200 120 1 hide when prof1 == 0 and pa !in 0xf0f0f0..0xffffff and lang != 5 or prof1 == 0 and pade !in 0xf0f0f0..0xffffff and lang == 5 only when world == 9
+uitop 0x3fd2e4 adv_pause_l2_b.bl 200 120 1 hide when prof1 == 1 and proft !in 0xd0a000..0xfff060 or prof1 == 0 and pa !in 0xf0f0f0..0xffffff and lang != 5 or prof1 == 0 and pade !in 0xf0f0f0..0xffffff and lang == 5 only when world == 9
 # Photo Fusions, the Take Photo page (photo_t top: the camera view, two face outlines over all of it, x ~27-173 and
 # ~227-373; its help band y ~205-226): the bottom screen's START FUSION! orb (photo_b, a 400x240 layout, the orb
 # ~147 across) on the top screen at 0.42, between the two faces (root at 200,120: the orb x ~169-231)
@@ -1767,6 +1778,12 @@ autosave gap 7200
 # again.
 value qsreq = u8 0x6fcdf4 > 0xd31c
 autosave pending qsreq != 0
+# A request made in the moment before the player starts a talk or a service (less than ~0.2 s: the game makes it only
+# once nothing has been busy for 5 of its calls) is held by the game through the talk and was made on what came next,
+# such as the Quiz's genre list (where "Saving..." leaves the answers dead). The game clears qsreq itself as it starts
+# a save: while it is still set when control is lost, the runtime sets it back to 0 and asks again once control is
+# back (a quick save is dropped instead: F5 again).
+quicksave withdraw qsreq
 
 # Cheats (the menu's Cheats page; "cheat" lines, see runtime/profile.cpp). Gives write values the game itself can
 # reach, once, when chosen; the game keeps them in its save the next time it saves.
