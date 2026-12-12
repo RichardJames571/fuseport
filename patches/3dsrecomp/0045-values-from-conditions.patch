@@ -1,0 +1,211 @@
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index 3176796..c577238 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -30,6 +30,10 @@
+ //       A number in guest memory. Types: u8 u16 u32 s8 s16 s32 f32 (f32 is truncated to an integer). Each
+ //       "> off" follows a pointer: the address so far is read as a u32 and off is added (a null or unmapped
+ //       pointer makes the value absent, and every condition using it false). Numbers: decimal or 0x hex.
++//   value <name> = <number> when <condition>
++//       The number while the condition holds, else 0 (never absent): one value told by several, e.g. "in the game
++//       world" by either of two places in memory. Its condition may only use values defined above it. It is not a
++//       place in guest memory: "set", "cheat" and "quicksave withdraw" cannot write it.
+ //   value <name> = runtime <flag>
+ //       A number the runtime sets: "single" is 1 while one screen is shown (the single-screen layouts),
+ //       "bottom_dark" the share (percent) of the bottom screen's picture that is dark and opaque, "bottom_black"
+@@ -394,14 +398,18 @@ int classic_left_out;     // how many
+ 
+ struct Value {
+     std::string name;
+-    char type = 'I';  // 'b' u8, 'h' u16, 'I' u32, 'c' s8, 's' s16, 'i' s32, 'f' f32; 'r' a runtime flag
++    char type = 'I';  // 'b' u8, 'h' u16, 'I' u32, 'c' s8, 's' s16, 'i' s32, 'f' f32; 'r' a runtime flag; 'd' "<n> when"
+     std::string flag;  // 'r': its name
+     u32 addr = 0;
+     u32 at = 0;        // where it was read (the end of the pointer chain), when ok
+     std::vector<u32> offs;
+     bool ok = false;
+     s64 v = 0;
++    s64 n = 0;      // 'd': its number while
++    int cond = -1;  // 'd': this condition holds
+ };
++// a value read from a place in guest memory (one "set", "cheat" or "quicksave withdraw" can write)
++bool in_memory(const Value &v) { return v.type != 'r' && v.type != 'd'; }
+ struct Term { int value; std::string op; s64 n; bool or_next = false; s64 n2 = 0; };  // or_next: "or" follows; n2: "in"'s upper colour
+ 
+ // "in lo..hi": a colour (0xRRGGBB, not transparent) with each channel between lo's and hi's
+@@ -1227,6 +1235,17 @@ bool parse_line(const std::string &line, std::string &err) {
+             values.push_back(v);
+             return true;
+         }
++        if (t[4] == "when") {  // "value <name> = <number> when <condition>" (the condition parsed first: only the
++                               // values above it, never itself)
++            if (!num(t[3], v.n) || t.size() < 8) {  // (a condition: at least one comparison)
++                err = "expected 'value <name> = <number> when <condition>'";
++                return false;
++            }
++            if ((v.cond = parse_cond(t, 5, err)) < 0) return false;
++            v.type = 'd';
++            values.push_back(v);
++            return true;
++        }
+         static const std::pair<const char *, char> types[] = {{"u8", 'b'}, {"u16", 'h'}, {"u32", 'I'}, {"s8", 'c'},
+                                                               {"s16", 's'}, {"s32", 'i'}, {"f32", 'f'}};
+         v.type = 0;
+@@ -1276,7 +1295,7 @@ bool parse_line(const std::string &line, std::string &err) {
+     if (d == "set") {
+         s64 n;
+         int v;
+-        if (t.size() < 4 || (v = value_index(t[1])) < 0 || t[2] != "=" || !num(t[3], n) || values[v].type == 'r') {
++        if (t.size() < 4 || (v = value_index(t[1])) < 0 || t[2] != "=" || !num(t[3], n) || !in_memory(values[v])) {
+             err = "expected 'set <value> = <number>' (a value in guest memory)";
+             return false;
+         }
+@@ -1306,7 +1325,7 @@ bool parse_line(const std::string &line, std::string &err) {
+             const size_t i = toggle ? 3 : 2;
+             w.value = i + 2 < t.size() ? value_index(t[i]) : -1;
+             w.from = i + 2 < t.size() ? value_index(t[i + 2]) : -1;
+-            ok = w.value >= 0 && values[w.value].type != 'r' && t[i + 1] == "=" && (w.from >= 0 || num(t[i + 2], w.n)) &&
++            ok = w.value >= 0 && in_memory(values[w.value]) && t[i + 1] == "=" && (w.from >= 0 || num(t[i + 2], w.n)) &&
+                  (w.cond = when(t, i + 3, err)) != -2;
+         }
+         if (!ok || cheat_bad.count(label)) {
+@@ -1896,7 +1915,7 @@ bool parse_line(const std::string &line, std::string &err) {
+         }
+         if (t[1] == "when") return (q.cond = parse_cond(t, 2, err)) != -2;
+         if (t[1] == "withdraw") {
+-            if (t.size() != 3 || (q.withdraw = value_index(t[2])) < 0 || values[q.withdraw].type == 'r') {
++            if (t.size() != 3 || (q.withdraw = value_index(t[2])) < 0 || !in_memory(values[q.withdraw])) {
+                 q.withdraw = -1;
+                 err = "expected 'quicksave withdraw <value in guest memory>'";
+                 return false;
+@@ -2831,8 +2850,14 @@ void scale_hook(CPU *c) {
+     }
+ }
+ 
++bool cond_eval(const Cond &c);
+ void read_value(Value &v) {
+     v.ok = false;
++    if (v.type == 'd') {  // (its condition's values are above it: read already, this frame)
++        v.v = v.cond >= 0 && v.cond < (int)conds.size() && cond_eval(conds[v.cond]) ? v.n : 0;
++        v.ok = true;
++        return;
++    }
+     if (v.type == 'r') {
+         auto it = runtime_flags.find(v.flag);
+         v.v = it == runtime_flags.end() ? 0 : it->second;
+@@ -2884,19 +2909,37 @@ void write_value(const Value &v, s64 n) {
+     }
+ }
+ 
++bool eval(const Term &t);
++// a condition, from the values as last read: a sum of products, "and" groups joined by "or"
++bool cond_eval(const Cond &c) {
++    bool any = false, group = true;
++    for (const Term &t : c.terms) {
++        group = group && eval(t);
++        if (t.or_next) {
++            any = any || group;
++            group = true;
++        }
++    }
++    return any || group;
++}
++
++// one comparison of a condition, with the value's number v (as update() read it, or as read now by cond_now)
++bool compare(const Term &t, s64 v) {
++    if (t.op == "==") return v == t.n;
++    if (t.op == "!=") return v != t.n;
++    if (t.op == "<") return v < t.n;
++    if (t.op == "<=") return v <= t.n;
++    if (t.op == ">") return v > t.n;
++    if (t.op == ">=") return v >= t.n;
++    if (t.op == "&") return (v & t.n) != 0;
++    if (t.op == "in") return in_box(v, t.n, t.n2);
++    if (t.op == "!in") return !in_box(v, t.n, t.n2);
++    return (v & t.n) == 0;  // "!&"
++}
++
+ bool eval(const Term &t) {
+     const Value &v = values[t.value];
+-    if (!v.ok) return false;
+-    if (t.op == "==") return v.v == t.n;
+-    if (t.op == "!=") return v.v != t.n;
+-    if (t.op == "<") return v.v < t.n;
+-    if (t.op == "<=") return v.v <= t.n;
+-    if (t.op == ">") return v.v > t.n;
+-    if (t.op == ">=") return v.v >= t.n;
+-    if (t.op == "&") return (v.v & t.n) != 0;
+-    if (t.op == "in") return in_box(v.v, t.n, t.n2);
+-    if (t.op == "!in") return !in_box(v.v, t.n, t.n2);
+-    return (v.v & t.n) == 0;  // "!&"
++    return v.ok && compare(t, v.v);
+ }
+ 
+ }  // namespace
+@@ -3035,17 +3078,7 @@ void ui_top_show(u32 root, bool show, bool root_own = true) {
+ void update() {
+     if (!is_loaded) return;
+     for (auto &v : values) read_value(v);
+-    for (auto &c : conds) {  // a sum of products: "and" groups joined by "or"
+-        bool any = false, group = true;
+-        for (auto &t : c.terms) {
+-            group = group && eval(t);
+-            if (t.or_next) {
+-                any = any || group;
+-                group = true;
+-            }
+-        }
+-        c.state = any || group;
+-    }
++    for (auto &c : conds) c.state = cond_eval(c);
+     for (auto &r : set_rules) {
+         Value &v = values[r.value];
+         if (!v.ok || v.v == r.n || !cond(r.cond)) continue;
+@@ -3343,6 +3376,10 @@ void set_quickload_presses(bool on) { quick_presses = on; }
+ bool value_now(int i, s64 &out, u32 *at) {
+     if (i < 0 || i >= (int)values.size()) return false;
+     Value v = values[i];
++    if (v.type == 'd') {  // (its condition read now as well)
++        out = cond_now(v.cond) ? v.n : 0;
++        return true;
++    }
+     if (v.type != 'r') read_value(v);
+     if (!v.ok) return false;
+     out = v.v;
+@@ -3356,17 +3393,7 @@ bool cond_now(int i) {
+     bool any = false, group = true;
+     for (const Term &t : conds[i].terms) {
+         s64 v;
+-        bool r = false;
+-        if (value_now(t.value, v)) {
+-            if (t.op == "==") r = v == t.n;
+-            else if (t.op == "!=") r = v != t.n;
+-            else if (t.op == "<") r = v < t.n;
+-            else if (t.op == "<=") r = v <= t.n;
+-            else if (t.op == ">") r = v > t.n;
+-            else if (t.op == ">=") r = v >= t.n;
+-            else if (t.op == "in") r = in_box(v, t.n, t.n2);
+-            else if (t.op == "!in") r = !in_box(v, t.n, t.n2);
+-        }
++        const bool r = value_now(t.value, v) && compare(t, v);  // ("&" and "!&" too, as in update())
+         group = group && r;
+         if (t.or_next) {
+             any = any || group;
+@@ -3377,7 +3404,7 @@ bool cond_now(int i) {
+ }
+ bool onescreen() { return one_screen; }
+ bool value_address(int i, u32 &a) {
+-    if (i < 0 || i >= (int)values.size() || !values[i].ok || values[i].type == 'r') return false;
++    if (i < 0 || i >= (int)values.size() || !values[i].ok || !in_memory(values[i])) return false;
+     a = values[i].at;
+     return true;
+ }
+@@ -3406,7 +3433,7 @@ u32 start_as(u32 b, bool paused) {  // (once a VBlank)
+ bool value_clear(int i, s64 &was) {
+     if (i < 0 || i >= (int)values.size()) return false;
+     Value v = values[i];  // (a copy, read now: the frame's reading may be old)
+-    if (v.type == 'r') return false;
++    if (!in_memory(v)) return false;
+     read_value(v);
+     if (!v.ok) return false;
+     was = v.v;

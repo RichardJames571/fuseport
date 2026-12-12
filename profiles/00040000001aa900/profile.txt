@@ -10,8 +10,15 @@
 # The program's top-level mode: 1 from boot through the title menu and character creation, 10 once an adventure is
 # loaded (it changes while the loading screen is still up).
 value mode = u32 0x6f4f8c
-# 9 once the game world is loaded, also after Continue (mode stays 1 then)
-value world = u32 0x6fcea8
+# 9 once the field (the open world) is loaded, also after Continue (mode stays 1 then). A Timespace Rift loaded straight
+# from a save made in it never sets it (that scene is not the field's), so the game's current scene is read too: its
+# number, beside the scene object in the game manager: 25 the boot logos, 33/34 the opening, 35 the title, Main Menu
+# and character creation, 28 Photo Fusions, 19 the field, 36 a Timespace Rift (and the field's other inner areas),
+# 37 a battle.
+value wfield = u32 0x6fcea8
+value scene = u32 0x6fd868 > 0x464
+# in the game world: 9, else 0 (the front end); the rules below ask for "world == 9" / "world != 9"
+value world = 9 when wfield == 9 or scene == 36 or scene == 37
 
 # How dark the bottom screen's picture is (percent). When it is black (logos, loading, dialogue, cutscenes) only
 # the top screen is shown.
@@ -94,7 +101,9 @@ value sg = runtime startgate
 # (armed again also when B on the Main Menu goes back to the game's own "press a button" page under the logo: the logo
 # alone, with no Main Menu, Options or message box (their values are at the top) for a second in a row; the frames
 # between Start and the Main Menu are far shorter)
-startgate when mode == 1 and world != 9 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 and tsky >= 0x003000 and tsky < 0x100000 or mode == 1 and world != 9 and tlogo1 >= 0xf00000 and tlogo1 < 0xfff000 and tlogo2 >= 0xf00000 reset after 60 when mode == 10 or world == 9 or mode == 1 and world != 9 and tmenu == 0 and opt == 0 and smsg == 0 and smenu == 0 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 and tsky >= 0x003000 and tsky < 0x100000
+# (armed only in the title's own scene, 35: the opening movie before it, scene 34, has bright frames that match the
+# logo points, and the "Press Enter" banner flickered over the movie, holding back the presses that fell on them)
+startgate when mode == 1 and world != 9 and scene == 35 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 and tsky >= 0x003000 and tsky < 0x100000 or mode == 1 and world != 9 and scene == 35 and tlogo1 >= 0xf00000 and tlogo1 < 0xfff000 and tlogo2 >= 0xf00000 reset after 60 when mode == 10 or world == 9 or mode == 1 and world != 9 and tmenu == 0 and opt == 0 and smsg == 0 and smenu == 0 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 and tsky >= 0x003000 and tsky < 0x100000
 focus top when sg == 1
 # "Skip intro" setting: A pressed for the player through the opening logos and movie until the title's logo is up
 # (told by the same logo points as the gate; the gate holds input back from there); off, or once the title has come up,
@@ -189,7 +198,9 @@ value fctl = u8 0x6fe58b
 # The update's "Warning: This will create/modify your save data for version 2.2.0" page that follows waits for A
 # too: before the title, the control state 3 with the logo's and the sky's points black (the intro's black frames
 # between pictures look the same for at most ~30 frames: the rule needs 90 in a row).
-startas A after 90 when mode == 1 and world == 0 and smsg != 0 and smenu == 0 and tmenu == 0 or mode == 1 and world == 0 and fctl == 3 and tlogo1 == 0 and tsky == 0 and tmenu == 0 and smsg == 0
+# and in the opening (scenes 33 and 34, its logo and movie), where the game skips on A but not on Start: Enter (Start)
+# skips it too, to the title, where the next Enter opens the Main Menu
+startas A after 90 when mode == 1 and world == 0 and smsg != 0 and smenu == 0 and tmenu == 0 or mode == 1 and world == 0 and fctl == 3 and tlogo1 == 0 and tsky == 0 and tmenu == 0 and smsg == 0 or mode == 1 and scene == 33 or mode == 1 and scene == 34
 minimap 160 106 106 below 25 when world == 9 and fctl == 1 and helpbtn == 0 and choice == 0 and rbat == 0 or world == 9 and fctl == 1 and helpbtn == 0 and choice == 0 and rbl2 == 0 and rbb == 0 and rb02 == 0
 # Select (Backspace or right Shift; a gamepad's Back / View / Select / Share / minus): the full-screen map, while the
 # minimap is up (in the field with control; elsewhere Select is the game's own). The bottom screen's map, the part
@@ -552,7 +563,12 @@ uinode reward01_b.bl List_0 137 -5 0.56
 # Back (at -185.5,103: x 0-29, over the card's bottom left corner) moved 271.5 right: x 271.5-300.5, y 206-240, at
 # the bottom of the right-hand column; "Back" beside it
 uinode reward01_b.bl Part_button_back01 271.5 0
-image ui/back_label.png at 306.5 217.5 27.6 when trlist == 1 and smsg == 0 and sortr == 0
+# (only while the game draws the button: as the list closes, the game's yellow wipe covers it ~25 frames before the
+# layout is freed, and the label stood alone over the wipe and the field. Two points of the button's red ring / disc,
+# red in every prompt style: the game's own d60000, Xbox c81e1e, PlayStation dc2832, darker while pressed 640f0f)
+value trb1 = runtime top_px_286_214
+value trb2 = runtime top_px_281_218
+image ui/back_label.png at 306.5 217.5 27.6 when trlist == 1 and smsg == 0 and sortr == 0 and trb1 in 0x580000..0xff3838 and trb2 in 0x580000..0xff3838
 # The help line ("View training information.", about 196 wide at full size, starting at its group Null_0, at
 # -175,-103) at 0.56, root at 370,148: Null_0 at 370 - 98 = 272, 148 - 57.7 = 90; the line x ~272-382, y 83-98,
 # above the button, level with the card's "Training Results" heading (y ~85).
