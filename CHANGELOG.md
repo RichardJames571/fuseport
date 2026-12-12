@@ -15,10 +15,16 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
   It never shows more than your display can, and steps down by itself if the graphics card cannot keep up. Text,
   menus and the HUD still move at 60 (they stay sharp). On 144 and 165 Hz displays it shows 120 a second, which can
   look slightly uneven without variable refresh rate (FreeSync / G-Sync). Vulkan renderer only.
+- **Smooth motion** now also covers fades, panels sliding in, the battle timeline and other HUD pieces that move,
+  and scrolling textures such as clouds. Text stays sharp: it is never blended between two frames. The field
+  minimap still moves at the game's own rate.
 - **New in-game menu** (Esc). One panel with the sections on the left (Game, Picture, Sound & controls, Saves,
   Cheats, Advanced) and their settings beside them, switches for On/Off, one short explanation for the row you are
   on, and key hints that follow keyboard or controller. Every setting is still there; some moved or got a plainer
   name (Graphics is now Picture, "Internal resolution" is "Resolution", "Anti-aliasing" is "Smooth edges").
+- **The in-game menu follows the game's language.** With the game in French, German, Italian or Spanish, the Esc
+  menu and the quick-save messages are in that language too, and the team names (Team A to Team H) of a save made
+  in English show in the game's language.
 - **Classic 3DS layout** (Esc menu, Picture): both screens as the 3DS shows them, with the menus and HUD where
   the 3DS had them, for players who prefer the original. Off by default; it applies from the next start.
 - Sort Refine (a list's Sort page) and the QR Code page are on one screen too.
