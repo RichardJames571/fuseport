@@ -15,6 +15,10 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
   It never shows more than your display can, and steps down by itself if the graphics card cannot keep up. Text,
   menus and the HUD still move at 60 (they stay sharp). On 144 and 165 Hz displays it shows 120 a second, which can
   look slightly uneven without variable refresh rate (FreeSync / G-Sync). Vulkan renderer only.
+- Sort Refine (a list's Sort page) and the QR Code page are on one screen too.
+- New players can get through the first start with Enter; the builder lists the keyboard keys.
+- Autosave no longer saves over a shop or quiz list that opens right as it saves.
+- Profile page: no hint line alone on a black screen as it opens.
 
 ## 0.4.0
 
