@@ -114,6 +114,7 @@ Keys:
   X / Z (A / B, or cross / circle) confirm / back
   W / Q (RT / LT, or R2 / L2)     fly forward / back
   C (or hold LB / L1, or ZL)      in a battle, show both teams while held
+  Space (or hold RB / R1, or ZR)  fast forward while held (how fast: settings, Game)
   Tab (or click the right stick)  show the other screen large (again: back)
   F2                              cycle the screen layouts (remembered)
   F4                              texture pack off / on

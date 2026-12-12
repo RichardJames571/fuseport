@@ -1,0 +1,308 @@
+diff --git a/runtime/audio/host_sdl.cpp b/runtime/audio/host_sdl.cpp
+index 9c456df..629d9eb 100644
+--- a/runtime/audio/host_sdl.cpp
++++ b/runtime/audio/host_sdl.cpp
+@@ -121,6 +121,17 @@ void set_volume(float v) {
+     if (h.stream) SDL_SetAudioStreamGain(h.stream, v);
+ }
+ 
++void flush() {
++    using namespace hle;
++    Host &h = host();
++    std::lock_guard lk(h.lock);
++    if (!h.stream) return;
++    SDL_ClearAudioStream(h.stream);
++    // (as after an underrun: host_output builds the cushion again, then plays)
++    SDL_PauseAudioStreamDevice(h.stream);
++    h.playing = false;
++}
++
+ void init() {
+     using namespace hle;
+     Host &h = host();
+diff --git a/runtime/audio_iface.h b/runtime/audio_iface.h
+index 4b6e321..5083b55 100644
+--- a/runtime/audio_iface.h
++++ b/runtime/audio_iface.h
+@@ -12,5 +12,6 @@ std::vector<u8> pipe_read(u32 pipe, u32 size);       // ReadPipe / ReadPipeIfPos
+ u32 pipe_readable(u32 pipe);                         // GetPipeReadableSize
+ u16 recv_data(u32 reg);                              // RecvData: 0 when on, 1 when off/asleep
+ void set_volume(float v);  // host output gain (0..1), from the in-game menu
++void flush();              // drops the sound waiting to be played (after fast forward: no lag behind the picture)
+ bool tick();  // one audio frame (160 samples at 32728 Hz); true if the DSP is running (-> interrupt)
+ }  // namespace audio
+diff --git a/runtime/audio_weak.cpp b/runtime/audio_weak.cpp
+index 940eb5a..6924bd5 100644
+--- a/runtime/audio_weak.cpp
++++ b/runtime/audio_weak.cpp
+@@ -10,6 +10,7 @@ static std::vector<u8> pipe2;
+ static bool on;
+ 
+ __attribute__((weak)) void init() {}
++__attribute__((weak)) void flush() {}
+ 
+ __attribute__((weak)) bool pipe_write(u32 pipe, const u8 *data, u32 size) {
+     if (pipe != 2 || size < 1) return false;
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index e724769..a7fb185 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -181,6 +181,14 @@ static u64 frame_count = 0;
+ static u64 game_frames = 0;  // new top-screen images (the game's frame rate)
+ static u32 frame_gap[4];  // game frames that came 1, 2, 3, 4+ VBlanks after the one before (stats)
+ static std::atomic<bool> paused;  // the menu is open: no VBlank, no audio frames, no input
++// Fast forward: while its button is held (ff_input, poll_input_devices) the game runs at the "Fast forward" setting's
++// speed, without sound; let go, and it is back at the "Game speed" setting at once (frontend_run). g_settings.speed is
++// never changed by it: everything that paces the game reads game_speed().
++static bool ff_input;                    // the button is held (this frame's input)
++static bool ff_on;                       // fast forward is in effect
++static std::atomic<int> speed_now{100};  // the speed in effect, in percent: the setting's, or fast forward's
++static int game_speed() { return speed_now.load(std::memory_order_relaxed); }
++bool frontend_fast_forward() { return ff_on; }
+ // Screen layouts (F2 or the menu): the logical canvas and where each screen goes on it (w 0: not shown)
+ struct ScreenLayout {
+     const char *name;
+@@ -523,6 +531,7 @@ void frontend_init() {
+     if (const char *s = getenv("RECOMP_SHOT_FROM")) shot_from = (u32)atoi(s);
+     // RECOMP_SPEED=<percent>: game speed for this run (tests: e.g. 400 plays intros four times faster)
+     if (const char *s = getenv("RECOMP_SPEED")) g_settings.speed = std::clamp(atoi(s), 25, 2000);
++    speed_now = g_settings.speed;
+     audio::init();
+     if (gpu::scale()) scale_mode = gpu::scale_is_auto() ? 0 : gpu::scale();
+     if (gpu::scale()) g_settings.scale = std::min(g_settings.scale, gpu::max_scale());
+@@ -1632,7 +1641,7 @@ static int present(int gen = -1, SDL_Texture *top_over = nullptr) {
+     static auto last_drawn = steady_clock::now();
+     static SDL_Texture *last_bottom;
+     const auto t = steady_clock::now();
+-    if (gen < 0 && g_settings.speed > 100 && t - last_drawn < milliseconds(12) && !shot_due(frame_count + 1)) {
++    if (gen < 0 && game_speed() > 100 && t - last_drawn < milliseconds(12) && !shot_due(frame_count + 1)) {
+         frame_count++;
+         g_frame = frame_count;
+         return 2;
+@@ -2158,6 +2167,15 @@ static void poll_input_devices(u32 &buttons, s16 &cx, s16 &cy, bool &touch, u16
+             cy = (s16)(-ay * 156 / 32767);
+         }
+     }
++    // the fast-forward button: Space, or the gamepad button that plays the 3DS ZR (RB / R1 on Xbox and PlayStation
++    // pads, the right trigger on Nintendo ones; never while aiming, when those play L and R, nor while typing). A 3DS
++    // game reads ZR only through the New 3DS's ir:rst service, which fuseport does not have, or a Circle Pad Pro
++    // (ir:USER, services/misc.cpp), which Dragon Ball Fusions never connects: the button was free. It still plays ZR.
++    ff_input = !aiming && !typing && !menu::keyboard_open() && (kb[SDL_SCANCODE_SPACE] ||
++                           (pad && (south_confirms ? SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)
++                                                   : SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16000)));
++    for (auto &e : script)  // (RECOMP_INPUT's ZR: tests)
++        if ((e.buttons & BTN_ZR) && frame_count >= e.frame && frame_count < e.frame + e.dur) ff_input = true;
+     // the team key (C, or a gamepad's ZL: the left shoulder on Xbox and PlayStation pads, the left trigger on
+     // Nintendo ones; it still plays ZL too): the profile's "runtime teamkey" (in battle, both teams' lists shown big
+     // while it is held)
+@@ -2309,7 +2327,7 @@ static void audio_thread() {
+     platform::set_thread_interactive();
+     auto next = steady_clock::now();
+     for (;;) {
+-        next += nanoseconds(1000000000ll * 160 / 32728 * 100 / g_settings.speed);
++        next += nanoseconds(1000000000ll * 160 / 32728 * 100 / game_speed());
+         if (const auto left = next - steady_clock::now(); left > nanoseconds(0))
+             platform::sleep_ns((u64)std::chrono::duration_cast<nanoseconds>(left).count());
+         if (paused) {
+@@ -2337,7 +2355,7 @@ static int fg_wanted_mult() {
+         fg_backoff = 0;
+     }
+     if (fg_backoff && steady_clock::now() - fg_backoff_at > std::chrono::minutes(5)) fg_backoff = 0;
+-    if ((smooth != 1 && smooth != 2 && smooth != 4) || g_settings.speed != 100 || kernel::deterministic() || window2 || !gpu::framegen_possible()) return 1;
++    if ((smooth != 1 && smooth != 2 && smooth != 4) || game_speed() != 100 || kernel::deterministic() || window2 || !gpu::framegen_possible()) return 1;
+     static int hz = 60;
+     static u64 checked = ~0ull;
+     if (frame_count / 60 != checked) {
+@@ -2493,7 +2511,7 @@ void frontend_run() {
+             }
+             // faster than the 3DS: the next VBlank waits until the game has finished its frame (for up to one 3DS
+             // frame), so it never falls behind and plays the same at any speed
+-            if (g_settings.speed > 100 && !paused && now < next_vblank + nanoseconds(16715000) &&
++            if (game_speed() > 100 && !paused && now < next_vblank + nanoseconds(16715000) &&
+                 (kernel::guest_busy() || kernel::gsp_gx_pending())) {
+                 std::this_thread::sleep_for(microseconds(100));
+                 continue;
+@@ -2725,9 +2743,48 @@ void frontend_run() {
+             next_vblank = steady_clock::now();
+             continue;
+         }
+-        frame = nanoseconds(16715000ll * 100 / g_settings.speed);
+-        kernel::set_clock_speed((u32)g_settings.speed);
+-        if (const int v = g_settings.speed <= 100 && !det && !getenv("RECOMP_NOVSYNC") && !window_hidden &&
++        {  // fast forward (from the last frame's input), never while the menu is open; deterministic runs keep their pace
++            static auto ff_since = now;
++            static u64 ff_frames;
++            // (RECOMP_FF=<percent>, tests: in place of the setting, which stays as it is; 0: off)
++            static const char *ff_env = getenv("RECOMP_FF");
++            const int ffs = ff_env ? (atoi(ff_env) <= 0 ? 0 : std::clamp(atoi(ff_env), 150, 800)) : g_settings.ff_speed;
++            bool ff_ended = false;
++            if (const bool want = ff_input && ffs > g_settings.speed && !paused && !det && !menu::keyboard_open();
++                want != ff_on) {
++                ff_on = want;
++                const long long ms = (long long)std::chrono::duration_cast<milliseconds>(now - ff_since).count();
++                if (ff_on) {
++                    audio::set_volume(0);  // (the sound sped up is only noise)
++                    LOG("[ff] fast forward on: %d%%\n", ffs);
++                } else {
++                    audio::flush();  // (what was queued while fast would make the sound lag)
++                    audio::set_volume(g_settings.volume / 100.0f);
++                    ff_ended = true;
++                    LOG("[ff] fast forward off after %llu VBlanks in %lld ms (%.0f a second); back to %d%%\n",
++                        (unsigned long long)(frame_count - ff_frames), ms,
++                        ms > 0 ? (frame_count - ff_frames) * 1000.0 / ms : 0.0, g_settings.speed);
++                }
++                ff_since = now;
++                ff_frames = frame_count;
++            }
++            speed_now.store(ff_on ? ffs : g_settings.speed, std::memory_order_relaxed);
++            // (tests: the pace after fast forward, measured over the 5 s after it ends)
++            static bool measured = true;
++            if (ff_on) measured = false;
++            else if (!measured && now - ff_since >= seconds(5)) {
++                measured = true;
++                LOG("[ff] pace since: %.1f VBlanks a second at %d%%\n",
++                    (frame_count - ff_frames) * 1e9 / (double)std::chrono::duration_cast<nanoseconds>(now - ff_since).count(),
++                    game_speed());
++            }
++            frame = nanoseconds(16715000ll * 100 / game_speed());
++            // (VBlanks owed from the fast frames are not caught up at the normal pace: this one counts from now, the
++            // next one a frame later, as next_vblank += frame below)
++            if (ff_ended) next_vblank = std::max(next_vblank, now);
++        }
++        kernel::set_clock_speed((u32)game_speed());
++        if (const int v = game_speed() <= 100 && !det && !getenv("RECOMP_NOVSYNC") && !window_hidden &&
+                           steady_clock::now() >= vsync_held_until;
+             v != vsync) {
+             vsync = v;
+diff --git a/runtime/lang.cpp b/runtime/lang.cpp
+index 4c61c7f..d702169 100644
+--- a/runtime/lang.cpp
++++ b/runtime/lang.cpp
+@@ -133,6 +133,17 @@ const Entry kTable[] = {
+     {"Everything runs at this pace, music included.", "Tout va à ce rythme, musique comprise.",
+      "Alles läuft in diesem Tempo, auch die Musik.", "Tutto va a questo ritmo, musica compresa.",
+      "Todo va a este ritmo, también la música."},
++    {"Fast forward", "Avance rapide", "Schneller Vorlauf", "Avanti veloce", "Avance rápido"},
++    {"While Space, or RB on a gamepad (R1, or ZR on a Nintendo one), is held, the game runs this fast, without sound. "
++     "Let go for the normal speed.",
++     "Tant que vous maintenez Espace, ou RB sur une manette (R1, ou ZR sur une manette Nintendo), le jeu va à cette "
++     "vitesse, sans le son. Relâchez pour revenir à la vitesse normale.",
++     "Solange die Leertaste oder RB am Gamepad (R1, oder ZR an einem von Nintendo) gedrückt ist, läuft das Spiel so "
++     "schnell, ohne Ton. Loslassen: wieder normales Tempo.",
++     "Finché tieni premuto Spazio, o RB sul controller (R1, o ZR su uno Nintendo), il gioco va a questa velocità, "
++     "senza audio. Rilascia per la velocità normale.",
++     "Mientras mantienes Espacio, o RB en un mando (R1, o ZR en uno de Nintendo), el juego va así de rápido, sin "
++     "sonido. Suelta para volver a la velocidad normal."},
+     {"Saving", "Sauvegarde", "Speichern", "Salvataggio", "Guardado"},
+     {"Autosave", "Sauvegarde automatique", "Automatisches Speichern", "Salvataggio automatico", "Guardado automático"},
+     {"The game saves by itself each time you have control again after a battle, a talk or an event (into its own save, "
+@@ -633,6 +644,7 @@ const Entry kTable[] = {
+      "Siguiente ranura rápida"},
+     {"Texture pack on or off", "Pack de textures oui/non", "Texturpaket an oder aus", "Pacchetto di texture sì/no",
+      "Paquete de texturas sí o no"},
++    {"Space, held", "Espace, maintenu", "Leertaste, gehalten", "Spazio, tenuto", "Espacio, mantenido"},
+     {"Choose", "Choisir", "Wählen", "Scegli", "Elegir"},
+     {"Change", "Changer", "Ändern", "Cambia", "Cambiar"},
+     {"Select", "Valider", "Bestätigen", "Conferma", "Aceptar"},
+diff --git a/runtime/menu.cpp b/runtime/menu.cpp
+index 2e263dd..f9ae764 100644
+--- a/runtime/menu.cpp
++++ b/runtime/menu.cpp
+@@ -287,6 +287,10 @@ Rows rows(Page p) {
+         val(r, "Game speed", std::to_string(s.speed) + "%",
+             s.speed == 100 ? "The game's normal pace." : "Everything runs at this pace, music included.",
+             [&s](int d) { cycle(s.speed, {50, 75, 100, 150, 200, 300}, d); });
++        val(r, "Fast forward", s.ff_speed ? std::to_string(s.ff_speed) + "%" : "Off",
++            "While Space, or RB on a gamepad (R1, or ZR on a Nintendo one), is held, the game runs this fast, without "
++            "sound. Let go for the normal speed.",
++            [&s](int d) { cycle(s.ff_speed, {0, 200, 300, 400}, d); });
+         sec(r, "Saving");
+         if (quicksave::autosave_configured())
+             tog(r, "Autosave", s.autosave,
+@@ -599,6 +603,7 @@ Rows rows(Page p) {
+             info(r, "F6", "Next quick save slot");
+         }
+         if (texpack::present()) info(r, "F4", "Texture pack on or off");
++        if (g_settings.ff_speed) info(r, "Space, held", "Fast forward");
+         break;
+     case CONFIRM:
+         para(r, confirm_text);
+@@ -1551,10 +1556,25 @@ void draw() {
+     Layout l = layout();
+     const SDL_Color white{255, 255, 255, 255}, grey{170, 174, 182, 255}, accent{255, 205, 64, 255};
+ 
++    float corner_y = 8 * l.ok;  // (what goes in the top left corner: below what is already there)
+     if (s.show_fps) {
+         const Text &t = text(frontend_fps_text(fps), 13 * l.ok, white, true);
+         fill(8 * l.ok, 8 * l.ok, t.w + 12 * l.ok, t.h + 6 * l.ok, {0, 0, 0, 150});
+         put(t, 14 * l.ok, 11 * l.ok);
++        corner_y += t.h + 10 * l.ok;
++    }
++    if (frontend_fast_forward() && !open_) {  // fast forward: a small mark in the corner, under the frame rate counter
++        const float k = l.ok, y = corner_y, h = 22 * k, w = 34 * k;
++        fill(8 * k, y, w, h, {0, 0, 0, 150});
++        const SDL_FColor c{1, 1, 1, 0.92f};
++        SDL_Vertex v[6];
++        for (int i = 0; i < 2; i++) {  // two triangles pointing right
++            const float x0 = 8 * k + 7 * k + i * 10 * k;
++            v[i * 3 + 0] = {{x0, y + 5 * k}, c, {0, 0}};
++            v[i * 3 + 1] = {{x0 + 10 * k, y + h / 2}, c, {0, 0}};
++            v[i * 3 + 2] = {{x0, y + h - 5 * k}, c, {0, 0}};
++        }
++        SDL_RenderGeometry(ren, nullptr, v, 6, nullptr, 0);
+     }
+     if (kb_open) kb_draw();
+     // a reminder when the game's own keyboard comes up (profile "keyboard"): the Mac's keyboard types into it
+diff --git a/runtime/menu.h b/runtime/menu.h
+index 6516ace..79f7878 100644
+--- a/runtime/menu.h
++++ b/runtime/menu.h
+@@ -32,6 +32,7 @@ int frontend_layout_count();
+ const char *frontend_layout_name(int layout);
+ int frontend_classic_layout();  // the layout the "Classic 3DS layout" picked by the window's shape (-1: the player's own)
+ void frontend_set_fullscreen(bool on);
++bool frontend_fast_forward();  // the fast-forward button is held and in effect (frontend.cpp)
+ bool frontend_typing();  // the game's own keyboard is up and the host keyboard types into it (profile "keyboard")
+ void frontend_set_split(bool on);  // separate windows, one per screen
+ void frontend_set_scale_mode(int mode);  // 0 auto, 1-4
+diff --git a/runtime/settings.cpp b/runtime/settings.cpp
+index e4ff991..49cac07 100644
+--- a/runtime/settings.cpp
++++ b/runtime/settings.cpp
+@@ -50,6 +50,7 @@ void settings_load() {
+     geom("window2", s.geom2);
+     num("speed", s.speed);
+     num("volume", s.volume);
++    num("fast_forward", s.ff_speed);
+     num("show_fps", s.show_fps);
+     num("aim_speed", s.aim_speed);
+     num("flight_speed", s.flight_speed);
+@@ -83,6 +84,7 @@ void settings_load() {
+     s.layout = std::max(s.layout, 0);  // (the frontend clamps it to its layouts)
+     s.speed = std::clamp(s.speed, 25, 400);
+     s.volume = std::clamp(s.volume, 0, 100);
++    s.ff_speed = s.ff_speed <= 0 ? 0 : std::clamp(s.ff_speed, 150, 800);
+     s.aim_speed = std::clamp(s.aim_speed, 25, 400);
+     s.flight_speed = s.flight_speed >= 200 ? 200 : s.flight_speed >= 150 ? 150 : 100;
+     s.pip = std::clamp(s.pip, 0, 2);
+@@ -102,7 +104,7 @@ void settings_save() {
+       << "scale=" << s.scale << "\nmsaa=" << s.msaa << "\naniso=" << s.aniso << "\nlayout=" << s.layout
+       << "\nfullscreen=" << s.fullscreen << "\nsplit=" << s.split << "\nfullscreen2=" << s.fullscreen2
+       << "\nwindow=" << s.geom[0] << ',' << s.geom[1] << ',' << s.geom[2] << ',' << s.geom[3]
+-      << "\nwindow2=" << s.geom2[0] << ',' << s.geom2[1] << ',' << s.geom2[2] << ',' << s.geom2[3] << "\nspeed=" << s.speed << "\nvolume=" << s.volume
++      << "\nwindow2=" << s.geom2[0] << ',' << s.geom2[1] << ',' << s.geom2[2] << ',' << s.geom2[3] << "\nspeed=" << s.speed << "\nvolume=" << s.volume << "\nfast_forward=" << s.ff_speed
+       << "\nshow_fps=" << s.show_fps << "\nclock_offset=" << s.clock_offset << "\nauto_backup=" << s.auto_backup
+       << "\nforgive_unsaved=" << s.forgive_unsaved << "\nautosave=" << s.autosave
+       << "\npip=" << s.pip << "\npip_corner=" << s.pip_corner << "\npip_x=" << s.pip_x << "\npip_y=" << s.pip_y
+diff --git a/runtime/settings.h b/runtime/settings.h
+index f772dcc..0e23dcf 100644
+--- a/runtime/settings.h
++++ b/runtime/settings.h
+@@ -20,6 +20,7 @@ struct Settings {
+     int geom[4] = {}, geom2[4] = {};  // window positions and sizes (x, y, w, h; w 0: not saved yet)
+     int speed = 100;        // game speed in percent of the 3DS's (VBlank and audio clocks)
+     int volume = 100;       // percent
++    int ff_speed = 300;     // fast forward: percent while its button is held (frontend.cpp); 0: off
+     bool outlines = true;   // the game's outline pass (the profile's "outlines" flag: "skippost when ...")
+     bool fps60 = false;     // the game at 60 frames a second, for games whose profile can (its "fps60" flag)
+     bool show_fps = false;  // frame rate counter in the corner
