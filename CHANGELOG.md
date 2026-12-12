@@ -34,6 +34,8 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 - Saves made inside a Timespace Rift load on one screen.
 - Enter skips the opening movie, and the Press Enter sign no longer flickers over it.
 - The Training List's Back label no longer lingers after the list closes.
+- Frame rate counter: with Smooth motion on it shows both numbers, the game's frames and the pictures shown a
+  second (for example "60 fps  240 fg").
 
 ## 0.4.0
 
