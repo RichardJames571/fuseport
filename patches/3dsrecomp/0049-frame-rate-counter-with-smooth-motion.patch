@@ -1,0 +1,72 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index da55be2..af85597 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -917,7 +917,15 @@ static int fg_backoff;  // pictures per frame taken off because the GPU could no
+ static std::chrono::steady_clock::time_point fg_backoff_at;  // when the last one was (tried again five minutes later)
+ static bool fg_inbetween;  // an in-between picture is being drawn (frontend_inbetween)
+ bool frontend_inbetween() { return fg_inbetween; }
+-static u64 fg_presented;
++static u64 fg_presented;  // in-between pictures shown
++static u64 fg_ticks;  // VBlanks presented by fg_tick
++static float fg_shown_rate;  // pictures shown in the last second, the game's and the in-between ones (0: fg_tick did not run)
++const char *frontend_fps_text(float fps) {
++    static char f[48];
++    if (fg_shown_rate > 0) snprintf(f, sizeof f, "%.0f fps  %.0f fg", fps, fg_shown_rate);
++    else snprintf(f, sizeof f, "%.0f fps", fps);
++    return f;
++}
+ static void fg_drop_textures() {
+     if (!fg_tex_n) return;
+     gpu::fg_set_images(nullptr, 0, 0, 0);  // (returns once nothing is written into them any more)
+@@ -2235,6 +2243,7 @@ static void fg_tick(int n, u64 key, nanoseconds frame, bool det, bool behind) {
+     static u64 n_shown, n_none, n_late, n_frames, n_behind, ticks;
+     static double late_sum, late_max;
+     const auto tick0 = steady_clock::now();
++    fg_ticks++;
+     since++;
+     if (key != s_key || n != s_n) {
+         gaps[1] = gaps[0];
+@@ -2681,7 +2690,15 @@ void frontend_run() {
+                 update_shared_page_time();
+                 next_time = now + seconds(1);
+                 static u64 last_game_frames;
+-                menu::set_fps((float)(game_frames - last_game_frames));
++                // (the counter: with frame generation at work also the pictures shown, the game's and the in-between ones)
++                static u64 last_fg_presented, last_fg_ticks;
++                const u64 gf = game_frames - last_game_frames;
++                fg_shown_rate = fg_ticks != last_fg_ticks ? (float)(gf + fg_presented - last_fg_presented) : 0;
++                last_fg_presented = fg_presented;
++                last_fg_ticks = fg_ticks;
++                menu::set_fps((float)gf);
++                static const bool say = getenv("RECOMP_STATS") != nullptr;
++                if (say) LOG("[counter] %s\n", frontend_fps_text((float)gf));
+                 last_game_frames = game_frames;
+                 static u64 last_frames, last_lists, last_ns, last_xfers;
+                 static int sec;
+diff --git a/runtime/menu.cpp b/runtime/menu.cpp
+index 2f69680..8cf804a 100644
+--- a/runtime/menu.cpp
++++ b/runtime/menu.cpp
+@@ -1552,9 +1552,7 @@ void draw() {
+     const SDL_Color white{255, 255, 255, 255}, grey{170, 174, 182, 255}, accent{255, 205, 64, 255};
+ 
+     if (s.show_fps) {
+-        char f[32];
+-        snprintf(f, sizeof f, "%.0f fps", fps);
+-        const Text &t = text(f, 13 * l.ok, white, true);
++        const Text &t = text(frontend_fps_text(fps), 13 * l.ok, white, true);
+         fill(8 * l.ok, 8 * l.ok, t.w + 12 * l.ok, t.h + 6 * l.ok, {0, 0, 0, 150});
+         put(t, 14 * l.ok, 11 * l.ok);
+     }
+diff --git a/runtime/menu.h b/runtime/menu.h
+index a87d0b2..4214901 100644
+--- a/runtime/menu.h
++++ b/runtime/menu.h
+@@ -32,3 +32,6 @@ void frontend_pad_prompts_changed();     // the "Button prompts" setting (g_sett
+ [[noreturn]] void frontend_restart();
+ [[noreturn]] void frontend_choose_game();  // back to the game list (a multi-game app)
+ [[noreturn]] void frontend_quit();
++// what the frame rate counter says for that many game frames a second: "60 fps", and with frame generation at work
++// also the pictures shown a second, the game's and the in-between ones ("60 fps  240 fg")
++const char *frontend_fps_text(float fps);
