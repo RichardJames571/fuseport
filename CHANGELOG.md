@@ -9,6 +9,12 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
   minute; the European game itself is not needed). Choose one in the in-game menu (Esc, "Language"); it applies from
   the next start. Only the game's text, its pictures with words and its fonts come from the European update:
   everything else stays your US game's. "Restore swords" works in every language. English is unchanged.
+- **Smooth motion** (experimental, off by default; in-game menu: "Smooth motion"). For displays faster than 60 Hz:
+  the game draws extra in-between pictures between its own frames, so movement looks smoother at 120 or 240 pictures
+  a second (Off / 120 a second / 240 a second / Match the display). The game itself still runs at its normal speed.
+  It never shows more than your display can, and steps down by itself if the graphics card cannot keep up. Text,
+  menus and the HUD still move at 60 (they stay sharp). On 144 and 165 Hz displays it shows 120 a second, which can
+  look slightly uneven without variable refresh rate (FreeSync / G-Sync). Vulkan renderer only.
 
 ## 0.4.0
 
