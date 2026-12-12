@@ -1,0 +1,1624 @@
+diff --git a/runtime/main.cpp b/runtime/main.cpp
+index 734b92d..23ea2f2 100644
+--- a/runtime/main.cpp
++++ b/runtime/main.cpp
+@@ -28,6 +28,7 @@
+ std::string g_save_base = "save";
+ char **g_argv;  // for restarting the game from the menu
+ std::string g_start_game;  // (multi-game app) the game playing, which a restart goes straight back to
++int g_game_count = 1;      // (multi-game app) how many games it has (the menu offers the list when there are several)
+ 
+ #ifdef RECOMP_MODULES
+ // A multi-game app: games/<name>/ holds each game's files and <name>.dylib (.so) its code. The player picks one from the
+@@ -44,6 +45,7 @@ static std::string choose_game(const std::filesystem::path &games_dir, const std
+         games.push_back(std::move(g));
+     }
+     if (games.empty()) FATAL("no games in %s\n", games_dir.c_str());
++    g_game_count = (int)games.size();
+     std::sort(games.begin(), games.end(), [](const auto &a, const auto &b) { return a.name < b.name; });
+     const std::string last_file = g_save_base + "/last_game.txt";
+     std::string want;
+diff --git a/runtime/menu.cpp b/runtime/menu.cpp
+index 7e9c2d4..3189733 100644
+--- a/runtime/menu.cpp
++++ b/runtime/menu.cpp
+@@ -1,5 +1,6 @@
+-// The in-game menu. Pages are lists of rows rebuilt every frame from the current state (an immediate-mode
+-// layout), drawn with SDL's renderer in window pixels; text is rasterised in the system font (text.h) into cached
++// The in-game menu: a panel with the list of pages on the left and the chosen page's rows beside it. Pages are
++// lists of rows rebuilt every frame from the current state (an immediate-mode layout), drawn with SDL's renderer
++// in window pixels; text is rasterised in the system font (text.h) into cached
+ // textures. Keyboard, gamepad, mouse and fingers drive it: a finger drags the page to scroll it and
+ // a tap acts when the finger lifts.
+ #include "menu.h"
+@@ -32,6 +33,9 @@ SDL_GamepadButton pad_back_button();
+ namespace kernel {
+ std::string save_root();  // (kernel.h clashes with MacTypes.h)
+ }
++#ifdef RECOMP_MODULES
++extern int g_game_count;  // main.cpp: how many games the app has (one: no "Choose another game")
++#endif
+ 
+ namespace menu {
+ namespace {
+@@ -62,14 +66,20 @@ const Text &text(const std::string &s, float px, SDL_Color c, bool bold = false)
+     return text_cache[s + key] = {t.tex, t.w, t.h};
+ }
+ 
+-// ---- pages
++// ---- pages. The menu is a list of pages on the left (the MAIN page's rows) and the chosen page's rows on the
++// right; while the list is in use the page under its selection is shown beside it, to be looked at before it is
++// entered. A page can open further ones (a backup, the cloud saves, a question) in the same place.
++enum Kind { ROW, SECTION, INFO, TEXT };  // a row to choose; a group's title (no label: a gap); a value only shown; a paragraph
++enum Page { NONE = -1, MAIN, GAME, PICTURE, SOUND, SAVES, CHEATS, ADVANCED, BACKUPS, BACKUP, CLOUD, CONFIRM, KEYS };
+ struct Row {
+-    std::string label, value, note;
++    std::string label, value, note;   // the note is shown under the page while the row is chosen
+     std::function<void(int)> change;  // value rows: left/right (-1/+1)
+     std::function<void()> activate;   // action rows
+-    bool header = false;              // section title, not selectable
++    Kind kind = ROW;
++    int sw = -1;        // an On/Off row, drawn as a switch: 0 off, 1 on
++    Page opens = NONE;  // the page the row opens
++    Page beside = NONE; // (the list of pages) a page only shown beside the row while it is chosen
+ };
+-enum Page { MAIN, SAVES, BACKUP, CLOCK, GRAPHICS, SPEED, CHEATS, CONFIRM };
+ struct Level {
+     Page page;
+     int sel = 0;
+@@ -84,6 +94,7 @@ SaveBackup picked;
+ std::string toast;
+ Uint64 toast_until;
+ int msaa_at_launch, aniso_at_launch;  // the values the GPU backend started with
++bool pad_hints = false;               // a gamepad was used last on the menu: the hints along the bottom show its buttons
+ 
+ void say(const std::string &s) {
+     toast = s;
+@@ -112,8 +123,30 @@ std::string when(time_t t) {
+ }
+ bool cloud_restart;  // a save picked from the cloud: restored (and the game restarted) once it's downloaded
+ 
++// the rows of a page, by kind
++using Rows = std::vector<Row>;
++void sec(Rows &r, const std::string &title) { r.push_back({title, "", "", nullptr, nullptr, SECTION}); }
++void info(Rows &r, const std::string &label, const std::string &value) { r.push_back({label, value, "", nullptr, nullptr, INFO}); }
++void para(Rows &r, const std::string &s) { r.push_back({s, "", "", nullptr, nullptr, TEXT}); }
++void val(Rows &r, const std::string &label, const std::string &value, const std::string &note, std::function<void(int)> change) {
++    r.push_back({label, value, note, std::move(change)});
++}
++void tog(Rows &r, const std::string &label, bool on, const std::string &note, std::function<void()> flip) {
++    Row x{label, onoff(on), note, [flip = std::move(flip)](int) { flip(); }};
++    x.sw = on;
++    r.push_back(std::move(x));
++}
++void go(Rows &r, const std::string &label, const std::string &note, std::function<void()> fn) {
++    r.push_back({label, "", note, nullptr, std::move(fn)});
++}
++void link(Rows &r, const std::string &label, const std::string &value, const std::string &note, Page p) {
++    Row x{label, value, note, nullptr, [p] { push(p); }};
++    x.opens = p;
++    r.push_back(std::move(x));
++}
++
+ // Cloud saves (runtime/cloud.cpp): the bucket, each device's save of this game
+-void cloud_rows(std::vector<Row> &r) {
++void cloud_rows(Rows &r) {
+     CloudView v = cloud_view();
+     if (cloud_restart && !v.fetched.empty()) {  // (restored as any backup is, then the game restarts)
+         cloud_restart = false;
+@@ -122,17 +155,19 @@ void cloud_rows(std::vector<Row> &r) {
+         say("Could not use the downloaded save");
+     }
+     if (cloud_restart && !v.busy && !v.error.empty()) cloud_restart = false;
+-    r.push_back({"Cloud saves", "", "", nullptr, nullptr, true});
+     if (!v.configured) {
+-        r.push_back({"Connect…", "", "Copy your bucket's line first - s3://<key ID>:<application key>@<endpoint>/<bucket> - "
+-                                    "then select this. Every game on this " + std::string(kDevice) + " uses it.",
+-                     nullptr, [] {
+-                         char *str = SDL_GetClipboardText();
+-                         std::string why;
+-                         if (cloud_connect(str ? str : "", &why)) say("Connected");
+-                         else say("Can't connect: " + why);
+-                         SDL_free(str);
+-                     }});
++        para(r, "Keeps this game's save in your own online storage (an S3 bucket), so that another " + std::string(kDevice) +
++                    " can go on from it. Not connected.");
++        go(r, "Connect…",
++           "Copy your bucket's line first - s3://<key ID>:<application key>@<endpoint>/<bucket> - then select this. "
++           "Every game on this " + std::string(kDevice) + " uses it.",
++           [] {
++               char *str = SDL_GetClipboardText();
++               std::string why;
++               if (cloud_connect(str ? str : "", &why)) say("Connected");
++               else say("Can't connect: " + why);
++               SDL_free(str);
++           });
+         return;
+     }
+     static Uint64 asked;  // (listed again when the page is shown, at most every 2 minutes)
+@@ -142,12 +177,11 @@ void cloud_rows(std::vector<Row> &r) {
+     }
+     std::string line = v.error.empty() ? v.status : v.error;
+     if (v.progress >= 0) line += " " + std::to_string((int)(v.progress * 100)) + "%";
+-    r.push_back({"Sync this device", onoff(v.sync), v.where, [v](int) { cloud_set_sync(!v.sync); }});
+-    r.push_back({"Status", line.empty() ? (v.busy ? "Working…" : "") : line, "", nullptr, nullptr, true});
+-    r.push_back({"Upload now", "", "This device is \"" + v.device + "\" (cloud.ini in the saves folder).", nullptr, [] {
+-                     cloud_upload_now();
+-                 }});
+-    r.push_back({"Check again", "", "", nullptr, [] { cloud_refresh(); }});
++    tog(r, "Sync this device", v.sync, v.where, [v] { cloud_set_sync(!v.sync); });
++    info(r, "Status", line.empty() ? (v.busy ? "Working…" : "") : line);
++    go(r, "Upload now", "This device is \"" + v.device + "\" (cloud.ini in the saves folder).", [] { cloud_upload_now(); });
++    go(r, "Check again", "", [] { cloud_refresh(); });
++    sec(r, "Saves in the cloud");
+     for (auto &s : v.slots) {
+         std::string note = s.current ? "The save here now." : !s.same_game ? "Made with other game files (another version): not used."
+                                                                            : "Select to use this save instead.";
+@@ -161,12 +195,15 @@ void cloud_rows(std::vector<Row> &r) {
+                             cloud_restart = true;
+                         });
+             };
+-        r.push_back({s.device + (s.mine ? " (this device)" : ""), when(s.saved), note, nullptr, use});
++        const std::string name = s.device + (s.mine ? " (this device)" : "");
++        if (use) r.push_back({name, when(s.saved), note, nullptr, use});
++        else info(r, name, when(s.saved) + (s.current ? "  ·  in use" : "  ·  another version"));
+     }
+-    if (v.slots.empty() && v.listed) r.push_back({"No device has uploaded a save of this game yet", "", "", nullptr, nullptr, true});
+-    r.push_back({"Disconnect…", "", "", nullptr, [] {
+-                     confirm("Stop syncing on this device and forget the key? The saves in the bucket stay.", [] { cloud_disconnect(); });
+-                 }});
++    if (v.slots.empty() && v.listed) para(r, "No device has uploaded a save of this game yet.");
++    sec(r, "");
++    go(r, "Disconnect…", "Stops syncing on this device. The saves in the bucket stay.", [] {
++        confirm("Stop syncing on this device and forget the key? The saves in the bucket stay.", [] { cloud_disconnect(); });
++    });
+ }
+ bool restart_pending() { return g_settings.msaa != msaa_at_launch || g_settings.aniso != aniso_at_launch; }
+ 
+@@ -186,320 +223,264 @@ void shift_clock(int tm::*field, int dir) {
+     g_settings.clock_offset = (s64)(mktime(&lt) - now);
+ }
+ 
+-std::vector<Row> rows(Page p) {
+-    std::vector<Row> r;
++Rows rows(Page p) {
++    Rows r;
+     Settings &s = g_settings;
++    static const std::string next_start = " Applies from the next start.";
+     switch (p) {
+-    case MAIN:
+-        r.push_back({"Resume", "", "", nullptr, [] { toggle(); }});
+-        r.push_back({"Saves", "", "", nullptr, [] { push(SAVES); }});
+-        r.push_back({"Clock", clock_text("%d %b %Y %H:%M"), "", nullptr, [] { push(CLOCK); }});
+-        r.push_back({"Graphics", "", "", nullptr, [] { push(GRAPHICS); }});
+-        r.push_back({"Speed & audio", "", "", nullptr, [] { push(SPEED); }});
+-        if (!profile::cheats().empty()) r.push_back({"Cheats", "", "", nullptr, [] { push(CHEATS); }});
+-        if (!profile::stacks().kinds.empty())
+-            r.push_back({"Stack items", onoff(s.stack_items),
+-                         "Several of the same item share one pocket, as in New Horizons. Off: stacks go back to "
+-                         "free pockets as room allows.",
+-                         [&s](int) { s.stack_items = !s.stack_items; }});
+-        if (freecam::configured()) {
+-            r.push_back({"Free camera", onoff(s.free_camera),
+-                         "The right stick turns the camera around Link. Z-targeting puts it back behind him.",
+-                         [&s](int) { s.free_camera = !s.free_camera; }});
+-            if (s.free_camera)
+-                r.push_back({"Camera up/down", s.camera_invert_y ? "Inverted" : "Normal",
+-                             s.camera_invert_y ? "Pushing the stick up looks down." : "Pushing the stick up looks up.",
+-                             [&s](int) { s.camera_invert_y = !s.camera_invert_y; }});
+-        }
+-        if (restart_pending()) r.push_back({"Restart to apply the graphics changes", "", "", nullptr, [] { frontend_restart(); }});
+-        r.push_back({"Restart game", "", "", nullptr, [] {
+-                         confirm("Restart the game? Progress since its last save is lost.", [] { frontend_restart(); });
+-                     }});
++    case NONE: break;
++    case MAIN:  // the list on the left
++        go(r, "Resume", "Back to the game.", [] { toggle(); });
++        if (!touch::enabled()) r.back().beside = KEYS;
++        link(r, "Game", "", "Language, speed and what the game does by itself.", GAME);
++        link(r, "Picture", "", "Screen, sharpness and motion.", PICTURE);
++        link(r, "Sound & controls", "", "Volume and button prompts.", SOUND);
++        link(r, "Saves", "", "Backups, quick saves and cloud saves.", SAVES);
++        if (profile::cheats().empty()) link(r, "Clock", "", "The 3DS clock the game reads.", CHEATS);
++        else link(r, "Cheats", "", "Cheats, and the 3DS clock the game reads.", CHEATS);
++        link(r, "Advanced", "", "Two-screen layouts and technical picture settings.", ADVANCED);
++        sec(r, "");
++        if (restart_pending()) go(r, "Restart to apply", "Restarts the game now, to apply the picture changes.", [] { frontend_restart(); });
++        go(r, "Restart game", "Starts the game again from its title screen.", [] {
++            confirm("Restart the game? Progress since its last save is lost.", [] { frontend_restart(); });
++        });
+ #ifdef RECOMP_MODULES
+-        r.push_back({"Choose another game", "", "", nullptr, [] {
+-                         confirm("Leave this game? Progress since its last save is lost.", [] { frontend_choose_game(); });
+-                     }});
++        if (g_game_count > 1)
++            go(r, "Choose another game", "", [] {
++                confirm("Leave this game? Progress since its last save is lost.", [] { frontend_choose_game(); });
++            });
+ #endif
+ #if !TARGET_OS_IOS  // (iOS apps are left from the app switcher)
+-        r.push_back({"Quit", "", "", nullptr, [] {
+-                         confirm("Quit? Progress since the game's last save is lost.", [] { frontend_quit(); });
+-                     }});
++        go(r, "Quit", "Closes the game.", [] { confirm("Quit? Progress since the game's last save is lost.", [] { frontend_quit(); }); });
+ #endif
+         break;
+-    case SAVES: {
+-        r.push_back({"Current save", save_summary(), "The game saves by itself; this is the data it keeps.", nullptr, nullptr, true});
+-        r.push_back({"Back up now", "", "", nullptr, [] { say(save_backup_now() ? "Backed up" : "Nothing to back up"); }});
+-        r.push_back({"Back up at each launch", onoff(s.auto_backup), "Keeps the last 5 automatic copies.",
+-                     [&s](int) { s.auto_backup = !s.auto_backup; }});
+-        if (quicksave::autosave_configured())
+-            r.push_back({"Autosave after battles and talks", onoff(s.autosave),
+-                         "The game saves by itself each time you have control again after a battle, a talk or an "
+-                         "event (into its own save, not a quick save slot).",
+-                         [&s](int) { s.autosave = !s.autosave; }});
+-        if (quicksave::configured()) {
+-            const int n = quicksave::slot();
+-            r.push_back({"Quick save slot", std::to_string(n) + " (" + quicksave::slot_summary(n) + ")",
+-                         "F5 saves to it where the game could save by itself, F6 picks the next slot, F9 loads it.",
+-                         [](int) { quicksave::next_slot(); }});
+-            if (quicksave::slot_used(n))
+-                r.push_back({"Load quick save " + std::to_string(n) + "…", "", "", nullptr, [n] {
+-                                 confirm("Load quick save " + std::to_string(n) + " and restart the game? The current "
+-                                         "save is backed up first.",
+-                                         [n] { quicksave::load(n); });
+-                             }});
++    case GAME: {
++        sec(r, "Game");
++        if (profile::languages().size() >= 2) {
++            std::vector<std::string> names;
++            for (const auto &l : profile::languages()) names.push_back(l.first);
++            const std::string shown = std::find(names.begin(), names.end(), s.game_language) != names.end() ? s.game_language : names[0];
++            val(r, "Language", shown, "The language of the game's text." + next_start, [&s, names](int d) {
++                if (std::find(names.begin(), names.end(), s.game_language) == names.end()) s.game_language = names[0];
++                cycle(s.game_language, names, d);
++            });
+         }
++        if (profile::uses_runtime("skipintro"))
++            tog(r, "Skip intro", s.skip_intro, "Goes straight to the title screen when the game starts." + next_start,
++                [&s] { s.skip_intro = !s.skip_intro; });
++        if (profile::uses_runtime("swords"))
++            tog(r, "Restore swords", s.swords,
++                "Uses the original swords in the attack and story scenes where the US release changed them to wooden "
++                "sticks (from the next scene).",
++                [&s] { s.swords = !s.swords; });
++        if (profile::uses_runtime("flight"))
++            val(r, "Flight speed", std::to_string(s.flight_speed) + "%", "How fast you fly, out in the open.",
++                [&s](int d) { cycle(s.flight_speed, {100, 150, 200}, d); });
++        if (!profile::stacks().kinds.empty())
++            tog(r, "Stack items", s.stack_items,
++                "Several of the same item share one pocket, as in New Horizons. Off: stacks go back to free pockets as "
++                "room allows.",
++                [&s] { s.stack_items = !s.stack_items; });
++        sec(r, "Speed");
++        val(r, "Game speed", std::to_string(s.speed) + "%",
++            s.speed == 100 ? "The game's normal pace." : "Everything runs at this pace, music included.",
++            [&s](int d) { cycle(s.speed, {50, 75, 100, 150, 200, 300}, d); });
++        sec(r, "Saving");
++        if (quicksave::autosave_configured())
++            tog(r, "Autosave", s.autosave,
++                "The game saves by itself each time you have control again after a battle, a talk or an event (into "
++                "its own save, not a quick save slot).",
++                [&s] { s.autosave = !s.autosave; });
+         if (!profile::unsaved_marks().empty())
+-            r.push_back({"Forgive unsaved quits", onoff(s.forgive_unsaved),
+-                         "After a crash or closing without saving, the game goes on from what it last wrote without "
+-                         "scolding you (Resetti). Applies at the next launch.",
+-                         [&s](int) { s.forgive_unsaved = !s.forgive_unsaved; }});
+-#if !TARGET_OS_IOS
+-        r.push_back({TARGET_OS_OSX ? "Show in Finder" : "Show the folder", "", "", nullptr,
+-                     [] { platform::open_folder(kernel::save_root()); }});
+-#endif
+-        cloud_rows(r);
+-        if (save_exists())
+-            r.push_back({"Delete save…", "", "", nullptr, [] {
+-                             confirm("Delete the current save and restart the game? A copy is kept in the backups.", [] {
+-                                 if (save_delete_current()) frontend_restart();
+-                                 say("Could not delete the save");
+-                             });
+-                         }});
+-        auto bs = save_backups();
+-        r.push_back({bs.empty() ? "No backups yet" : "Backups", "", "", nullptr, nullptr, true});
+-        for (auto &b : bs)
+-            r.push_back({b.name, std::to_string((b.bytes + 1023) / 1024) + " KB", "", nullptr, [b] {
+-                             picked = b;
+-                             push(BACKUP);
+-                         }});
+-        break;
+-    }
+-    case BACKUP:
+-        r.push_back({"Backup " + picked.name, std::to_string((picked.bytes + 1023) / 1024) + " KB", "", nullptr, nullptr, true});
+-        r.push_back({"Restore this backup…", "", "", nullptr, [] {
+-                         confirm("Replace the current save with this backup and restart the game? The current save is "
+-                                 "backed up first.",
+-                                 [] {
+-                                     if (save_restore(picked)) frontend_restart();
+-                                     say("Could not restore the backup");
+-                                 });
+-                     }});
+-        r.push_back({"Delete this backup…", "", "", nullptr, [] {
+-                         confirm("Delete this backup? This cannot be undone.", [] {
+-                             say(save_delete_backup(picked) ? "Backup deleted" : "Could not delete it");
+-                             stack.pop_back();  // (the confirmation is already closed) leave the backup page
+-                         });
+-                     }});
+-        break;
+-    case CLOCK: {
+-        const s64 o = s.clock_offset;
+-        r.push_back({"3DS clock", clock_text("%a %d %b %Y, %H:%M:%S"),
+-                     o == 0 ? std::string("Follows the ") + kDevice + "'s clock."
+-                            : std::string("Set apart from the ") + kDevice + "'s clock; it keeps running from there.",
+-                     nullptr, nullptr, true});
+-        r.push_back({"Year", clock_text("%Y"), "", [](int d) { shift_clock(&tm::tm_year, d); }});
+-        r.push_back({"Month", clock_text("%B"), "", [](int d) { shift_clock(&tm::tm_mon, d); }});
+-        r.push_back({"Day", clock_text("%d"), "", [](int d) { shift_clock(&tm::tm_mday, d); }});
+-        r.push_back({"Hour", clock_text("%H"), "", [](int d) { shift_clock(&tm::tm_hour, d); }});
+-        r.push_back({"Minute", clock_text("%M"), "", [](int d) { shift_clock(&tm::tm_min, d); }});
+-        r.push_back({std::string("Use the ") + kDevice + "'s clock", "", "Games read the clock when they need it; some notice when it moves.",
+-                     nullptr, [&s] { s.clock_offset = 0; }});
++            tog(r, "Forgive unsaved quits", s.forgive_unsaved,
++                "After a crash or closing without saving, the game goes on from what it last wrote without scolding "
++                "you." + next_start,
++                [&s] { s.forgive_unsaved = !s.forgive_unsaved; });
+         break;
+     }
+-    case GRAPHICS: {
++    case PICTURE: {
+         const int cur = frontend_current_scale();
+-        if (!cur) r.push_back({"The software renderer ignores these settings", "", "", nullptr, nullptr, true});
+-        r.push_back({"Internal resolution", s.scale ? std::to_string(s.scale) + "×" : "Auto (" + std::to_string(cur) + "×)",
+-                     "Auto renders at the window's size.", [&s](int d) {
+-                         std::vector<int> o;
+-                         for (int i = 0; i <= gpu::max_scale(); i++) o.push_back(i);
+-                         cycle(s.scale, o, d);
+-                         frontend_set_scale_mode(s.scale);
+-                     }});
+-        r.push_back({"Anti-aliasing", s.msaa > 1 ? std::to_string(s.msaa) + "× MSAA" : "Off",
+-                     s.msaa != msaa_at_launch ? "Applies after a restart." : "", [&s](int d) { cycle(s.msaa, {1, 2, 4, 8}, d); }});
+-        r.push_back({"Texture filtering", s.aniso > 1 ? std::to_string(s.aniso) + "× anisotropic" : "Standard",
+-                     s.aniso != aniso_at_launch ? "Applies after a restart." : "",
+-                     [&s](int d) { cycle(s.aniso, {1, 2, 4, 8, 16}, d); }});
+-        if (gpu::texture_filter_count() > 1)
+-            r.push_back({"Upscale textures", gpu::texture_filter_name(s.tex_filter),
+-                         "Sharpens the game's small textures: Sharp for crisp cartoon edges, Smooth for softer art.",
+-                         [&s](int d) {
+-                             const int n = gpu::texture_filter_count();
+-                             s.tex_filter = (s.tex_filter + d + n) % n;
+-                             gpu::set_texture_filter(s.tex_filter);
+-                         }});
+-        if (texpack::present())
+-            r.push_back({"Texture pack", !s.texture_pack ? "Off" : texpack::count() ? std::to_string(texpack::count()) + " textures" : "On (no textures found)",
+-                         "Replacement textures from the textures folder. F4 switches it while playing; switching it on reads the folder again.",
+-                         [&s](int) {
+-                             s.texture_pack = !s.texture_pack;
+-                             texpack::set_enabled(s.texture_pack);
+-                         }});
++        sec(r, "Screen");
+ #if !TARGET_OS_IOS
+-        r.push_back({"Separate windows", s.split ? "One per screen" : "Off",
+-                     "Put each screen on its own display; F11 makes the window you are in fullscreen.", [&s](int) {
+-                         s.split = !s.split;
+-                         frontend_set_split(s.split);
+-                     }});
++        tog(r, "Fullscreen", s.fullscreen, "The game fills the screen. F11 switches it while playing.", [&s] {
++            s.fullscreen = !s.fullscreen;
++            frontend_set_fullscreen(s.fullscreen);
++        });
+ #endif
+-        if (profile::has_one_screen_rules())
+-            r.push_back({"Classic 3DS layout",
+-                         s.classic_layout == profile::classic() ? onoff(s.classic_layout)
+-                                                                : onoff(s.classic_layout) + " (from the next start)",
+-                         "Both screens as on the 3DS, with the menus and the HUD where the 3DS had them, instead of "
+-                         "one screen (from the next start).",
+-                         [&s](int) {
+-                             s.classic_layout = !s.classic_layout;
+-                             // (after a classic start: one screen again, from the next start)
+-                             if (!s.classic_layout && profile::classic()) s.layout = 1;
+-                         }});
+-        r.push_back({"Screen layout",
+-                     frontend_classic_layout() >= 0 ? std::string("Automatic: ") + frontend_layout_name(frontend_classic_layout())
+-                                                    : std::string(frontend_layout_name(s.layout)),
+-                     s.split            ? "Used when the screens share one window."
+-                     : touch::enabled() ? "Touch controls go in the room the screens leave."
+-                                        : "F2 cycles the layouts while playing.",
+-                     [&s](int d) {
+-                         const int n = frontend_layout_count(), from = frontend_classic_layout() >= 0 ? frontend_classic_layout() : s.layout;
+-                         s.layout = (from + d + n) % n;
+-                         frontend_set_layout(s.layout);
+-                     }});
+         if (s.layout == 1 && !profile::classic() && !s.split && !touch::enabled())
+-            r.push_back({"Widescreen", onoff(s.widescreen), "Experimental: a wide picture (16:9, a little wider in a maximized window) in a window or screen at least 16:9 wide, "
+-                         "showing more of the world at the sides. Some screens may look off.",
+-                         [&s](int) { s.widescreen = !s.widescreen; }});
+-        if (gpu::framegen_possible() && !gpu::framegen_env()) {
++            tog(r, "Widescreen", s.widescreen,
++                "Experimental: a wide picture (16:9) that shows more of the world at the sides, in a window or screen "
++                "at least that wide. Some screens may look off.",
++                [&s] { s.widescreen = !s.widescreen; });
++        if (profile::has_one_screen_rules()) {
++            tog(r, "Classic 3DS layout", s.classic_layout,
++                "Both screens as on the 3DS, with the menus and the HUD where the 3DS had them, instead of one "
++                "screen." + next_start,
++                [&s] {
++                    s.classic_layout = !s.classic_layout;
++                    // (after a classic start: one screen again, from the next start)
++                    if (!s.classic_layout && profile::classic()) s.layout = 1;
++                });
++            if (s.classic_layout != profile::classic()) r.back().value += " (from the next start)";
++        }
++        sec(r, "Sharpness");
++        if (!cur) para(r, "The software renderer ignores these settings.");
++        val(r, "Resolution", s.scale ? std::to_string(s.scale) + "×" : "Auto (" + std::to_string(cur) + "×)",
++            "How sharp the 3D picture is drawn. Auto picks it from the size of the window; a higher number is sharper "
++            "but needs a faster graphics card.",
++            [&s](int d) {
++                std::vector<int> o;
++                for (int i = 0; i <= gpu::max_scale(); i++) o.push_back(i);
++                cycle(s.scale, o, d);
++                frontend_set_scale_mode(s.scale);
++            });
++        val(r, "Smooth edges", s.msaa > 1 ? std::to_string(s.msaa) + "×" : "Off",
++            std::string("Smooths the jagged edges of the 3D picture (anti-aliasing).") +
++                (s.msaa != msaa_at_launch ? " Applies after a restart." : " A change applies after a restart."),
++            [&s](int d) { cycle(s.msaa, {1, 2, 4, 8}, d); });
++        if (texpack::present())
++            val(r, "Texture pack", !s.texture_pack ? "Off" : texpack::count() ? "On  ·  " + std::to_string(texpack::count()) + " textures" : "On (no textures found)",
++                "The sharp replacement pictures from the textures folder. F4 switches it while playing; switching it "
++                "on reads the folder again.",
++                [&s](int) {
++                    s.texture_pack = !s.texture_pack;
++                    texpack::set_enabled(s.texture_pack);
++                });
++        sec(r, "Motion");
++        if (profile::uses_runtime("fps60"))
++            tog(r, "60 frames per second", s.fps60,
++                "The game drawn 60 times a second instead of 30. Some animations or effects may run at the wrong speed.",
++                [&s] { s.fps60 = !s.fps60; });
++        if (gpu::framegen_possible() && !gpu::framegen_env()) {  // frame generation (0 off, 2 = 120, 4 = 240, 1 = as the display)
+             static const int vals[] = {0, 2, 4, 1};
+             static const char *const names[] = {"Off", "120 a second", "240 a second", "Match the display"};
+             int at = 0;
+             for (int i = 0; i < 4; i++)
+                 if (vals[i] == s.smooth) at = i;
+-            r.push_back({"Smooth motion", names[at], "Experimental: in-between pictures drawn between the game's frames, for displays faster than 60 Hz. "
+-                         "Never more than the display can show. Costs graphics power: lower the internal resolution if the game slows down.",
+-                         [&s, at](int d) { s.smooth = vals[(at + d + 4) % 4]; }});
++            val(r, "Smooth motion", names[at],
++                "Experimental: in-between pictures drawn between the game's frames, for displays faster than 60 Hz. "
++                "Never more than the display can show. Costs graphics power: lower the resolution if the game slows down.",
++                [&s, at](int d) { s.smooth = vals[(at + d + 4) % 4]; });
+         }
+-        {
+-            static const std::vector<std::string> pip_names = {"Off", "When it changes", "Always"},
+-                                                   corners = {"Top right", "Top left", "Bottom right", "Bottom left"},
+-                                                   hud_names = {"Off", "When the bottom screen is hidden", "Always"};
+-            r.push_back({"Other screen in a corner", pip_names[s.pip],
+-                         touch::enabled() ? "In the single-screen layouts. The swap button swaps the screens; tap the corner one to touch it."
+-                                          : "In the single-screen layouts. Tab swaps the screens; click the corner to touch it.",
+-                         [&s](int d) { cycle(s.pip, {0, 1, 2}, d); }});
+-            if (s.pip) {
+-                r.push_back({"Position", s.pip_x >= 0 ? "Where you dragged it" : corners[s.pip_corner],
+-                             touch::enabled() ? "Drag the tab next to it to move it; drag its handle or pinch it to resize it."
+-                                              : "Drag the tab next to it to move it; drag its handle or scroll over it to resize it.",
+-                             [&s](int d) {
+-                                 if (s.pip_x >= 0) s.pip_x = s.pip_y = -1;  // back to a corner
+-                                 else cycle(s.pip_corner, {0, 1, 2, 3}, d);
+-                             }});
+-                r.push_back({"Size", std::to_string(s.pip_size) + "%", "Of the window's height.",
+-                             [&s](int d) { s.pip_size = std::clamp(s.pip_size + d * 5, 15, 80); }});
+-            }
+-            r.push_back({"Automatic screen", profile::has_focus_rules() ? onoff(s.auto_focus) : "Not for this game",
+-                         profile::has_focus_rules() ? "In the single-screen layouts, shows the screen the game needs "
+-                                                      "(such as the bottom one on menus that use it)."
+-                                                    : "",
+-                         profile::has_focus_rules() ? std::function<void(int)>([&s](int) { s.auto_focus = !s.auto_focus; })
+-                                                    : nullptr});
+-            if (profile::has_hud())
+-                r.push_back({"Extra HUD", hud_names[s.hud],
+-                             "What the bottom screen shows during play, over the top screen. E (or a left stick click) "
+-                             "uses the stored item.",
+-                             [&s](int d) { cycle(s.hud, {0, 1, 2}, d); }});
++        tog(r, "Show frame rate", s.show_fps, "A small counter in the top left corner while playing.", [&s] { s.show_fps = !s.show_fps; });
++        sec(r, "Look");
++        if (profile::uses_runtime("outlines"))
++            tog(r, "Outlines", s.outlines,
++                "The dark outline the game draws around characters. It is made at the game's own small resolution, so "
++                "it looks jagged on a big picture: off removes it.",
++                [&s] { s.outlines = !s.outlines; });
++        if (restart_pending()) {
++            sec(r, "");
++            go(r, "Restart now to apply", "Restarts the game now, to apply the picture changes.", [] { frontend_restart(); });
+         }
++        break;
++    }
++    case SOUND: {
++        sec(r, "Sound");
++        val(r, "Volume", s.volume ? std::to_string(s.volume) + "%" : "Muted", "How loud the game is.", [&s](int d) {
++            s.volume = std::clamp(s.volume + d * 10, 0, 100);
++            audio::set_volume(s.volume / 100.0f);
++        });
++        sec(r, "Controls");
+         {  // which buttons the game's prompts show; the confirming face button goes with them
+             static const std::vector<std::string> names = {"Auto", "Xbox", "PlayStation", "Nintendo", "Keyboard"};
+-            r.push_back({"Button prompts", names[s.pad_prompts],
+-                         s.pad_prompts == 0 ? "As the gamepad in use. The buttons follow the prompts: on Xbox and PlayStation "
+-                                              "the bottom button confirms, on Nintendo the right one."
+-                                            : "The buttons follow the prompts: on Xbox and PlayStation the bottom button "
+-                                              "confirms, on Nintendo the right one.",
+-                         [&s](int d) {
+-                             cycle(s.pad_prompts, {0, 1, 2, 3, 4}, d);
+-                             frontend_pad_prompts_changed();
+-                         }});
++            val(r, "Button prompts", names[std::clamp(s.pad_prompts, 0, 4)],
++                std::string(s.pad_prompts == 0 ? "Auto follows the gamepad or keyboard in use. " : "") +
++                    "The buttons follow the prompts: on Xbox and PlayStation the bottom button confirms, on Nintendo "
++                    "the right one.",
++                [&s](int d) {
++                    cycle(s.pad_prompts, {0, 1, 2, 3, 4}, d);
++                    frontend_pad_prompts_changed();
++                });
++        }
++        if (profile::aim().cond != -2)
++            val(r, "Aim speed", std::to_string(s.aim_speed) + "%",
++                "How fast the right stick and the mouse move the reticle and turn the camera.",
++                [&s](int d) { cycle(s.aim_speed, {25, 50, 75, 100, 125, 150, 200, 300, 400}, d); });
++        if (freecam::configured()) {
++            tog(r, "Free camera", s.free_camera, "The right stick turns the camera around Link. Z-targeting puts it back behind him.",
++                [&s] { s.free_camera = !s.free_camera; });
++            if (s.free_camera)
++                val(r, "Camera up/down", s.camera_invert_y ? "Inverted" : "Normal",
++                    s.camera_invert_y ? "Pushing the stick up looks down." : "Pushing the stick up looks up.",
++                    [&s](int) { s.camera_invert_y = !s.camera_invert_y; });
++        }
++        break;
++    }
++    case SAVES: {
++        info(r, "Current save", save_summary());
++        go(r, "Back up now", "Keeps a copy of the save as it is now, in Backups.", [] { say(save_backup_now() ? "Backed up" : "Nothing to back up"); });
++        tog(r, "Back up at each start", s.auto_backup, "A copy of the save each time the game starts. The last 5 are kept.",
++            [&s] { s.auto_backup = !s.auto_backup; });
++        if (quicksave::configured()) {
++            sec(r, "Quick save");
++            const int n = quicksave::slot();
++            val(r, "Quick save slot", std::to_string(n) + " (" + quicksave::slot_summary(n) + ")",
++                "F5 saves to it where the game could save by itself, F6 picks the next slot, F9 loads it.",
++                [](int) { quicksave::next_slot(); });
++            if (quicksave::slot_used(n))
++                go(r, "Load quick save " + std::to_string(n) + "…", "Goes back to that quick save. The current save is backed up first.", [n] {
++                    confirm("Load quick save " + std::to_string(n) + " and restart the game? The current save is backed up first.",
++                            [n] { quicksave::load(n); });
++                });
++        }
++        sec(r, "More");
++        {
++            const size_t n = save_backups().size();
++            link(r, "Backups", n ? std::to_string(n) : "None yet", "The copies kept of the save: restore or delete one.", BACKUPS);
++            const CloudView v = cloud_view();
++            link(r, "Cloud saves", !v.configured ? "Not connected" : onoff(v.sync),
++                 "The save kept in your own online storage, to go on from it on another " + std::string(kDevice) + ".", CLOUD);
+         }
+ #if !TARGET_OS_IOS
+-        r.push_back({"Fullscreen", onoff(s.fullscreen), "", [&s](int) {
+-                         s.fullscreen = !s.fullscreen;
+-                         frontend_set_fullscreen(s.fullscreen);
+-                     }});
++        go(r, TARGET_OS_OSX ? "Show in Finder" : "Show the folder", "Opens the folder that holds the save, the backups and the settings.",
++           [] { platform::open_folder(kernel::save_root()); });
+ #endif
+-        if (restart_pending()) r.push_back({"Restart now to apply", "", "", nullptr, [] { frontend_restart(); }});
++        if (save_exists())
++            go(r, "Delete save…", "Starts over. A copy of the save is kept in Backups.", [] {
++                confirm("Delete the current save and restart the game? A copy is kept in the backups.", [] {
++                    if (save_delete_current()) frontend_restart();
++                    say("Could not delete the save");
++                });
++            });
+         break;
+     }
+-    case SPEED: {
+-        char f[32];
+-        snprintf(f, sizeof f, "%.0f fps", fps);
+-        r.push_back({"Game frame rate", f, "As the game draws it: most 3DS games run at 30 or 60 fps.", nullptr, nullptr, true});
+-        r.push_back({"Game speed", std::to_string(s.speed) + "%",
+-                     s.speed == 100 ? "The 3DS's own pace (60 screen refreshes a second)."
+-                                    : "Everything runs at this pace, music included.",
+-                     [&s](int d) { cycle(s.speed, {50, 75, 100, 150, 200, 300}, d); }});
+-        if (profile::uses_runtime("outlines"))
+-            r.push_back({"Outlines", onoff(s.outlines), "The dark outline the game draws around characters. It is made at the "
+-                         "game's own small resolution, so it looks jagged on a big picture: off removes it.",
+-                         [&s](int) { s.outlines = !s.outlines; }});
+-        if (profile::uses_runtime("fps60"))
+-            r.push_back({"60 fps", onoff(s.fps60), "Experimental: the game drawn 60 times a second instead of 30. "
+-                                                    "Some animations or effects may run at the wrong speed.",
+-                         [&s](int) { s.fps60 = !s.fps60; }});
+-        if (profile::uses_runtime("flight"))
+-            r.push_back({"Flight speed", std::to_string(s.flight_speed) + "%", "How fast you fly, out in the open.",
+-                         [&s](int d) { cycle(s.flight_speed, {100, 150, 200}, d); }});
+-        if (profile::uses_runtime("skipintro"))
+-            r.push_back({"Skip intro", onoff(s.skip_intro), "Goes straight to the title screen when the game starts (from the next start).",
+-                         [&s](int) { s.skip_intro = !s.skip_intro; }});
+-        if (profile::languages().size() >= 2) {
+-            std::vector<std::string> names;
+-            for (const auto &l : profile::languages()) names.push_back(l.first);
+-            const std::string shown = std::find(names.begin(), names.end(), s.game_language) != names.end() ? s.game_language : names[0];
+-            r.push_back({"Language", shown, "The language of the game's text (from the next start).",
+-                         [&s, names](int d) {
+-                             if (std::find(names.begin(), names.end(), s.game_language) == names.end()) s.game_language = names[0];
+-                             cycle(s.game_language, names, d);
+-                         }});
++    case BACKUPS: {
++        auto bs = save_backups();
++        if (bs.empty()) para(r, "No backups yet.");
++        for (auto &b : bs) {
++            Row x{b.name, std::to_string((b.bytes + 1023) / 1024) + " KB", "Select to restore or delete this backup.", nullptr, [b] {
++                      picked = b;
++                      push(BACKUP);
++                  }};
++            x.opens = BACKUP;
++            r.push_back(std::move(x));
+         }
+-        if (profile::uses_runtime("swords"))
+-            r.push_back({"Restore swords", onoff(s.swords), "Uses the original swords in the attack and story scenes where the US release "
+-                         "changed them to wooden sticks (from the next scene).",
+-                         [&s](int) { s.swords = !s.swords; }});
+-        r.push_back({"Frame rate counter", onoff(s.show_fps), "", [&s](int) { s.show_fps = !s.show_fps; }});
+-        r.push_back({"Volume", s.volume ? std::to_string(s.volume) + "%" : "Muted", "", [&s](int d) {
+-                         s.volume = std::clamp(s.volume + d * 10, 0, 100);
+-                         audio::set_volume(s.volume / 100.0f);
+-                     }});
+-        if (profile::aim().cond != -2)
+-            r.push_back({"Aim speed", std::to_string(s.aim_speed) + "%",
+-                         "How fast the right stick and the mouse move the reticle and turn the camera.",
+-                         [&s](int d) { cycle(s.aim_speed, {25, 50, 75, 100, 125, 150, 200, 300, 400}, d); }});
+         break;
+     }
+-    case CHEATS: {  // the profile's "cheat" lines: one-off gives, and toggles
+-        r.push_back({"Cheats change your save when the game saves.", "", "", nullptr, nullptr, true});
+-        // a day forward on the 3DS clock (the clock offset, kept in settings.ini as the Clock page's): the game's
+-        // once-a-day things come round again. Never back: a game may take a clock going backwards badly.
+-        {
+-            const long days = std::lround((double)s.clock_offset / 86400);
+-            const std::string ahead = days == 0 ? "Clock as the " + std::string(kDevice) + "'s"
+-                                                : "Clock " + std::string(days > 0 ? "+" : "") + std::to_string(days) +
+-                                                      (std::abs(days) == 1 ? " day" : " days");
+-            r.push_back({"Skip ahead one day", ahead,
+-                         "For once-a-day things. Games look at the date as they load the save: save in the game, then "
+-                         "Restart game and Continue. The 3DS clock stays ahead from then on.",
+-                         nullptr, [&s] {
+-                             s.clock_offset += 86400;
+-                             say("The 3DS clock is a day ahead: save, then restart the game");
+-                         }});
+-        }
++    case BACKUP:
++        info(r, picked.name, std::to_string((picked.bytes + 1023) / 1024) + " KB");
++        go(r, "Restore this backup…", "The current save is backed up first, then the game restarts.", [] {
++            confirm("Replace the current save with this backup and restart the game? The current save is backed up first.", [] {
++                if (save_restore(picked)) frontend_restart();
++                say("Could not restore the backup");
++            });
++        });
++        go(r, "Delete this backup…", "This cannot be undone.", [] {
++            confirm("Delete this backup? This cannot be undone.", [] {
++                say(save_delete_backup(picked) ? "Backup deleted" : "Could not delete it");
++                stack.pop_back();  // (the confirmation is already closed) leave the backup page
++            });
++        });
++        break;
++    case CLOUD: cloud_rows(r); break;
++    case CHEATS: {  // the profile's "cheat" lines: one-off gives, and toggles; and the 3DS clock
+         const auto &cs = profile::cheats();
++        if (!cs.empty()) para(r, "Cheats change your save when the game saves.");
+         for (int i = 0; i < (int)cs.size(); i++) {
+             const profile::Cheat &c = cs[i];
+             if (c.toggle) {
+-                r.push_back({c.label, onoff(c.on), c.note, [i](int) { profile::cheat_use(i); }});
++                tog(r, c.label, c.on, c.note, [i] { profile::cheat_use(i); });
+                 continue;
+             }
+             const bool ready = profile::cheat_ready(i);
+@@ -508,39 +489,160 @@ std::vector<Row> rows(Page p) {
+                              else say(profile::cheat_use(i) ? label + ": done" : label + ": failed");
+                          }});
+         }
++        sec(r, "3DS clock");
++        const s64 o = s.clock_offset;
++        info(r, "The game's clock", clock_text("%a %d %b %Y, %H:%M"));
++        // a day forward on the 3DS clock (the clock offset, kept in settings.ini): the game's once-a-day things
++        // come round again. Never back: a game may take a clock going backwards badly.
++        {
++            const long days = std::lround((double)o / 86400);
++            const std::string ahead = days == 0 ? "" : std::string(days > 0 ? "+" : "") + std::to_string(days) + (std::abs(days) == 1 ? " day" : " days");
++            r.push_back({"Skip ahead one day", ahead,
++                         "For once-a-day things. Games look at the date as they load the save: save in the game, then "
++                         "Restart game and Continue. The clock stays ahead from then on.",
++                         nullptr, [&s] {
++                             s.clock_offset += 86400;
++                             say("The 3DS clock is a day ahead: save, then restart the game");
++                         }});
++        }
++        const std::string moved = "Games read the clock when they need it; some notice when it moves.";
++        val(r, "Year", clock_text("%Y"), moved, [](int d) { shift_clock(&tm::tm_year, d); });
++        val(r, "Month", clock_text("%B"), moved, [](int d) { shift_clock(&tm::tm_mon, d); });
++        val(r, "Day", clock_text("%d"), moved, [](int d) { shift_clock(&tm::tm_mday, d); });
++        val(r, "Hour", clock_text("%H"), moved, [](int d) { shift_clock(&tm::tm_hour, d); });
++        val(r, "Minute", clock_text("%M"), moved, [](int d) { shift_clock(&tm::tm_min, d); });
++        go(r, std::string("Use the ") + kDevice + "'s clock",
++           o == 0 ? std::string("The game's clock follows the ") + kDevice + "'s clock now."
++                  : std::string("The game's clock is set apart from the ") + kDevice + "'s clock now; this puts it back.",
++           [&s] { s.clock_offset = 0; });
+         break;
+     }
++    case ADVANCED: {
++        sec(r, "Picture");
++        val(r, "Texture filtering", s.aniso > 1 ? std::to_string(s.aniso) + "× anisotropic" : "Standard",
++            std::string("How sharp the ground and walls stay in the distance.") +
++                (s.aniso != aniso_at_launch ? " Applies after a restart." : " A change applies after a restart."),
++            [&s](int d) { cycle(s.aniso, {1, 2, 4, 8, 16}, d); });
++        if (gpu::texture_filter_count() > 1)
++            val(r, "Upscale textures", gpu::texture_filter_name(s.tex_filter),
++                "Sharpens the game's small textures: Sharp for crisp cartoon edges, Smooth for softer art.", [&s](int d) {
++                    const int n = gpu::texture_filter_count();
++                    s.tex_filter = (s.tex_filter + d + n) % n;
++                    gpu::set_texture_filter(s.tex_filter);
++                });
++        sec(r, "Two screens");
++        val(r, "Screen layout",
++            frontend_classic_layout() >= 0 ? std::string("Automatic: ") + frontend_layout_name(frontend_classic_layout())
++                                           : std::string(frontend_layout_name(s.layout)),
++            s.split            ? "Where the two screens go. Used when the screens share one window."
++            : touch::enabled() ? "Where the two screens go. Touch controls go in the room the screens leave."
++                               : "Where the two screens go. F2 cycles the layouts while playing.",
++            [&s](int d) {
++                const int n = frontend_layout_count(), from = frontend_classic_layout() >= 0 ? frontend_classic_layout() : s.layout;
++                s.layout = (from + d + n) % n;
++                frontend_set_layout(s.layout);
++            });
++#if !TARGET_OS_IOS
++        val(r, "Separate windows", s.split ? "One per screen" : "Off",
++            "Put each screen on its own display; F11 makes the window you are in fullscreen.", [&s](int) {
++                s.split = !s.split;
++                frontend_set_split(s.split);
++            });
++#endif
++        {
++            static const std::vector<std::string> pip_names = {"Off", "When it changes", "Always"},
++                                                   corners = {"Top right", "Top left", "Bottom right", "Bottom left"},
++                                                   hud_names = {"Off", "When the bottom screen is hidden", "Always"};
++            val(r, "Other screen in a corner", pip_names[std::clamp(s.pip, 0, 2)],
++                touch::enabled() ? "In the single-screen layouts. The swap button swaps the screens; tap the corner one to touch it."
++                                 : "In the single-screen layouts. Tab swaps the screens; click the corner to touch it.",
++                [&s](int d) { cycle(s.pip, {0, 1, 2}, d); });
++            if (s.pip) {
++                val(r, "Corner position", s.pip_x >= 0 ? "Where you dragged it" : corners[std::clamp(s.pip_corner, 0, 3)],
++                    touch::enabled() ? "Drag the tab next to it to move it; drag its handle or pinch it to resize it."
++                                     : "Drag the tab next to it to move it; drag its handle or scroll over it to resize it.",
++                    [&s](int d) {
++                        if (s.pip_x >= 0) s.pip_x = s.pip_y = -1;  // back to a corner
++                        else cycle(s.pip_corner, {0, 1, 2, 3}, d);
++                    });
++                val(r, "Corner size", std::to_string(s.pip_size) + "%", "Of the window's height.",
++                    [&s](int d) { s.pip_size = std::clamp(s.pip_size + d * 5, 15, 80); });
++            }
++            if (profile::has_focus_rules())
++                tog(r, "Automatic screen", s.auto_focus,
++                    "In the single-screen layouts, shows the screen the game needs (such as the bottom one on menus "
++                    "that use it).",
++                    [&s] { s.auto_focus = !s.auto_focus; });
++            else info(r, "Automatic screen", "Not for this game");
++            if (profile::has_hud())
++                val(r, "Extra HUD", hud_names[std::clamp(s.hud, 0, 2)],
++                    "What the bottom screen shows during play, over the top screen. E (or a left stick click) uses the "
++                    "stored item.",
++                    [&s](int d) { cycle(s.hud, {0, 1, 2}, d); });
++        }
++        if (restart_pending()) {
++            sec(r, "");
++            go(r, "Restart now to apply", "Restarts the game now, to apply the picture changes.", [] { frontend_restart(); });
++        }
++        break;
++    }
++    case KEYS:  // (beside "Resume") the keys that do something while playing
++        info(r, "Esc", "This menu");
++#if !TARGET_OS_IOS
++        info(r, "F11", "Fullscreen on or off");
++#endif
++        if (quicksave::configured()) {
++            info(r, "F5", "Quick save");
++            info(r, "F9, twice", "Load the quick save");
++            info(r, "F6", "Next quick save slot");
++        }
++        if (texpack::present()) info(r, "F4", "Texture pack on or off");
++        break;
+     case CONFIRM:
+-        r.push_back({confirm_text, "", "", nullptr, nullptr, true});
+-        r.push_back({"Cancel", "", "", nullptr, [] { pop(); }});
+-        r.push_back({"Confirm", "", "", nullptr, [] {
+-                         auto yes = confirm_yes;
+-                         stack.pop_back();
+-                         yes();
+-                     }});
++        para(r, confirm_text);
++        go(r, "Cancel", "", [] { pop(); });
++        go(r, "Confirm", "", [] {
++            auto yes = confirm_yes;
++            stack.pop_back();
++            yes();
++        });
+         break;
+     }
++    // (a group none of whose rows this game has is left out)
++    for (size_t i = 0; i < r.size();)
++        if (r[i].kind == SECTION && (i + 1 == r.size() || r[i + 1].kind == SECTION)) r.erase(r.begin() + i);
++        else i++;
+     return r;
+ }
+ 
+ const char *title(Page p) {
+     switch (p) {
+-    case MAIN: return "Paused";
++    case NONE:
++    case MAIN: return "";
++    case GAME: return "Game";
++    case PICTURE: return "Picture";
++    case SOUND: return "Sound & controls";
+     case SAVES: return "Saves";
++    case BACKUPS: return "Backups";
+     case BACKUP: return "Backup";
+-    case CLOCK: return "Clock";
+-    case GRAPHICS: return "Graphics";
+-    case SPEED: return "Speed & audio";
+-    case CHEATS: return "Cheats";
++    case CLOUD: return "Cloud saves";
++    case CHEATS: return profile::cheats().empty() ? "Clock" : "Cheats";
++    case ADVANCED: return "Advanced";
+     case CONFIRM: return "Are you sure?";
++    case KEYS: return "Keys while playing";
+     }
+     return "";
+ }
+ 
+ // ---- layout (window pixels), shared by draw() and hit-testing; inside the safe area (clear of a phone's
+-// camera cutout and home indicator)
++// camera cutout and home indicator). A panel in the middle of the window: the list of pages in a column on its
++// left, the page's rows beside it, the chosen row's note under them and the keys along the bottom.
+ struct Layout {
+-    float k, x, y, w, row_h, top, bottom;  // the rows go from y to bottom
++    float k;                     // window pixels per layout unit (the panel is 880 units wide in a 960 x 540 window)
++    float ok;                    // the unit of what is drawn outside the menu (the frame rate counter, notices)
++    float px, py, pw, ph, lw;    // the panel, and the width of its left column
++    float x, w, y, bottom;       // the rows: left edge, width, and from y to bottom
++    float row_h, help_y, help_h, foot_y;
+ };
+ Layout layout() {
+     int ow = 0, oh = 0;
+@@ -550,20 +652,23 @@ Layout layout() {
+     if (!SDL_GetWindowSafeArea(win, &sa) || sa.w <= 0) sa = {0, 0, (int)(ow / d), (int)(oh / d)};
+     const float sx = sa.x * d, sy = sa.y * d, sw = sa.w * d, sh = sa.h * d;
+     Layout l;
+-    l.k = std::clamp(std::min(sw / 640.0f, sh / 560.0f), 0.5f, 4.0f);
+-    if (touch::enabled()) l.k = std::max(l.k * 1.2f, d);  // (rows at least 44 points high: a fingertip)
+-    l.w = std::min(sw - 24 * l.k, 560 * l.k);
+-    l.x = sx + (sw - l.w) / 2;
+-    l.row_h = (touch::enabled() ? 44 : 40) * l.k;
+-    if (touch::enabled()) {  // (a phone held sideways is short: little room around the rows)
+-        l.top = sy + 12 * l.k;
+-        l.y = l.top + 52 * l.k;
+-        l.bottom = sy + sh - 30 * l.k;
+-    } else {
+-        l.top = sy + std::max(16 * l.k, sh * 0.08f);
+-        l.y = l.top + 64 * l.k;
+-        l.bottom = sy + sh - 70 * l.k;
+-    }
++    l.k = std::clamp(std::min(sw / 960.0f, sh / 540.0f), 0.5f, 4.0f);
++    l.ok = std::clamp(std::min(sw / 640.0f, sh / 560.0f), 0.5f, 4.0f);
++    if (touch::enabled()) l.k = std::max(l.k * 1.2f, d), l.ok = std::max(l.ok * 1.2f, d);  // (rows at least 44 points high: a fingertip)
++    const float k = l.k;
++    l.pw = std::min(sw - 16 * k, 880 * k);
++    l.ph = std::min(sh - (touch::enabled() ? 16 : 44) * k, 640 * k);
++    l.px = sx + (sw - l.pw) / 2;
++    l.py = sy + (sh - l.ph) / 2;
++    l.lw = std::min(240 * k, l.pw * 0.3f);
++    l.x = l.px + l.lw + 30 * k;
++    l.w = l.px + l.pw - 28 * k - l.x;
++    l.row_h = (touch::enabled() ? 44 : 31) * k;
++    l.y = l.py + 66 * k;
++    l.help_h = 62 * k;
++    l.help_y = l.py + l.ph - 36 * k - l.help_h;
++    l.bottom = l.help_y - 8 * k;
++    l.foot_y = l.py + l.ph - 19 * k;
+     return l;
+ }
+ 
+@@ -593,26 +698,47 @@ const std::vector<std::string> &wrapped(const std::string &s, float px, bool bol
+     return cache[s + key] = lines;
+ }
+ 
+-// how a row is laid out: its label, value and note, the value beside the label or under it when there is no
+-// room, the note in as many lines as it takes
++std::string upper(std::string s) {  // (ASCII letters; the group titles)
++    for (char &c : s)
++        if (c >= 'a' && c <= 'z') c -= 32;
++    return s;
++}
++
++// how a row is laid out: its label and value, the value beside the label or under it when there is no room
+ struct RowBox {
+-    std::vector<std::string> label, note;
++    std::vector<std::string> label;
+     std::string value;
+-    float label_px, h;
++    float label_px, value_px, h;
+     bool value_below = false;
+ };
++constexpr float kSwitchW = 36, kSwitchH = 18;  // an On/Off switch, layout units
+ RowBox measure(const Row &row, const Layout &l, bool sel) {
+     RowBox b;
+-    b.label_px = (row.header ? 15 : 19) * l.k;
+-    if (!row.value.empty()) b.value = row.change && (sel || touch::enabled()) ? "‹  " + row.value + "  ›" : row.value;
++    const float k = l.k;
++    b.value_px = 14.5f * k;
++    if (row.kind == SECTION) {
++        b.label_px = 10.5f * k;
++        b.label = {upper(row.label)};
++        b.h = (row.label.empty() ? 14 : 30) * k;
++        return b;
++    }
++    if (row.kind == TEXT) {
++        b.label_px = 13 * k;
++        b.label = wrapped(row.label, b.label_px, false, l.w);
++        b.h = b.label.size() * b.label_px * 1.35f + 12 * k;
++        return b;
++    }
++    b.label_px = 15.5f * k;
++    const bool arrows = row.kind == ROW && row.change && row.sw < 0;
++    if (!row.value.empty()) b.value = arrows && (sel || touch::enabled()) ? "‹  " + row.value + "  ›" : row.value;
+     // (the room is kept for the arrows the selection shows, so choosing a row moves none of them)
+-    const float vw = row.value.empty() ? 0 : text::width(row.change ? "‹  " + row.value + "  ›" : row.value, 17 * l.k, false) + 16 * l.k;
+-    if (vw && text::width(row.label, b.label_px, row.header) > l.w - vw) b.value_below = true;
+-    b.label = wrapped(row.label, b.label_px, row.header, b.value_below || !vw ? l.w : l.w - vw);
+-    if (!row.note.empty()) b.note = wrapped(row.note, 13 * l.k, false, l.w);
+-    const float content = b.label.size() * b.label_px * 1.3f + (b.value_below ? 17 * l.k * 1.35f : 0) +
+-                          b.note.size() * 13 * l.k * 1.3f;
+-    b.h = std::max(l.row_h, content + 14 * l.k);
++    float vw = row.value.empty() ? 0 : text::width(arrows ? "‹  " + row.value + "  ›" : row.value, b.value_px, false) + 16 * k;
++    if (row.sw >= 0) vw += (kSwitchW + 10) * k;
++    if (row.opens != NONE) vw += 18 * k;
++    if (vw && text::width(row.label, b.label_px, false) > l.w - vw) b.value_below = true;
++    b.label = wrapped(row.label, b.label_px, false, b.value_below || !vw ? l.w : l.w - vw);
++    const float content = b.label.size() * b.label_px * 1.3f + (b.value_below ? b.value_px * 1.35f : 0);
++    b.h = std::max(l.row_h, content + 10 * k);
+     return b;
+ }
+ 
+@@ -620,10 +746,19 @@ RowBox measure(const Row &row, const Layout &l, bool sel) {
+ struct RowHit {
+     float y, h, vx0, vx1;
+ };
+-std::vector<RowHit> row_hits;
++std::vector<RowHit> row_hits, left_hits;  // the shown page's rows; the list of pages
+ float max_scroll = 0;
+ 
+-bool selectable(const Row &r) { return !r.header && (r.change || r.activate); }
++bool selectable(const Row &r) { return r.kind == ROW && (r.change || r.activate); }
++
++// the page whose rows are shown: the open one, or while the list of pages is in use the one under its selection
++Page shown_page() {
++    if (stack.size() > 1) return stack.back().page;
++    const Rows m = rows(MAIN);
++    const int sel = stack.empty() ? -1 : stack.back().sel;
++    if (sel < 0 || sel >= (int)m.size()) return NONE;
++    return m[sel].opens != NONE ? m[sel].opens : m[sel].beside;
++}
+ 
+ void move(int dir) {
+     auto r = rows(stack.back().page);
+@@ -643,13 +778,24 @@ void fix_sel() {
+ void act(int dir) {  // dir 0: activate, else change
+     auto r = rows(stack.back().page);
+     int sel = stack.back().sel;
+-    if (sel < 0 || sel >= (int)r.size()) return;
++    if (sel < 0 || sel >= (int)r.size() || !selectable(r[sel])) return;
+     if (dir && r[sel].change) r[sel].change(dir);
+     else if (!dir && r[sel].activate) r[sel].activate();
+     else if (!dir && r[sel].change) r[sel].change(1);
+     if (!stack.empty()) fix_sel();
+     settings_save();
+ }
++// left / right: a value changes; else right opens the page a row leads to, and left goes back to the list
++// (repeat: the key or stick is being held)
++void side(int dir, bool repeat) {
++    auto r = rows(stack.back().page);
++    const int sel = stack.back().sel;
++    const Row *row = sel >= 0 && sel < (int)r.size() && selectable(r[sel]) ? &r[sel] : nullptr;
++    if (row && row->change) act(dir);
++    else if (repeat) return;  // (a held key or stick: not from the list into a page and on to its first row's value)
++    else if (dir > 0 && row && row->opens != NONE) act(0);
++    else if (dir < 0 && stack.size() > 1 && stack.back().page != CONFIRM) pop();
++}
+ 
+ void fill(float x, float y, float w, float h, SDL_Color c) {
+     SDL_SetRenderDrawColor(ren, c.r, c.g, c.b, c.a);
+@@ -660,6 +806,45 @@ void put(const Text &t, float x, float y) {
+     SDL_FRect d{std::round(x), std::round(y), (float)t.w, (float)t.h};
+     SDL_RenderTexture(ren, t.tex, nullptr, &d);
+ }
++// a filled rectangle with round corners, its edge faded over one pixel
++void rrect(float x, float y, float w, float h, float rad, SDL_Color c) {
++    if (w <= 0 || h <= 0) return;
++    rad = std::min({rad, w / 2, h / 2});
++    if (rad < 1.5f) return fill(x, y, w, h, c);
++    const SDL_FColor in{c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, c.a / 255.0f}, out{in.r, in.g, in.b, 0};
++    static std::vector<SDL_Vertex> v;
++    static std::vector<int> ix;
++    v.clear();
++    ix.clear();
++    v.push_back({{x + w / 2, y + h / 2}, in, {0, 0}});
++    const int seg = 8;  // per corner
++    const float cx[4] = {x + w - rad, x + w - rad, x + rad, x + rad}, cy[4] = {y + rad, y + h - rad, y + h - rad, y + rad};
++    for (int q = 0; q < 4; q++)
++        for (int i = 0; i <= seg; i++) {
++            const float a = ((q - 1) + (float)i / seg) * 1.5707963f, ca = std::cos(a), sa = std::sin(a);
++            v.push_back({{cx[q] + ca * (rad - 0.5f), cy[q] + sa * (rad - 0.5f)}, in, {0, 0}});
++            v.push_back({{cx[q] + ca * (rad + 0.5f), cy[q] + sa * (rad + 0.5f)}, out, {0, 0}});
++        }
++    const int n = 4 * (seg + 1);
++    for (int i = 0; i < n; i++) {
++        const int a = 1 + 2 * i, b = 1 + 2 * ((i + 1) % n);
++        ix.insert(ix.end(), {0, a, b, a, a + 1, b, b, a + 1, b + 1});
++    }
++    SDL_RenderGeometry(ren, nullptr, v.data(), (int)v.size(), ix.data(), (int)ix.size());
++}
++// a rectangle of one colour whose opacity goes from a0 at its top to a1 at its bottom (rows fading out at an edge)
++void vfade(float x, float y, float w, float h, SDL_Color c, float a0, float a1) {
++    const SDL_FColor t{c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, a0}, b{t.r, t.g, t.b, a1};
++    const SDL_Vertex v[4] = {{{x, y}, t, {0, 0}}, {{x + w, y}, t, {0, 0}}, {{x + w, y + h}, b, {0, 0}}, {{x, y + h}, b, {0, 0}}};
++    const int ix[6] = {0, 1, 2, 0, 2, 3};
++    SDL_RenderGeometry(ren, nullptr, v, 4, ix, 6);
++}
++void tri(float x0, float y0, float x1, float y1, float x2, float y2, SDL_Color c) {
++    const SDL_FColor fc{c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, c.a / 255.0f};
++    const SDL_Vertex v[3] = {{{x0, y0}, fc, {0, 0}}, {{x1, y1}, fc, {0, 0}}, {{x2, y2}, fc, {0, 0}}};
++    SDL_RenderGeometry(ren, nullptr, v, 3, nullptr, 0);
++}
++
+ 
+ 
+ // ---- software keyboard (swkbd.h): a text field over the game while it waits for typed text
+@@ -863,26 +1048,52 @@ bool is_open() { return open_; }
+ 
+ namespace {
+ 
+-// the row at (x, y), window pixels (-1: none)
++// the shown page's row at (x, y), window pixels (-1: none)
+ int row_at(float x, float y) {
+     const Layout l = layout();
+-    if (y < l.y || y >= l.bottom || x < l.x - 10 * l.k || x >= l.x + l.w + 10 * l.k) return -1;
+-    auto r = rows(stack.back().page);
++    if (y < l.y || y >= l.bottom || x < l.x - 12 * l.k || x >= l.x + l.w + 12 * l.k) return -1;
++    auto r = rows(shown_page());
+     for (int i = 0; i < (int)row_hits.size() && i < (int)r.size(); i++)
+         if (selectable(r[i]) && y >= row_hits[i].y && y < row_hits[i].y + row_hits[i].h) return i;
+     return -1;
+ }
++// the row of the list of pages at (x, y) (-1: none)
++int left_at(float x, float y) {
++    const Layout l = layout();
++    if (x < l.px || x >= l.px + l.lw) return -1;
++    auto m = rows(MAIN);
++    for (int i = 0; i < (int)left_hits.size() && i < (int)m.size(); i++)
++        if (selectable(m[i]) && y >= left_hits[i].y && y < left_hits[i].y + left_hits[i].h) return i;
++    return -1;
++}
+ 
+-// a click or tap: the title line goes back (on touch screens, which have no Esc), a row is chosen or its value
+-// changed; the left half of a value ("‹") steps it back, as the right mouse button does
++// a click or tap: a row of the list of pages opens its page (from wherever the menu is); the title line goes back
++// (on touch screens, which have no Esc); a row is chosen or its value changed, the left half of a value ("‹")
++// stepping it back, as the right mouse button does
+ void click(float x, float y, bool right_button) {
+     const Layout l = layout();
++    if (x >= l.px && x < l.px + l.lw) {
++        const int i = left_at(x, y);
++        if (i < 0) return;
++        while (stack.size() > 1) stack.pop_back();
++        stack.back().sel = i;
++        act(0);
++        return;
++    }
+     if (y < l.y - 8 * l.k) {
+         if (touch::enabled()) pop();
+         return;
+     }
+     const int i = row_at(x, y);
+     if (i < 0) return;
++    if (stack.size() == 1) {  // a row of the page shown beside the list: the page opens with that row chosen
++        act(0);
++        if (stack.size() > 1) {
++            stack.back().sel = i;
++            stack.back().follow = false;
++        }
++        return;
++    }
+     stack.back().sel = i;
+     stack.back().follow = false;
+     auto r = rows(stack.back().page);
+@@ -906,8 +1117,9 @@ void finger_event(const SDL_Event &ev) {
+     SDL_GetCurrentRenderOutputSize(ren, &ow, &oh);
+     const float x = ev.tfinger.x * ow, y = ev.tfinger.y * oh;
+     const SDL_FingerID id = ev.tfinger.fingerID;
++    const bool page_open = stack.size() > 1;  // (the rows beside the list of pages are only shown: a tap opens the page)
+     if (ev.type == SDL_EVENT_FINGER_DOWN) {
+-        const int i = row_at(x, y);
++        const int i = page_open ? row_at(x, y) : -1;
+         fingers[id] = {x, y, y, i, stack.back().sel};
+         if (i >= 0) {  // (lit while the finger is on it)
+             stack.back().sel = i;
+@@ -921,9 +1133,9 @@ void finger_event(const SDL_Event &ev) {
+     if (ev.type == SDL_EVENT_FINGER_MOTION) {
+         if (!f.dragged && std::hypot(x - f.x, y - f.y) > 10 * layout().k) {
+             f.dragged = true;
+-            if (f.row >= 0 && stack.back().sel == f.row) stack.back().sel = f.sel_before;
++            if (page_open && f.row >= 0 && stack.back().sel == f.row) stack.back().sel = f.sel_before;
+         }
+-        if (f.dragged) {
++        if (f.dragged && page_open) {
+             stack.back().follow = false;
+             stack.back().scroll = std::clamp(stack.back().scroll - (y - f.last_y), 0.0f, max_scroll);
+         }
+@@ -933,12 +1145,249 @@ void finger_event(const SDL_Event &ev) {
+     const MenuFinger up = f;
+     fingers.erase(it);
+     // (another finger may have scrolled the page meanwhile: a row that is no longer there is not tapped)
+-    if (ev.type == SDL_EVENT_FINGER_UP && !up.dragged && (up.row < 0 || row_at(up.x, up.y) == up.row))
++    if (ev.type == SDL_EVENT_FINGER_UP && !up.dragged && (up.row < 0 || (page_open && row_at(up.x, up.y) == up.row)))
+         click(up.x, up.y, false);
+ }
+ 
++// what a gamepad's button is called (the hints along the bottom)
++std::string pad_label(SDL_GamepadButton b) {
++    int n = 0;
++    SDL_JoystickID *ids = SDL_GetGamepads(&n);
++    SDL_Gamepad *g = ids && n ? SDL_GetGamepadFromID(ids[0]) : nullptr;
++    SDL_free(ids);
++    if (g) switch (SDL_GetGamepadButtonLabel(g, b)) {
++        case SDL_GAMEPAD_BUTTON_LABEL_A: return "A";
++        case SDL_GAMEPAD_BUTTON_LABEL_B: return "B";
++        case SDL_GAMEPAD_BUTTON_LABEL_X: return "X";
++        case SDL_GAMEPAD_BUTTON_LABEL_Y: return "Y";
++        case SDL_GAMEPAD_BUTTON_LABEL_CROSS: return "Cross";
++        case SDL_GAMEPAD_BUTTON_LABEL_CIRCLE: return "Circle";
++        case SDL_GAMEPAD_BUTTON_LABEL_SQUARE: return "Square";
++        case SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE: return "Triangle";
++        default: break;
++        }
++    return b == SDL_GAMEPAD_BUTTON_SOUTH ? "A" : b == SDL_GAMEPAD_BUTTON_EAST ? "B" : b == SDL_GAMEPAD_BUTTON_WEST ? "X" : "Y";
++}
++
++// a key of the hints along the bottom: its name in a box (arrows 1: up and down, 2: left and right, drawn), then
++// what it does; returns where the next one goes
++float keycap(float x, float cy, const std::string &key, int arrows, const std::string &label, float k) {
++    const SDL_Color white{255, 255, 255, 255}, grey{165, 172, 186, 255};
++    const Text *kt = arrows ? nullptr : &text(key, 11 * k, white, true);
++    const float kw = (arrows ? 26 * k : kt->w) + 14 * k, kh = 20 * k;
++    rrect(x, cy - kh / 2, kw, kh, 4 * k, {255, 255, 255, 40});
++    const float a = x + kw / 2 - 6.5f * k, b = x + kw / 2 + 6.5f * k, s = 4 * k;
++    if (arrows == 1) {
++        tri(a, cy - s, a - s, cy + s * 0.75f, a + s, cy + s * 0.75f, white);
++        tri(b, cy + s, b - s, cy - s * 0.75f, b + s, cy - s * 0.75f, white);
++    } else if (arrows == 2) {
++        tri(a - s, cy, a + s * 0.75f, cy - s, a + s * 0.75f, cy + s, white);
++        tri(b + s, cy, b - s * 0.75f, cy - s, b - s * 0.75f, cy + s, white);
++    } else {
++        put(*kt, x + 7 * k, cy - kt->h / 2.0f);
++    }
++    const Text &lt = text(label, 12 * k, grey);
++    put(lt, x + kw + 7 * k, cy - lt.h / 2.0f);
++    return x + kw + 7 * k + lt.w + 20 * k;
++}
++
++void draw_menu() {
++    int ow, oh;
++    SDL_GetCurrentRenderOutputSize(ren, &ow, &oh);
++    const Layout l = layout();
++    const float k = l.k;
++    const SDL_Color white{255, 255, 255, 255}, soft{215, 220, 230, 255}, grey{165, 172, 186, 255}, dim{120, 128, 144, 255},
++        accent{255, 170, 40, 255}, value_col{235, 200, 140, 255};
++    fill(0, 0, ow, oh, {6, 9, 18, 205});
++    rrect(l.px, l.py, l.pw, l.ph, 10 * k, {14, 20, 38, 246});
++    rrect(l.px, l.py, l.lw, l.ph, 10 * k, {24, 33, 60, 255});
++
++    // the list of pages
++    const bool list_focus = stack.size() == 1;
++    const Rows m = rows(MAIN);
++    const int msel = stack.front().sel;
++    {
++        put(text("PAUSED", 13 * k, accent, true), l.px + 24 * k, l.py + 22 * k);
++        const SDL_Rect clip{(int)l.px, (int)l.py, (int)(l.lw - 12 * k), (int)l.ph};
++        SDL_SetRenderClipRect(ren, &clip);  // (a long game name stays in the column)
++        put(text(g_game.name, 11 * k, dim), l.px + 24 * k, l.py + 42 * k);
++        SDL_SetRenderClipRect(ren, nullptr);
++        left_hits.assign(m.size(), {});
++        // (a short window: the rows a little closer, so that the last one stays inside)
++        float used = 0;
++        for (const Row &row : m) used += row.kind == SECTION ? 14 : 36;
++        const float top = l.py + 74 * k, step = std::min(1.0f, (l.ph - 84 * k) / (used * k));
++        float y = top;
++        SDL_SetRenderClipRect(ren, &clip);  // (a narrow window: the labels stay in the column)
++        for (int i = 0; i < (int)m.size(); i++) {
++            if (m[i].kind == SECTION) {
++                fill(l.px + 24 * k, std::round(y + 7 * k * step), l.lw - 48 * k, std::max(1.0f, std::round(k * 0.75f)), {255, 255, 255, 30});
++                y += 14 * k * step;
++                continue;
++            }
++            const float h = 36 * k * step;
++            left_hits[i] = {y, h, 0, 0};
++            if (i == msel) {
++                rrect(l.px + 12 * k, y + 1 * k, l.lw - 24 * k, h - 2 * k, 6 * k, list_focus ? SDL_Color{255, 170, 40, 60} : SDL_Color{255, 255, 255, 22});
++                rrect(l.px + 12 * k, y + 1 * k, 4 * k, h - 2 * k, 2 * k, accent);
++            }
++            const Text &t = text(m[i].label, 16 * k, i == msel ? white : soft, i == msel);
++            put(t, l.px + 30 * k, y + (h - t.h) / 2);
++            y += h;
++        }
++        SDL_SetRenderClipRect(ren, nullptr);
++    }
++
++    // the page: the open one, or the one the list's selection would open
++    const Page p = shown_page();
++    const Rows r = rows(p);
++    Level *lv = list_focus ? nullptr : &stack.back();
++    const int sel = lv ? lv->sel : -1;
++    if (p != NONE) {
++        const Text &tt = text(title(p), 24 * k, white, true);
++        put(tt, l.x, l.py + 20 * k);
++        if (touch::enabled()) {  // (the whole title line is the button)
++            const Text &t = text(stack.size() > 1 ? "‹ Back" : "Close", 17 * k, accent, true);
++            put(t, l.x + l.w - t.w, l.py + 20 * k + (tt.h - t.h) / 2);
++        }
++    }
++    // the rows, scrolled when the page is longer than the room it has
++    std::vector<RowBox> boxes;
++    std::vector<float> tops;
++    float total = 0;
++    for (int i = 0; i < (int)r.size(); i++) {
++        boxes.push_back(measure(r[i], l, i == sel && selectable(r[i])));
++        tops.push_back(total);
++        total += boxes.back().h;
++    }
++    const float view = l.bottom - l.y;
++    const float room = std::max(0.0f, total - view);
++    float scroll = 0;
++    if (lv) {
++        max_scroll = room;
++        if (lv->follow && lv->sel < (int)r.size()) {  // the selection in view, with a little of the rows around it
++            const float a = tops[lv->sel] - l.row_h, b = tops[lv->sel] + boxes[lv->sel].h + l.row_h / 2;
++            if (a < lv->scroll) lv->scroll = a;
++            if (b > lv->scroll + view) lv->scroll = b - view;
++        }
++        scroll = lv->scroll = std::clamp(lv->scroll, 0.0f, max_scroll);
++    }
++    row_hits.assign(r.size(), {});
++    const SDL_Rect clip{0, (int)l.y, ow, (int)view};
++    SDL_SetRenderClipRect(ren, &clip);
++    for (int i = 0; i < (int)r.size(); i++) {
++        const Row &row = r[i];
++        const RowBox &b = boxes[i];
++        const float y = l.y + tops[i] - scroll, right = l.x + l.w;
++        row_hits[i] = {y, b.h, right, right};
++        if (y + b.h < l.y || y > l.bottom) continue;
++        if (row.kind == SECTION) {
++            if (row.label.empty()) continue;
++            const Text &t = text(b.label[0], b.label_px, dim, true);
++            const float ty = y + b.h - 8 * k - t.h;
++            put(t, l.x, ty);
++            fill(l.x + t.w + 10 * k, std::round(ty + t.h / 2.0f), l.w - t.w - 10 * k, std::max(1.0f, std::round(k * 0.75f)), {255, 255, 255, 26});
++            continue;
++        }
++        if (row.kind == TEXT) {
++            float cy = y + 6 * k;
++            for (const auto &line : b.label) {
++                put(text(line, b.label_px, grey), l.x, cy);
++                cy += b.label_px * 1.35f;
++            }
++            continue;
++        }
++        const bool can = selectable(row), chosen = i == sel && can;
++        const float rh = b.h - 2 * k;  // (a hair between two rows)
++        if (chosen) {
++            rrect(l.x - 12 * k, y, l.w + 24 * k, rh, 6 * k, {255, 255, 255, 30});
++            rrect(l.x - 12 * k, y, 4 * k, rh, 2 * k, accent);
++        }
++        const float lh = b.label_px * 1.3f;
++        const float content = b.label.size() * lh + (b.value_below ? b.value_px * 1.35f : 0);
++        float cy = y + (rh - content) / 2;
++        // the value's end: left of the switch or of the mark of a row that opens a page
++        float vr = right;
++        if (row.sw >= 0) vr -= (kSwitchW + 10) * k;
++        if (row.opens != NONE) vr -= 18 * k;
++        const SDL_Color vc = row.kind == INFO || !can ? grey : chosen ? accent : row.sw == 0 ? grey : value_col;
++        auto value_at = [&](float mid) {  // the value, and what goes with it, centred on that line
++            if (!b.value.empty()) {
++                const Text &vt = text(b.value, b.value_px, vc, false);
++                put(vt, vr - vt.w, mid - vt.h / 2.0f);
++                row_hits[i].vx0 = vr - vt.w;
++                row_hits[i].vx1 = vr;
++            }
++            if (row.sw >= 0) {
++                const float sw = kSwitchW * k, sh = kSwitchH * k, sx = right - sw, sy = std::round(mid - sh / 2);
++                rrect(sx, sy, sw, sh, sh / 2, row.sw ? accent : SDL_Color{70, 78, 96, 255});
++                const float d = sh - 4 * k;
++                rrect(row.sw ? sx + sw - d - 2 * k : sx + 2 * k, sy + 2 * k, d, d, d / 2, white);
++                row_hits[i].vx0 = row_hits[i].vx1 = right;  // (a click anywhere on the row flips it)
++            }
++            if (row.opens != NONE) {
++                const Text &at = text("›", 18 * k, chosen ? accent : dim, false);
++                put(at, right - at.w, mid - at.h / 2.0f - 1 * k);
++            }
++        };
++        for (const auto &line : b.label) {
++            const Text &lt = text(line, b.label_px, row.kind == INFO || !can ? soft : white, false);
++            put(lt, l.x, cy + (lh - lt.h) / 2);
++            if (!b.value_below && &line == &b.label.front()) value_at(cy + lh / 2);
++            cy += lh;
++        }
++        if (b.value_below) value_at(cy + b.value_px * 1.35f / 2);
++    }
++    SDL_SetRenderClipRect(ren, nullptr);
++    {  // rows going on above or below fade out at that edge
++        const SDL_Color panel{14, 20, 38, 255};
++        if (scroll > 0.5f) vfade(l.x - 12 * k, l.y, l.w + 24 * k, 14 * k, panel, 0.96f, 0);
++        if (scroll < room - 0.5f) vfade(l.x - 12 * k, l.bottom - 22 * k, l.w + 24 * k, 22 * k, panel, 0, 0.96f);
++    }
++    if (room > 0) {  // where the page is scrolled to, at the right edge
++        const float bh = std::max(view * view / total, 24 * k), by = l.y + (view - bh) * scroll / room;
++        rrect(l.x + l.w + 16 * k, by, 3 * k, bh, 1.5f * k, {255, 255, 255, 70});
++    }
++    // the chosen row's note
++    {
++        const std::string &note = lv ? (sel >= 0 && sel < (int)r.size() ? r[sel].note : std::string())
++                                     : (msel >= 0 && msel < (int)m.size() ? m[msel].note : std::string());
++        rrect(l.x - 12 * k, l.help_y, l.w + 24 * k, l.help_h, 6 * k, {255, 255, 255, 14});
++        if (!note.empty()) {
++            const auto &lines = wrapped(note, 12 * k, false, l.w);
++            const float lh = 16 * k, n = std::min<size_t>(lines.size(), 3);
++            float cy = l.help_y + (l.help_h - n * lh) / 2;
++            for (size_t i = 0; i < (size_t)n; i++) {
++                const Text &t = text(i == 2 && lines.size() > 3 ? lines[i] + " …" : lines[i], 12 * k, grey);
++                put(t, l.x, cy + (lh - t.h) / 2);
++                cy += lh;
++            }
++        }
++    }
++    // the keys
++    if (touch::enabled()) {
++        const Text &ht = text("Drag to scroll   ·   tap ‹ or › to change a value", 12 * k, grey);
++        put(ht, l.x, l.foot_y - ht.h / 2.0f);
++    } else {
++        static const bool force_pad = getenv("RECOMP_MENU_PAD") != nullptr;  // (tests: a gamepad's hints without one)
++        const bool padk = pad_hints || force_pad;
++        float x = l.x - 12 * k;
++        x = keycap(x, l.foot_y, "", 1, "Choose", k);
++        x = keycap(x, l.foot_y, "", 2, "Change", k);
++        x = keycap(x, l.foot_y, padk ? pad_label(pad_confirm_button()) : "Enter", 0, "Select", k);
++        keycap(x, l.foot_y, padk ? pad_label(pad_back_button()) : "Esc", 0, list_focus ? "Resume" : "Back", k);
++    }
++    if (SDL_GetTicks() < toast_until) {
++        const Text &tt = text(toast, 15 * k, white, true);
++        const float ty = l.bottom - tt.h - 14 * k, tx = std::max(l.x, l.x + (l.w - tt.w) / 2);
++        rrect(tx - 14 * k, ty - 6 * k, tt.w + 28 * k, tt.h + 12 * k, 6 * k, {40, 120, 70, 240});
++        put(tt, tx, ty);
++    }
++}
++
+ }  // namespace
+ 
++
+ void toggle() {
+     open_ = !open_;
+     stack.clear();
+@@ -969,6 +1418,7 @@ bool keyboard_open() { return kb_open; }
+ bool handle_event(const SDL_Event &ev) {
+     if (kb_open) return kb_event(ev);
+     const bool key = ev.type == SDL_EVENT_KEY_DOWN, pad = ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN;
++    if (key || pad) pad_hints = pad;
+     if ((key && ev.key.scancode == SDL_SCANCODE_ESCAPE) || (pad && ev.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE)) {
+         if (open_) pop();
+         else toggle();
+@@ -979,9 +1429,10 @@ bool handle_event(const SDL_Event &ev) {
+         switch (ev.key.scancode) {
+         case SDL_SCANCODE_UP: move(-1); break;
+         case SDL_SCANCODE_DOWN: move(1); break;
+-        case SDL_SCANCODE_LEFT: act(-1); break;
+-        case SDL_SCANCODE_RIGHT: act(1); break;
++        case SDL_SCANCODE_LEFT: side(-1, ev.key.repeat); break;
++        case SDL_SCANCODE_RIGHT: side(1, ev.key.repeat); break;
+         case SDL_SCANCODE_RETURN:
++        case SDL_SCANCODE_KP_ENTER:
+         case SDL_SCANCODE_SPACE:
+         case SDL_SCANCODE_X: act(0); break;
+         case SDL_SCANCODE_BACKSPACE:
+@@ -994,8 +1445,8 @@ bool handle_event(const SDL_Event &ev) {
+         const int b = ev.gbutton.button;
+         if (b == SDL_GAMEPAD_BUTTON_DPAD_UP) move(-1);
+         else if (b == SDL_GAMEPAD_BUTTON_DPAD_DOWN) move(1);
+-        else if (b == SDL_GAMEPAD_BUTTON_DPAD_LEFT) act(-1);
+-        else if (b == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) act(1);
++        else if (b == SDL_GAMEPAD_BUTTON_DPAD_LEFT) side(-1, false);
++        else if (b == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) side(1, false);
+         else if (b == pad_confirm_button()) act(0);
+         else if (b == pad_back_button() || b == SDL_GAMEPAD_BUTTON_START) pop();
+         return true;
+@@ -1016,13 +1467,17 @@ bool handle_event(const SDL_Event &ev) {
+         (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN && ev.button.windowID != SDL_GetWindowID(win)))
+         return true;  // the bottom screen's window, when the screens have separate windows
+     if (ev.type == SDL_EVENT_MOUSE_WHEEL) {
+-        stack.back().follow = false;
+-        stack.back().scroll = std::clamp(stack.back().scroll - ev.wheel.y * layout().row_h, 0.0f, max_scroll);
++        if (stack.size() > 1) {
++            stack.back().follow = false;
++            stack.back().scroll = std::clamp(stack.back().scroll - ev.wheel.y * layout().row_h, 0.0f, max_scroll);
++        }
+         return true;
+     }
+     if (ev.type == SDL_EVENT_MOUSE_MOTION) {
+-        const float d = SDL_GetWindowPixelDensity(win);
+-        if (const int i = row_at(ev.motion.x * d, ev.motion.y * d); i >= 0 && i != stack.back().sel) {
++        // the row under the pointer is chosen: of the open page, or of the list of pages while it is in use
++        const float d = SDL_GetWindowPixelDensity(win), mx = ev.motion.x * d, my = ev.motion.y * d;
++        const int i = stack.size() > 1 ? row_at(mx, my) : left_at(mx, my);
++        if (i >= 0 && i != stack.back().sel) {
+             stack.back().sel = i;
+             stack.back().follow = false;
+         }
+@@ -1036,6 +1491,7 @@ bool handle_event(const SDL_Event &ev) {
+     return ev.type == SDL_EVENT_KEY_UP || ev.type == SDL_EVENT_GAMEPAD_BUTTON_UP || ev.type == SDL_EVENT_MOUSE_BUTTON_UP;
+ }
+ 
++
+ void update() {
+     swkbd::Request r;
+     if (swkbd::pending(&r) && (!kb_open || r.serial != kb.serial)) {
+@@ -1063,9 +1519,11 @@ void update() {
+         return;
+     }
+     if (now < next) return;
++    const bool held = next != 0;
+     next = now + (next ? 120 : 350);
++    pad_hints = true;
+     if (std::abs(ay) >= std::abs(ax)) move(ay > 0 ? 1 : -1);
+-    else act(ax > 0 ? 1 : -1);
++    else side(ax > 0 ? 1 : -1, held);
+ }
+ 
+ void draw() {
+@@ -1081,9 +1539,9 @@ void draw() {
+     if (s.show_fps) {
+         char f[32];
+         snprintf(f, sizeof f, "%.0f fps", fps);
+-        const Text &t = text(f, 13 * l.k, white, true);
+-        fill(8 * l.k, 8 * l.k, t.w + 12 * l.k, t.h + 6 * l.k, {0, 0, 0, 150});
+-        put(t, 14 * l.k, 11 * l.k);
++        const Text &t = text(f, 13 * l.ok, white, true);
++        fill(8 * l.ok, 8 * l.ok, t.w + 12 * l.ok, t.h + 6 * l.ok, {0, 0, 0, 150});
++        put(t, 14 * l.ok, 11 * l.ok);
+     }
+     if (kb_open) kb_draw();
+     // a reminder when the game's own keyboard comes up (profile "keyboard"): the Mac's keyboard types into it
+@@ -1091,108 +1549,23 @@ void draw() {
+     if (!frontend_typing()) typing_since = 0;
+     else if (!typing_since) typing_since = SDL_GetTicks();
+     if (typing_since && SDL_GetTicks() - typing_since < 5000 && !kb_open && !open_) {
+-        const Text &t = text("Type with your keyboard   ·   Return confirms", 14 * l.k, white, true);
++        const Text &t = text("Type with your keyboard   ·   Return confirms", 14 * l.ok, white, true);
+         int ow, oh;
+         SDL_GetCurrentRenderOutputSize(ren, &ow, &oh);
+-        fill((ow - t.w) / 2 - 14 * l.k, 12 * l.k, t.w + 28 * l.k, t.h + 12 * l.k, {20, 22, 30, 215});
+-        put(t, (ow - t.w) / 2, 18 * l.k);
++        fill((ow - t.w) / 2 - 14 * l.ok, 12 * l.ok, t.w + 28 * l.ok, t.h + 12 * l.ok, {20, 22, 30, 215});
++        put(t, (ow - t.w) / 2, 18 * l.ok);
+     }
+     {  // a short notice (quick saves), along the top
+         std::lock_guard<std::mutex> g(notice_m);
+         if (!notice_text.empty() && SDL_GetTicks() < notice_until && !open_) {
+-            const Text &t = text(notice_text, 15 * l.k, white, true);
++            const Text &t = text(notice_text, 15 * l.ok, white, true);
+             int ow, oh;
+             SDL_GetCurrentRenderOutputSize(ren, &ow, &oh);
+-            fill((ow - t.w) / 2 - 14 * l.k, 12 * l.k, t.w + 28 * l.k, t.h + 12 * l.k, {20, 22, 30, 215});
+-            put(t, (ow - t.w) / 2, 18 * l.k);
+-        }
+-    }
+-    if (open_) {
+-        int ow, oh;
+-        SDL_GetCurrentRenderOutputSize(ren, &ow, &oh);
+-        fill(0, 0, ow, oh, {10, 12, 18, 228});
+-        const Page p = stack.back().page;
+-        auto r = rows(p);
+-        const Text &tt = text(title(p), 28 * l.k, white, true);
+-        put(tt, l.x, l.top);
+-        if (touch::enabled()) {  // (the whole title line is the button)
+-            const Text &t = text(stack.size() > 1 ? "‹ Back" : "Close", 19 * l.k, accent, true);
+-            put(t, l.x + l.w - t.w, l.top + (tt.h - t.h) / 2);
+-        } else if (stack.size() > 1) {
+-            const Text &t = text(g_game.name, 14 * l.k, grey);
+-            put(t, l.x + l.w - t.w, l.top + 12 * l.k);
+-        }
+-        // the rows, scrolled when the page is longer than the room it has
+-        Level &lv = stack.back();
+-        std::vector<RowBox> boxes;
+-        std::vector<float> tops;
+-        float total = 0;
+-        for (int i = 0; i < (int)r.size(); i++) {
+-            boxes.push_back(measure(r[i], l, i == lv.sel && selectable(r[i])));
+-            tops.push_back(total);
+-            total += boxes.back().h;
+-        }
+-        const float view = l.bottom - l.y;
+-        max_scroll = std::max(0.0f, total - view);
+-        if (lv.follow && lv.sel < (int)r.size()) {  // the selection in view, with a little of the rows around it
+-            const float a = tops[lv.sel] - l.row_h / 2, b = tops[lv.sel] + boxes[lv.sel].h + l.row_h / 2;
+-            if (a < lv.scroll) lv.scroll = a;
+-            if (b > lv.scroll + view) lv.scroll = b - view;
+-        }
+-        lv.scroll = std::clamp(lv.scroll, 0.0f, max_scroll);
+-        row_hits.assign(r.size(), {});
+-        const SDL_Rect clip{0, (int)(l.y - 4 * l.k), ow, (int)(view + 4 * l.k)};
+-        SDL_SetRenderClipRect(ren, &clip);
+-        for (int i = 0; i < (int)r.size(); i++) {
+-            const Row &row = r[i];
+-            const RowBox &b = boxes[i];
+-            const float y = l.y + tops[i] - lv.scroll;
+-            row_hits[i] = {y, b.h, l.x + l.w, l.x + l.w};
+-            if (y + b.h < l.y - 4 * l.k || y > l.bottom) continue;
+-            const bool sel = i == lv.sel && selectable(row);
+-            if (sel) fill(l.x - 10 * l.k, y, l.w + 20 * l.k, b.h - 4 * l.k, {255, 255, 255, 34});
+-            if (sel) fill(l.x - 10 * l.k, y, 4 * l.k, b.h - 4 * l.k, accent);
+-            const float lh = b.label_px * 1.3f;
+-            const float content = b.label.size() * lh + (b.value_below ? 17 * l.k * 1.35f : 0) + b.note.size() * 13 * l.k * 1.3f;
+-            float cy = y + (b.h - 4 * l.k - content) / 2;
+-            for (const auto &line : b.label) {
+-                const Text &lt = text(line, b.label_px, row.header ? grey : white, row.header);
+-                put(lt, l.x, cy + (lh - lt.h) / 2);
+-                if (!b.value.empty() && !b.value_below && &line == &b.label.front()) {
+-                    const Text &vt = text(b.value, 17 * l.k, row.change ? accent : grey, false);
+-                    put(vt, l.x + l.w - vt.w, cy + (lh - vt.h) / 2);
+-                    row_hits[i].vx0 = l.x + l.w - vt.w;
+-                }
+-                cy += lh;
+-            }
+-            if (!b.value.empty() && b.value_below) {
+-                const Text &vt = text(b.value, 17 * l.k, row.change ? accent : grey, false);
+-                put(vt, l.x + l.w - vt.w, cy);
+-                row_hits[i].vx0 = l.x + l.w - vt.w;
+-                cy += 17 * l.k * 1.35f;
+-            }
+-            for (const auto &line : b.note) {
+-                put(text(line, 13 * l.k, grey), l.x, cy);
+-                cy += 13 * l.k * 1.3f;
+-            }
+-        }
+-        SDL_SetRenderClipRect(ren, nullptr);
+-        if (max_scroll > 0) {  // where the page is scrolled to, at the right edge
+-            const float bh = std::max(view * view / total, 24 * l.k), by = l.y + (view - bh) * lv.scroll / max_scroll;
+-            fill(std::min(l.x + l.w + 16 * l.k, ow - 6 * l.k), by, 3 * l.k, bh, {255, 255, 255, 70});
+-        }
+-        const char *hint = touch::enabled() ? "Drag to scroll   ·   tap ‹ or › to change a value"
+-                                            : "↑↓ choose   ←→ change   Return select   Esc back";
+-        const Text &ht = text(hint, 13 * l.k, grey);
+-        const float hint_y = touch::enabled() ? l.bottom + (30 * l.k - ht.h) / 2 : l.bottom + 70 * l.k - 34 * l.k;
+-        put(ht, (ow - ht.w) / 2, hint_y);
+-        if (SDL_GetTicks() < toast_until) {
+-            const Text &tt = text(toast, 16 * l.k, white, true);
+-            const float ty = l.bottom - tt.h - 24 * l.k;
+-            fill((ow - tt.w) / 2 - 14 * l.k, ty - 6 * l.k, tt.w + 28 * l.k, tt.h + 12 * l.k, {40, 120, 70, 230});
+-            put(tt, (ow - tt.w) / 2, ty);
++            fill((ow - t.w) / 2 - 14 * l.ok, 12 * l.ok, t.w + 28 * l.ok, t.h + 12 * l.ok, {20, 22, 30, 215});
++            put(t, (ow - t.w) / 2, 18 * l.ok);
+         }
+     }
++    if (open_) draw_menu();
+     SDL_SetRenderLogicalPresentation(ren, lw, lh, mode);
+ }
+ 
