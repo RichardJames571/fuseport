@@ -1,0 +1,2215 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index 674dcaa..da55be2 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -326,6 +326,9 @@ static void drop_screen_tex(ScreenTex &t) {
+     t = ScreenTex{};
+ }
+ static ScreenTex hi_top, hi_bottom, hi_bottom2;
++// frame generation: the frame is shown from one of its own textures, so the top screen's new image is not copied into
++// hi_top (fg_skip_copy, set around upload_screen); hi_top_stale: hi_top does not hold the image shown_ver says
++static bool fg_skip_copy, hi_top_stale;
+ static SDL_Texture *tex_bottom2;
+ static u64 shown_ver[2];  // display image versions already uploaded (per screen)
+ // the bottom screen's picture: how much of it the game drew (alpha of its render target, sampled on a grid);
+@@ -877,7 +880,12 @@ static SDL_Texture *upload_screen(SDL_Renderer *r, int screen, ScreenTex &hires,
+             hires.w = si.w;
+             hires.h = si.h;
+         }
++        if (screen == 0 && fg_skip_copy && hires.image) {
++            hi_top_stale = true;
++            return;
++        }
+         if (!hires.image || !si.copy_to(hires.image)) update_screen_tex(hires.tex, img, si.w, si.h, pitch);
++        if (screen == 0) hi_top_stale = false;
+     });
+     static u32 last_fb;
+     if (screen == 0) {  // a new image: the game's fps (and after how many VBlanks it came, for the stats)
+@@ -900,6 +908,92 @@ static SDL_Texture *upload_screen(SDL_Renderer *r, int screen, ScreenTex &hires,
+     return native;
+ }
+ 
++// Frame generation (gpu::framegen_mult() pictures per game frame): two sets of textures like the top screen's, which
++// the GPU backend fills with each new frame's pictures (the in-between ones, then the frame itself).
++static ScreenTex fg_tex[2][8];
++static int fg_tex_n;  // textures per set (0: none)
++static SDL_Texture *fg_last_top;  // the picture last shown from them (null: none, or they are gone)
++static int fg_backoff;  // pictures per frame taken off because the GPU could not keep up (fg_tick)
++static std::chrono::steady_clock::time_point fg_backoff_at;  // when the last one was (tried again five minutes later)
++static bool fg_inbetween;  // an in-between picture is being drawn (frontend_inbetween)
++bool frontend_inbetween() { return fg_inbetween; }
++static u64 fg_presented;
++static void fg_drop_textures() {
++    if (!fg_tex_n) return;
++    gpu::fg_set_images(nullptr, 0, 0, 0);  // (returns once nothing is written into them any more)
++    for (auto &set : fg_tex)
++        for (ScreenTex &t : set)
++            if (t.tex || t.image) drop_screen_tex(t);
++    fg_tex_n = 0;
++    fg_last_top = nullptr;
++}
++// makes them (again when the top screen's texture changed); false: not possible now
++static bool fg_textures(int n) {
++#ifdef __APPLE__
++    return false;
++#else
++    if (!hi_top.tex || !hi_top.image || window2 || n < 2 || n > 8) {
++        fg_drop_textures();
++        return false;
++    }
++    if (fg_tex_n == n && fg_tex[0][0].w == hi_top.w && fg_tex[0][0].h == hi_top.h) return true;
++    static u64 failed_at = ~0ull;  // (making them failed: tried again ten seconds later)
++    if (failed_at != ~0ull && frame_count - failed_at < 600) return false;
++    failed_at = ~0ull;
++    fg_drop_textures();
++    fg_tex_n = n;
++    u64 images[16] = {};
++    for (int k = 0; k < 2; k++)
++        for (int i = 0; i < n; i++) {
++            ScreenTex &t = fg_tex[k][i];
++            if ((t.image = gpu::present_image_create(hi_top.w, hi_top.h))) {
++                SDL_PropertiesID pr = SDL_CreateProperties();
++                SDL_SetNumberProperty(pr, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, SDL_PIXELFORMAT_ABGR8888);
++                SDL_SetNumberProperty(pr, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STATIC);
++                SDL_SetNumberProperty(pr, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, hi_top.w);
++                SDL_SetNumberProperty(pr, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, hi_top.h);
++                SDL_SetNumberProperty(pr, SDL_PROP_TEXTURE_CREATE_VULKAN_TEXTURE_NUMBER, (Sint64)t.image);
++                t.tex = SDL_CreateTextureWithProperties(renderer, pr);
++                SDL_DestroyProperties(pr);
++            }
++            if (!t.tex) {
++                fg_drop_textures();
++                failed_at = frame_count;
++                LOG("frontend: no textures for %d pictures per frame (%dx%d): smooth motion is off for now\n", n, hi_top.w, hi_top.h);
++                return false;
++            }
++            SDL_SetTextureBlendMode(t.tex, SDL_BLENDMODE_NONE);
++            t.w = hi_top.w;
++            t.h = hi_top.h;
++            images[k * n + i] = t.image;
++        }
++    gpu::fg_set_images(images, n, hi_top.w, hi_top.h);
++    return true;
++#endif
++}
++// the set a picture's texture is in (-1: not one of them)
++static int fg_set_of(const SDL_Texture *t) {
++    for (int k = 0; k < 2; k++)
++        for (int i = 0; i < fg_tex_n; i++)
++            if (t && fg_tex[k][i].tex == t) return k;
++    return -1;
++}
++// Picture idx of the top screen's image the game has swapped to (have: the image version the UI has, 0: any):
++// gpu::gen_picture's answer; 2: *tex is the texture that holds it; 4: the image is one to hold back.
++static int fg_picture(int idx, u64 have, SDL_Texture **tex, u64 *key = nullptr, int *last_set = nullptr) {
++    if (key) *key = 0;
++    if (last_set) *last_set = -1;
++    if (!fg_tex_n || idx < 0 || idx >= fg_tex_n) return 0;
++    kernel::FramebufferInfo f = kernel::gsp_framebuffer(0);
++    const u32 fb = f.valid ? mem::vaddr_to_paddr(f.addr_left) : 0;
++    if (!fb) return 0;
++    int set = 0;
++    const int r = gpu::gen_picture(fb, f.stride, 400, have, idx, &set, key);
++    if (r == 2) *tex = fg_tex[set & 1][idx].tex;
++    if (r == 4 && last_set) *last_set = set & 1;  // (4: the set written last)
++    return r;
++}
++
+ // RECOMP_WINSHOT="f1,f2,...": the whole window (menu included) as <prefix>_<frame>.ppm, for tests
+ std::atomic<int> g_winshot_request;  // RECOMP_LIVE's WINSHOT: the window at the next present
+ static void write_window_shot(SDL_Renderer *r, const char *prefix) {
+@@ -1384,26 +1478,70 @@ static bool shot_due(u64 n) {
+     return winshot && (std::string(",") + winshot + ",").find("," + std::to_string(n) + ",") != std::string::npos;
+ }
+ 
+-static void present() {
++// gen >= 0 (frame generation): the window drawn once more with the top screen's in-between picture `gen` instead of a
++// new image, everything else as it was last drawn; not a frame of the game's (no counting, no captures). Returns
++// upload_gen's answer for it (2: presented); for the frame itself (gen < 0), 2.
++static int present(int gen = -1, SDL_Texture *top_over = nullptr) {
+     static u32 top[400 * 240], bottom[320 * 240];
+     // faster than the 3DS: draw at most every 12 ms (a display shows no more), except the frames being captured
+     static auto last_drawn = steady_clock::now();
++    static SDL_Texture *last_bottom;
+     const auto t = steady_clock::now();
+-    if (g_settings.speed > 100 && t - last_drawn < milliseconds(12) && !shot_due(frame_count + 1)) {
++    if (gen < 0 && g_settings.speed > 100 && t - last_drawn < milliseconds(12) && !shot_due(frame_count + 1)) {
+         frame_count++;
+         g_frame = frame_count;
+-        return;
+-    }
+-    last_drawn = t;
+-    SDL_Texture *t_top = upload_screen(renderer, 0, hi_top, tex_top, top);
+-    SDL_Texture *t_bottom = window2 ? upload_screen(renderer2, 1, hi_bottom2, tex_bottom2, bottom)
+-                                    : upload_screen(renderer, 1, hi_bottom, tex_bottom, bottom);
+-    gpu::present_images_done();
+-    {
++        return 2;
++    }
++    // (gen == -2, frame generation: only gets the frame's images ready, ahead of its time; the next call draws them)
++    static SDL_Texture *ready_top, *ready_bottom;
++    static bool ready;
++    SDL_Texture *t_top, *t_bottom;
++    if (gen >= 0) {
++        if (window2 || !last_bottom) return 0;
++        if (const int r = fg_picture(gen, 0, &t_top); r != 2) return r;
++        t_bottom = last_bottom;
++        fg_last_top = t_top;
++        fg_presented++;
++        fg_inbetween = true;
++    } else if (ready && gen == -1) {
++        ready = false;
++        last_drawn = t;
++        t_top = ready_top;
++        t_bottom = ready_bottom;
++    } else {
++        last_drawn = t;
++        // (frame generation: the frame itself from its texture when it is there, without the copy into hi_top)
++        SDL_Texture *fg_frame = nullptr;
++        int fg_written = -1;
++        const int fg_got = fg_picture(fg_tex_n - 1, 0, &fg_frame, nullptr, &fg_written);
++        if (fg_got != 2) fg_frame = nullptr;
++        // (an image with draws left out, which the backend holds back for a few frames: what is on screen stays, when
++        // that is a picture of the set written last, which the backend then leaves alone: the next goes in the other)
++        const bool fg_hold = fg_got == 4 && hi_top_stale && fg_last_top && fg_set_of(fg_last_top) == fg_written;
++        if (!fg_frame && hi_top_stale && !fg_hold) shown_ver[0] = 0;  // (hi_top is needed again: its image is copied after all)
++        fg_skip_copy = fg_frame != nullptr;
++        t_top = upload_screen(renderer, 0, hi_top, tex_top, top);
++        fg_skip_copy = false;
++        if (fg_frame && t_top == hi_top.tex) t_top = fg_frame;
++        else if (fg_hold && hi_top_stale && t_top == hi_top.tex) t_top = fg_last_top;
++        t_bottom = window2 ? upload_screen(renderer2, 1, hi_bottom2, tex_bottom2, bottom)
++                           : upload_screen(renderer, 1, hi_bottom, tex_bottom, bottom);
++        last_bottom = window2 ? nullptr : t_bottom;
++        gpu::present_images_done();
+         const double ms = std::chrono::duration<double, std::milli>(steady_clock::now() - t).count();
+         ui_times.get += ms;
+         ui_times.get_max = std::max(ui_times.get_max, ms);
+         ui_times.frames++;
++        if (gen == -2) {
++            ready_top = t_top;
++            ready_bottom = t_bottom;
++            ready = true;
++            return 2;
++        }
++    }
++    if (gen == -1) {  // (top_over, frame generation: an in-between picture is due with this present, not the frame yet)
++        if (top_over) t_top = top_over;
++        fg_last_top = t_top != hi_top.tex && t_top != tex_top ? t_top : nullptr;
+     }
+     if (window2) {
+         SDL_SetRenderDrawColor(renderer2, 0, 0, 0, 255);
+@@ -1418,7 +1556,7 @@ static void present() {
+     }
+     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+     SDL_RenderClear(renderer);
+-    place_screens();
++    if (gen < 0) place_screens();  // (an in-between picture: as the frame before it was placed; fades step per frame)
+     const Placement &pl = placement;
+     const float f = present_factor();
+     gpu::set_key_black_bottom(onescreen::active());
+@@ -1562,6 +1700,13 @@ static void present() {
+     onescreen::draw(renderer, t_bottom, f);
+     if (touch::enabled() && !menu::is_open() && !menu::keyboard_open()) touch::draw();
+     menu::draw();
++    if (gen >= 0) {
++        static const bool shots = getenv("RECOMP_FRAMEGEN_WINSHOT") != nullptr;  // (tests: windowg<n>_<frame>.ppm)
++        if (shots) write_window_shot(renderer, ("windowg" + std::to_string(gen)).c_str());
++        present_renderer(renderer);
++        fg_inbetween = false;
++        return 2;
++    }
+     write_window_shot(renderer, "window");
+     present_renderer(renderer);
+     frame_count++;
+@@ -1597,6 +1742,7 @@ static void present() {
+         write_ppm((g_screens_shot + "_bottom.ppm").c_str(), bottom, 320, 240);
+         g_screens_shot.clear();
+     }
++    return 2;
+ }
+ 
+ // scripted input for testing: RECOMP_INPUT="frame:BUTTONS:duration,..." (BUTTONS like A+START; T@x/y touches
+@@ -2033,6 +2179,144 @@ void watch_init();
+ void watch_report();
+ void watch_poll();
+ 
++// Frame generation: pictures per game frame wanted now (1: off). RECOMP_FRAMEGEN decides alone when set (tests);
++// else the "Smooth motion" setting, never more than the window's display shows, less what fg_tick took off.
++static int fg_wanted_mult() {
++    static const int env = gpu::framegen_env();
++    if (env) return env < 2 ? 1 : std::min(env, 8);
++    static const char *test_setting = getenv("RECOMP_SMOOTH");  // (tests: in place of the setting, which stays as it is)
++    const int smooth = test_setting ? atoi(test_setting) : g_settings.smooth;
++    static int last_setting = -1;
++    if (smooth != last_setting) {
++        last_setting = smooth;
++        fg_backoff = 0;
++    }
++    if (fg_backoff && steady_clock::now() - fg_backoff_at > std::chrono::minutes(5)) fg_backoff = 0;
++    if ((smooth != 1 && smooth != 2 && smooth != 4) || g_settings.speed != 100 || kernel::deterministic() || window2 || !gpu::framegen_possible()) return 1;
++    static int hz = 60;
++    static u64 checked = ~0ull;
++    if (frame_count / 60 != checked) {
++        checked = frame_count / 60;
++        const SDL_DisplayID d = SDL_GetDisplayForWindow(window);
++        const SDL_DisplayMode *m = d ? SDL_GetCurrentDisplayMode(d) : nullptr;
++        hz = m && m->refresh_rate > 1 ? (int)(m->refresh_rate + 0.5f) : 60;
++        static const char *test_hz = getenv("RECOMP_FRAMEGEN_HZ");  // (tests: as if the display had this rate)
++        if (test_hz) hz = atoi(test_hz);
++    }
++    // (the display must show that many pictures in a frame's time: 60 to 100 Hz: 1; 120 to 165: 2; 180: 3; 240 on: 4)
++    const int by_display = hz >= 236 ? 4 : hz >= 177 ? 3 : hz >= 118 ? 2 : 1;
++    const int n = (smooth == 1 ? by_display : std::min(smooth, by_display)) - fg_backoff;
++    return n < 2 ? 1 : n;
++}
++static void fg_wait_until(steady_clock::time_point until) {
++    for (;;) {
++        const auto n = steady_clock::now();
++        if (n >= until) return;
++        if (until - n > milliseconds(2))
++            platform::sleep_ns((u64)std::chrono::duration_cast<nanoseconds>(until - n - milliseconds(2)).count());
++        else
++            std::this_thread::yield();
++    }
++}
++// One VBlank of frame generation (n pictures per game frame; key: the version of the top screen's image the game has
++// swapped to). A new image starts a schedule: picture i (the in-between ones, then the frame itself) is due i/n of a
++// frame apart, a frame being one VBlank, or two when the game's frames have been coming two VBlanks apart (30 fps
++// scenes: the pictures are spread over both). Each VBlank shows the pictures due before the next one: all but the
++// last in passes of their own, the last one with the VBlank's own present (which counts the frame, draws the menu...).
++// So a frame is seen (n-1)/n of its period later than without. A picture the GPU has not finished is left out.
++// behind: this VBlank came late (a hitch; with vsync on a display showing exactly n pictures per frame the presents
++// fill the whole VBlank, so nothing would ever win the time back): its pictures are shown at once, in the VBlank's
++// own present only, until the VBlanks are on time again.
++static void fg_tick(int n, u64 key, nanoseconds frame, bool det, bool behind) {
++    static u64 s_key;
++    static steady_clock::time_point s_t0;
++    static int s_gap = 1, s_next = 0, s_n = 0;
++    static u32 since, gaps[2] = {1, 1};
++    static u64 n_shown, n_none, n_late, n_frames, n_behind, ticks;
++    static double late_sum, late_max;
++    const auto tick0 = steady_clock::now();
++    since++;
++    if (key != s_key || n != s_n) {
++        gaps[1] = gaps[0];
++        gaps[0] = since;
++        since = 0;
++        s_key = key;
++        s_n = n;
++        s_t0 = tick0;
++        s_next = 0;
++        s_gap = gaps[0] == 2 && gaps[1] == 2 ? 2 : 1;
++    }
++    auto at = [&](int i) { return s_t0 + frame * (i * s_gap) / n; };
++    int last = s_next - 1;  // the last picture due in this VBlank
++    while (last + 1 < n && at(last + 1) < tick0 + frame - milliseconds(1)) last++;
++    auto count = [&](int got) {
++        n_shown += got == 2;
++        n_none += got == 1;
++        n_late += got == 3;
++    };
++    n_behind += behind;
++    for (int i = s_next; i < last && !behind; i++) {
++        if (!det) fg_wait_until(at(i));
++        const int got = present(i);
++        count(got);
++        static const char *trace = getenv("RECOMP_FRAMEGEN_TRACE");  // "from-to" (frames): each answer
++        if (trace) {
++            static const u64 t0 = strtoull(trace, nullptr, 10), t1 = strchr(trace, '-') ? strtoull(strchr(trace, '-') + 1, nullptr, 10) : t0;
++            if (frame_count >= t0 && frame_count <= t1)
++                LOG("[fg] frame %llu picture %d of %d (frames %d VBlanks apart): %d\n", (unsigned long long)frame_count, i, n, s_gap, got);
++        }
++    }
++    if (last >= s_next) present(-2);  // (the VBlank's images got ready ahead of the last picture's time)
++    SDL_Texture *over = nullptr;
++    if (last >= s_next && last < n - 1) {  // an in-between picture goes with the VBlank's present
++        const int got = fg_picture(last, 0, &over);
++        count(got);
++        if (got == 2) fg_presented++;
++        else over = fg_last_top;  // (not there: what is on screen stays)
++    } else if (last < s_next && s_next < n) {
++        over = fg_last_top;  // (nothing due yet, the frame's time has not come)
++    }
++    if (last >= s_next && !det && !behind) {
++        fg_wait_until(at(last));
++        if (last == n - 1) {
++            const double late = std::chrono::duration<double, std::milli>(steady_clock::now() - at(last)).count();
++            late_sum += late;
++            late_max = std::max(late_max, late);
++            n_frames++;
++        }
++    }
++    present(-1, over);
++    if (last >= s_next) s_next = last + 1;
++    // every two seconds: step down when the GPU cannot keep up (pictures not finished in time, or the frame late for
++    // its own time), try again after five minutes
++    static u64 n2_shown, n2_late, n2_frames;
++    static double late2_sum;
++    if (++ticks % 120 == 0) {
++        const u64 ds = n_shown - n2_shown, dl = n_late - n2_late, df = n_frames - n2_frames;
++        const double avg = df ? (late_sum - late2_sum) / df : 0;
++        static const bool env = gpu::framegen_env() != 0;
++        if (!env && !det && df > 30 && (dl * 10 > ds + dl || avg > 2.5)) {
++            fg_backoff++;
++            fg_backoff_at = steady_clock::now();  // (fg_wanted_mult tries the setting's number again five minutes on)
++            LOG("[fg] the GPU does not keep up with %d pictures per frame (%llu of %llu in-between pictures not finished in time, "
++                "the frame %.2f ms late on average): one less from now on\n",
++                n, (unsigned long long)dl, (unsigned long long)(ds + dl), avg);
++        }
++        n2_shown = n_shown, n2_late = n_late, n2_frames = n_frames, late2_sum = late_sum;
++    }
++    if (ticks % 600 == 0) {
++        static const bool stats = getenv("RECOMP_STATS") != nullptr;
++        if (stats)
++            LOG("[fg] frontend: %d pictures per frame (frames %d VBlanks apart now); in-between pictures shown %llu, not made %llu, "
++                "not finished in time %llu; the frame was ready %.2f ms after its time on average (max %.2f) over %llu frames; "
++                "%llu VBlanks came late\n",
++                n, s_gap, (unsigned long long)n_shown, (unsigned long long)n_none, (unsigned long long)n_late,
++                n_frames ? late_sum / n_frames : 0.0, late_max, (unsigned long long)n_frames, (unsigned long long)n_behind);
++        n_shown = n_none = n_late = n_frames = n_behind = n2_shown = n2_late = n2_frames = 0;
++        late_sum = late_max = late2_sum = 0;
++    }
++}
++
+ void frontend_run() {
+     parse_script();
+     watch_init();
+@@ -2069,8 +2353,10 @@ void frontend_run() {
+                 continue;
+             }
+         }
++        bool vb_behind = false;  // (frame generation: this VBlank came late, fg_tick)
+         if (!det) {
+             const u64 late = (u64)std::chrono::duration_cast<nanoseconds>(now - next_vblank).count();
++            vb_behind = late > 1500000;
+             kernel::gx_stats.vb_late_max = std::max(kernel::gx_stats.vb_late_max, late);
+             kernel::gx_stats.vb_late_n += late > 1000000;
+         }
+@@ -2341,7 +2627,22 @@ void frontend_run() {
+                 if (typing) SDL_StartTextInput(window);
+                 else if (!menu::keyboard_open()) SDL_StopTextInput(window);
+             }
+-            present();
++            // frame generation: a new frame's in-between pictures first, then the frame itself (fg_tick)
++            {
++                static const int fg_env = gpu::framegen_env();
++                int fgm = fg_wanted_mult();
++                if (fgm > 1 && !fg_textures(fgm)) fgm = 1;  // (no textures for the pictures: nothing is made either)
++                if (!fg_env) gpu::set_framegen(fgm);
++                u64 key = 0;
++                if (fgm <= 1) {
++                    fg_drop_textures();
++                    present();
++                } else if (SDL_Texture *none = nullptr; fg_picture(0, 0, &none, &key), !key) {
++                    present();
++                } else {
++                    fg_tick(fgm, key, frame, det, vb_behind);
++                }
++            }
+             static const char *peek = getenv("RECOMP_PEEK");
+             if (peek) {  // "addr[,addr...]" (hex): logs each word when it changes
+                 static std::vector<std::pair<u32, u32>> pk;
+diff --git a/runtime/frontend.h b/runtime/frontend.h
+index e555743..9767a75 100644
+--- a/runtime/frontend.h
++++ b/runtime/frontend.h
+@@ -3,6 +3,9 @@
+ 
+ void frontend_init();
+ void frontend_run();  // the host main thread's loop (window, input, GPU, presentation)
++// frame generation: the window is being drawn once more between two of the game's frames (what steps once per
++// frame, such as an overlay easing in, does not step)
++bool frontend_inbetween();
+ 
+ // 3DS buttons (the HID pad state's bits)
+ enum : uint32_t {
+diff --git a/runtime/gpu/hw.cpp b/runtime/gpu/hw.cpp
+index aad4339..9b19f81 100644
+--- a/runtime/gpu/hw.cpp
++++ b/runtime/gpu/hw.cpp
+@@ -2,6 +2,8 @@
+ // (metal.mm, Apple) and Vulkan (vulkan.cpp, RECOMP_VULKAN) register themselves by defining metal_backend() and
+ // vulkan_backend(); the weak definitions below stand in for the ones not built. Without a backend the software
+ // renderer draws everything.
++#include <atomic>
++#include <cstdlib>
+ #include <cstring>
+ 
+ #include "gpu/pica.h"
+@@ -9,6 +11,22 @@
+ namespace gpu {
+ 
+ const HwBackend *g_hw = nullptr;
++bool g_framegen = [] {
++    const char *e = getenv("RECOMP_FRAMEGEN");
++    return e && atoi(e) != 0;
++}();
++int g_framegen_mult = [] {
++    const char *e = getenv("RECOMP_FRAMEGEN");
++    const int n = e ? atoi(e) : 0;
++    return n < 1 ? 1 : n > 8 ? 8 : n;
++}();
++
++std::atomic<int> g_framegen_want{-1};
++void set_framegen(int n) { g_framegen_want.store(n < 2 ? 0 : n > 8 ? 8 : n, std::memory_order_relaxed); }
++int framegen_env() {
++    const char *e = getenv("RECOMP_FRAMEGEN");
++    return e ? atoi(e) : 0;
++}
+ 
+ __attribute__((weak)) const HwBackend *metal_backend() { return nullptr; }
+ __attribute__((weak)) const HwBackend *vulkan_backend() { return nullptr; }
+@@ -49,6 +67,13 @@ bool get_display_image_for(u32 fb_paddr, u32 stride, u32 lines, const u32 **rgba
+ u64 use_display_image(u32 fb_paddr, u32 stride, u32 lines, u64 have, const std::function<void(const ScreenImage &)> &fn) {
+     return g_hw ? g_hw->use_display_image(fb_paddr, stride, lines, have, fn) : 0;
+ }
++int gen_picture(u32 fb_paddr, u32 stride, u32 lines, u64 have, int idx, int *set, u64 *key) {
++    return g_hw && g_hw->gen_picture ? g_hw->gen_picture(fb_paddr, stride, lines, have, idx, set, key) : 0;
++}
++void fg_set_images(const u64 *images, int n, int w, int h) {
++    if (g_hw && g_hw->fg_set_images) g_hw->fg_set_images(images, n, w, h);
++}
++bool framegen_possible() { return g_hw && g_hw->gen_picture; }
+ namespace {
+ std::vector<std::string> present_exts;
+ }
+diff --git a/runtime/gpu/pica.h b/runtime/gpu/pica.h
+index d050238..4dab865 100644
+--- a/runtime/gpu/pica.h
++++ b/runtime/gpu/pica.h
+@@ -444,6 +444,10 @@ struct GpuVsJob {
+     const void *kernel;  // hw_vs_kernel()
+     u32 vids_off;        // first vertex id in MBatch::vids
+     VsParamsG p;
++    // frame generation (RECOMP_FRAMEGEN): what the draw reads (program, vertex arrays and index list in guest memory,
++    // vertex count), to find the same draw in the next frame; and whether it is drawn without a depth test (2D)
++    u64 fg_key = 0;
++    bool fg_2d = false;
+ };
+ constexpr u32 MIDX_CPU = 0x80000000u;  // index flag: MBatch::cverts, else the compute kernels' output
+ struct MSeg {
+@@ -538,6 +542,9 @@ struct HwBackend {
+     bool (*get_display_image_for)(u32 fb_paddr, u32 stride, u32 lines, const u32 **rgba, int *w, int *h);
+     u64 (*use_display_image)(u32 fb_paddr, u32 stride, u32 lines, u64 have, const std::function<void(const ScreenImage &)> &fn);
+     bool (*get_display_image)(int screen, const u32 **rgba, int *w, int *h);
++    // frame generation (may be null): see gpu_iface.h
++    int (*gen_picture)(u32 fb_paddr, u32 stride, u32 lines, u64 have, int idx, int *set, u64 *key);
++    void (*fg_set_images)(const u64 *images, int n, int w, int h);
+     void (*set_scale)(int s);
+     int (*scale)();
+     bool (*scale_is_auto)();
+@@ -562,6 +569,14 @@ const std::vector<std::string> &present_extensions();
+ const HwBackend *metal_backend();   // metal.mm (Apple)
+ const HwBackend *vulkan_backend();  // vulkan.cpp (RECOMP_VULKAN)
+ extern const HwBackend *g_hw;       // the active backend (null: the software renderer)
++// frame generation (RECOMP_FRAMEGEN=1, off by default): the Vulkan backend records each frame's draws and renders
++// in-between frames into its own targets (vulkan.cpp, "frame generation")
++extern bool g_framegen;
++// RECOMP_FRAMEGEN=2..8: pictures shown per game frame (the in-between ones are handed to the frontend with the
++// frame's display image); 1: in-between pictures only made, for tests
++extern int g_framegen_mult;
++// gpu::set_framegen's wish (-1: none, the environment decides): taken over by the GX thread at a frame's end
++extern std::atomic<int> g_framegen_want;
+ bool hw_init();                     // picks it: GPU_BACKEND=metal|vulkan|sw, else the first available
+ inline bool hw_active() { return g_hw != nullptr; }
+ inline void hw_flush(const RTConfig &rt, const MBatch &b) { g_hw->flush(rt, b); }
+diff --git a/runtime/gpu/vertex.cpp b/runtime/gpu/vertex.cpp
+index 06172f8..7a40b1b 100644
+--- a/runtime/gpu/vertex.cpp
++++ b/runtime/gpu/vertex.cpp
+@@ -644,6 +644,19 @@ bool gpu_draw(const Loader &L, const ShaderProgram *prog, u32 entry, u32 outmask
+     P.b = 0;
+     for (u32 k = 0; k < 16; k++) P.b |= (u32)g.vs.b[k] << k;
+     P.nverts = nverts;
++    if (g_framegen) {
++        u64 k = (u64)(uintptr_t)kernel * 0x9e3779b97f4a7c15ull ^ entry;
++        auto mix = [&](u64 v) { k = (k ^ v) * 0x100000001b3ull; k ^= k >> 29; };
++        mix(L.base);
++        mix(L.num);
++        for (u32 i = 0; i < L.num && i < 16; i++)
++            mix((u64)L.a[i].offset << 32 ^ (u64)L.a[i].stride << 16 ^ (u64)L.a[i].fmt << 8 ^ L.a[i].elems ^ (L.a[i].is_default ? 0x80 : 0));
++        mix(indexed ? (u64)regs[R::INDEX_ARRAY] << 1 | 1 : (u64)regs[R::VERTEX_OFFSET] << 1);
++        mix(n);
++        mix(regs[R::TOPOLOGY]);
++        job.fg_key = k;
++        job.fg_2d = !cur_ds->depth_test;
++    }
+     P.out_base = mb.gpu_verts;
+     P.first = 0;
+     mb.gpu_verts += nverts;
+diff --git a/runtime/gpu/vk_framegen.inc b/runtime/gpu/vk_framegen.inc
+new file mode 100644
+index 0000000..a83d5a3
+--- /dev/null
++++ b/runtime/gpu/vk_framegen.inc
+@@ -0,0 +1,718 @@
++// ---------------------------------------------------------------- frame generation
++// (included by vulkan.cpp: uses its images, targets, kernels and passes)
++//
++// In-between frames rendered by the renderer, not the game. Each frame's flushes are recorded as they are drawn (the
++// batch's vertex data and draw states, its uniform bytes, the images its draws sample, and how each target started:
++// cleared, continued from this frame's earlier passes, or a snapshot of its GPU copy). A frame ends with the display
++// transfer to the top screen. Its record is then replayed into shadow targets (images of their own, never written back
++// to guest memory), where the vertex positions of the draws found again in the previous frame (same program, vertex
++// arrays, index list and count) are interpolated between the two frames after the vertex kernels ran: the in-between
++// picture. At t = 1 the replay is the frame itself (the test that the record is complete).
++//
++// Nothing here runs while frame generation is off (g_framegen: the "Smooth motion" setting through gpu::set_framegen,
++// or RECOMP_FRAMEGEN for tests). The pictures go to the frontend in its present images (fg_sets), which shows them
++// between the game's frames (frontend.cpp, fg_tick). Tests (RECOMP_FRAMEGEN=1: pictures only made, not shown):
++//   RECOMP_FRAMEGEN_T=<t>         the in-between position (default 0.5; 1: replay the frame as it is)
++//   RECOMP_FRAMEGEN_CLAMP=<ndc>   vertices moving further than this (normalised device coordinates, 2 = the screen)
++//                                 between the frames are not interpolated (default 0.25)
++//                                 (the whole draw such a vertex is in is then left as it is)
++//   RECOMP_FRAMEGEN_CUT=<share>   more of the screen's vertices than this moving that far: a camera cut, nothing is
++//                                 interpolated (default 0.25)
++//   RECOMP_FRAMEGEN_MINMATCH=<r>  fewer of the frame's 3D vertices found in the previous frame: no interpolation (0.5)
++//   RECOMP_FRAMEGEN_UI=1          interpolate draws without a depth test too (2D, interfaces; default: as drawn)
++//   RECOMP_FRAMEGEN_DUMP=<dir>    write the real top screen (real_<vblank>.ppm) and the generated one (fg_<vblank>.ppm)
++//   RECOMP_FRAMEGEN_FROM / _TO    only for frames whose VBlank count is in this range
++//   RECOMP_FRAMEGEN_STRIDE=2      (tests) interpolate between the frame two frames back and this one, skipping the one
++//                                 in between, which is then the reference picture of the in-between one
++namespace {
++// Before the lerp: how many vertices on (or near) the screen there are (cnt[1]), and how many of them move further
++// than the clamp between the two frames, in all (cnt[0]) and per draw (cnt[2 + the pair's draw]).
++// p.x: pairs, p.z: the clamp (NDC, float bits)
++static const char *const kVkFgStatGLSL = R"(
++layout(std430, set = 0, binding = 0) readonly buffer GB { float gv[]; };
++layout(std430, set = 0, binding = 1) readonly buffer PR { uvec2 pr[]; };
++layout(std430, set = 0, binding = 2) buffer ST { uint cnt[]; };
++layout(std430, set = 0, binding = 3) readonly buffer JB { uint jb[]; };
++void main() {
++    const uint i = gl_GlobalInvocationID.y * 256u + gl_GlobalInvocationID.x;
++    if (gl_GlobalInvocationID.x >= 256u || i >= p.x) return;
++    const uint d = pr[i].x * 24u, s = pr[i].y * 24u;
++    const vec4 b = vec4(gv[d], gv[d + 1u], gv[d + 2u], gv[d + 3u]);
++    const vec4 a = vec4(gv[s], gv[s + 1u], gv[s + 2u], gv[s + 3u]);
++    if (!(a.w > 0.0 && b.w > 0.0)) return;
++    const vec2 nb = b.xy / b.w;
++    if (abs(nb.x) > 1.5 || abs(nb.y) > 1.5) return;
++    atomicAdd(cnt[1], 1u);
++    const vec2 dd = abs(a.xy / a.w - nb);
++    if (dd.x > uintBitsToFloat(p.z) || dd.y > uintBitsToFloat(p.z)) {
++        atomicAdd(cnt[0], 1u);
++        atomicAdd(cnt[2u + jb[i]], 1u);
++    }
++}
++)";
++static const char *const kVkLerpGLSL = R"(
++layout(std430, set = 0, binding = 0) buffer GB { float gv[]; };
++layout(std430, set = 0, binding = 1) readonly buffer PR { uvec2 pr[]; };
++layout(std430, set = 0, binding = 2) readonly buffer ST { uint cnt[]; };
++layout(std430, set = 0, binding = 3) readonly buffer JB { uint jb[]; };
++// p.x: pairs, p.y: t (float bits), p.z: the largest movement interpolated (NDC, float bits), q.x: the share of
++// vertices moving further above which nothing is interpolated (a camera cut; float bits)
++void main() {
++    const uint i = gl_GlobalInvocationID.y * 256u + gl_GlobalInvocationID.x;
++    if (gl_GlobalInvocationID.x >= 256u || i >= p.x) return;
++    if (float(cnt[0]) > uintBitsToFloat(q.x) * float(cnt[1])) return;  // (a cut: the frame as it is)
++    if (cnt[2u + jb[i]] != 0u) return;  // (a draw that jumps: whole as it is, never a part of it)
++    const uint d = pr[i].x * 24u, s = pr[i].y * 24u;
++    const vec4 b = vec4(gv[d], gv[d + 1u], gv[d + 2u], gv[d + 3u]);
++    const vec4 a = vec4(gv[s], gv[s + 1u], gv[s + 2u], gv[s + 3u]);
++    if (!(a.w * b.w > 0.0)) return;  // (one of them behind the eye, or not a number: as drawn)
++    const vec4 r = mix(a, b, uintBitsToFloat(p.y));
++    gv[d] = r.x;
++    gv[d + 1u] = r.y;
++    gv[d + 2u] = r.z;
++    gv[d + 3u] = r.w;
++}
++)";
++// a colour target as the texture the game decodes after it was written back to guest memory: box-filtered to 1x and
++// rounded to its pixel format as the write-back does, then expanded as texture decoding does (rows in the decoded
++// textures' order). p = w, h (1x), scale, pixel format
++static const char *const kVkFgTexGLSL = R"(
++layout(set = 0, binding = 4, rgba8) uniform readonly image2D src;
++layout(set = 0, binding = 5, rgba8) uniform writeonly image2D dst;
++void main() {
++    const uvec2 gid = gl_GlobalInvocationID.xy;
++    if (gid.x >= p.x || gid.y >= p.y) return;
++    const uint s = p.z, sy = p.y - 1u - gid.y;
++    uvec4 acc = uvec4(0u);
++    for (uint j = 0u; j < s; j++)
++        for (uint i = 0u; i < s; i++) acc += uvec4(round_away(imageLoad(src, ivec2(gid.x * s + i, sy * s + j)) * 255.0));
++    const uint n = s * s;
++    uvec4 c = (acc + n / 2u) / n;
++    if (p.w == 1u) c.a = 255u;
++    else if (p.w == 2u) c = uvec4(c5to8(c.r >> 3), c6to8(c.g >> 2), c5to8(c.b >> 3), 255u);
++    else if (p.w == 3u) c = uvec4(c5to8(c.r >> 3), c5to8(c.g >> 3), c5to8(c.b >> 3), (c.a >> 7) * 255u);
++    else if (p.w == 4u) c = uvec4(c4to8(c.r >> 4), c4to8(c.g >> 4), c4to8(c.b >> 4), c4to8(c.a >> 4));
++    imageStore(dst, ivec2(gid), vec4(c) / 255.0);
++}
++)";
++
++struct FgTarget {
++    u64 serial = 0;
++    u32 addr = 0, w = 0, h = 0, fmt = 0;
++    bool depth = false;
++};
++FgTarget fg_tgt(const GRT &r) { return {r.serial, r.addr, r.w, r.h, r.fmt, r.depth}; }
++enum FgStart : u8 { FG_CLEAR, FG_CONTINUE, FG_SNAPSHOT };
++// a texture unit of a draw sampling a render target that the replay draws too: a snapshot of the shadow target
++struct FgSurf {
++    u32 prep;
++    int k;
++    FgTarget src;
++    u32 w, h, fmt;
++    bool guest = false;  // sampled from guest memory (written back): as fg_guest_tex makes it
++};
++struct FgFlush {
++    RTConfig rt;
++    u32 H = 0;
++    FgTarget col, dep;
++    bool has_dep = false;
++    LoadAction cla, dla;
++    FgStart cs = FG_CLEAR, ds = FG_CLEAR;
++    ImgP csnap, dsnap;
++    MBatch mb;  // (segs' draw states: in states)
++    std::vector<std::unique_ptr<DrawState>> states;
++    std::vector<u8> ub;
++    std::vector<Prep> preps;  // (seg: into mb.segs)
++    std::vector<FgSurf> surfs;
++};
++struct FgXfer {
++    FgTarget src;
++    ImgP snap;  // the source as it was, when the replay does not draw it
++    u32 rows = 0, TW = 0, flags = 0, row0 = 0;
++};
++struct FgFrame {
++    std::vector<std::unique_ptr<FgFlush>> flushes;
++    FgXfer xfer;
++    bool bad = false;  // (scale changed, too large)
++    size_t bytes = 0;  // of its batches' copies and its snapshots
++    u64 vblank = 0;
++    u32 S = 0;
++};
++
++struct FgConf {
++    float t = 0.5f, clamp = 0.25f, min_match = 0.5f, cut = 0.25f;
++    bool ui = false, replay = true;
++    std::string dump;
++    u64 from = 0, to = ~0ull >> 1;  // (to + 2 must not wrap)
++    u32 stride = 1;
++    FgConf() {
++        auto f = [](const char *n, float d) { const char *e = getenv(n); return e ? (float)atof(e) : d; };
++        t = std::clamp(f("RECOMP_FRAMEGEN_T", 0.5f), 0.0f, 1.0f);
++        clamp = f("RECOMP_FRAMEGEN_CLAMP", 0.25f);
++        min_match = f("RECOMP_FRAMEGEN_MINMATCH", 0.5f);
++        cut = f("RECOMP_FRAMEGEN_CUT", 0.25f);
++        ui = f("RECOMP_FRAMEGEN_UI", 0) != 0;
++        replay = f("RECOMP_FRAMEGEN_REPLAY", 1) != 0;
++        if (const char *e = getenv("RECOMP_FRAMEGEN_DUMP")) dump = e;
++        if (const char *e = getenv("RECOMP_FRAMEGEN_FROM")) from = strtoull(e, nullptr, 10);
++        if (const char *e = getenv("RECOMP_FRAMEGEN_TO")) to = strtoull(e, nullptr, 10);
++        stride = (u32)std::clamp(f("RECOMP_FRAMEGEN_STRIDE", 1), 1.0f, 2.0f);
++    }
++};
++const FgConf &fg_conf() {
++    static const FgConf c;
++    return c;
++}
++
++std::unique_ptr<FgFrame> fg_cur, fg_prev, fg_prev2;  // (prev2: the one before, for RECOMP_FRAMEGEN_STRIDE=2)
++std::unordered_map<u64, u64> fg_valid;  // real target serial -> its version the shadow copy corresponds to (this frame)
++struct FgShadow {
++    std::unique_ptr<GRT> rt;
++    u64 used = 0;
++};
++std::unordered_map<u64, FgShadow> fg_shadow;  // shadow targets, by the real one's serial
++u64 fg_frames = 0;
++// RECOMP_FRAMEGEN >= 2: where the pictures of the frame just finished are, until its display image takes that
++// (fg_take_gen), and the buffer each picture is made in before it is copied into its present image
++FgGen fg_out;
++BufP fg_rot;
++struct {
++    u64 shown = 0;
++    u64 frames = 0, lerped = 0, low_match = 0, no_prev = 0, bad = 0;
++    double replay_ms = 0, record_ms = 0, xfer_ms = 0;
++    u64 verts = 0, matched = 0;
++    u64 pairs = 0, jobs_moved = 0, jobs_matched = 0, cpu_verts = 0;
++    u64 starts[3] = {}, xfer_snap = 0, surf_shadow = 0, surf_copy = 0;
++} fg_st;
++
++// Temporary images (snapshots, textures made from shadow targets) are reused: one is free again when only the pool
++// refers to it (what was recorded with it runs before anything recorded later).
++struct FgPooled {
++    ImgP im;
++    VkImageUsageFlags usage;
++};
++std::vector<FgPooled> fg_imgs;
++ImgP fg_img(u32 w, u32 h, VkFormat fmt, VkImageUsageFlags usage) {
++    for (FgPooled &q : fg_imgs)
++        if (q.im.use_count() == 1 && q.im->w == w && q.im->h == h && q.im->fmt == fmt && q.usage == usage) return q.im;
++    if (fg_imgs.size() >= 64) {  // (sizes no longer used, e.g. after a scale change)
++        for (auto it = fg_imgs.begin(); it != fg_imgs.end();)
++            if (it->im.use_count() == 1) it = fg_imgs.erase(it);
++            else ++it;
++    }
++    ImgP im = make_img(w, h, fmt, 1, usage);
++    if (fg_imgs.size() < 64) fg_imgs.push_back({im, usage});
++    return im;
++}
++
++ImgP fg_snapshot(const GRT &r) {
++    ImgP im = fg_img(r.tex->w, r.tex->h, r.depth ? depth_format : VK_FORMAT_R8G8B8A8_UNORM, r.depth ? kDepthUsage : kColorUsage);
++    copy_image(*r.tex, *im, 0, 0, r.tex->w, r.tex->h,
++               r.depth ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_COLOR_BIT);
++    return im;
++}
++
++GRT &fg_shadow_rt(const FgTarget &t) {
++    FgShadow &sh = fg_shadow[t.serial];
++    sh.used = fg_frames;
++    std::unique_ptr<GRT> &p = sh.rt;
++    if (!p || p->w != t.w || p->h != t.h || p->fmt != t.fmt || p->depth != t.depth || p->tex->w != t.w * S) {
++        p = std::make_unique<GRT>();
++        p->serial = t.serial;
++        p->addr = t.addr;
++        p->w = t.w;
++        p->h = t.h;
++        p->fmt = t.fmt;
++        p->depth = t.depth;
++        const VkFormat f = t.depth ? depth_format : VK_FORMAT_R8G8B8A8_UNORM;
++        p->tex = make_img(t.w * S, t.h * S, f, 1, t.depth ? kDepthUsage : kColorUsage);
++        if (MS > 1)
++            p->ms = make_img(t.w * S, t.h * S, f, 1,
++                             t.depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
++                                     : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT,
++                             MS);
++    }
++    p->synced = true;
++    return *p;
++}
++
++// a snapshot of a colour target as a texture (rows in the decoded textures' order), as surface_snapshot makes
++ImgP fg_surface(const GRT &r, u32 w, u32 h, u32 fmt) {
++    ImgP im = fg_img(w * S, h * S, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
++    VkCommandBuffer cb = rec();
++    barrier(cb);
++    const u32 p[4] = {w * S, h * S, fmt == 1 || fmt == 3 ? 1u : 0u, 0};
++    dispatch(cb, K_SNAP, {ki(4, *r.tex), ki(5, *im)}, p, nullptr, w * S, h * S);
++    return im;
++}
++
++ImgP fg_guest_tex(const GRT &r, u32 w, u32 h, u32 fmt) {
++    if (!kpipe[K_FGTEX]) kpipe[K_FGTEX] = make_kernel((std::string(kVkKernelHead) + kVkFgTexGLSL).c_str(), "k_fg_tex");
++    ImgP im = fg_img(w, h, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
++    if (!kpipe[K_FGTEX]) return im;
++    VkCommandBuffer cb = rec();
++    barrier(cb);
++    const u32 p[4] = {w, h, S, cbuf_to_pixfmt(fmt)};
++    dispatch(cb, K_FGTEX, {ki(4, *r.tex), ki(5, *im)}, p, nullptr, w, h);
++    return im;
++}
++
++FgFrame &fg_frame() {
++    if (!fg_cur) {
++        fg_cur = std::make_unique<FgFrame>();
++        fg_cur->S = S;
++    }
++    return *fg_cur;
++}
++
++// write an upright RGBA8 image (w x h) as a PPM
++void fg_write_ppm(const std::string &path, const u8 *px, u32 w, u32 h) {
++    FILE *f = fopen(path.c_str(), "wb");
++    if (!f) return;
++    fprintf(f, "P6\n%u %u\n255\n", w, h);
++    std::vector<u8> row(w * 3);
++    for (u32 y = 0; y < h; y++) {
++        const u8 *s = px + (size_t)y * w * 4;
++        for (u32 x = 0; x < w; x++) {
++            row[x * 3] = s[x * 4];
++            row[x * 3 + 1] = s[x * 4 + 1];
++            row[x * 3 + 2] = s[x * 4 + 2];
++        }
++        fwrite(row.data(), 1, row.size(), f);
++    }
++    fclose(f);
++}
++
++struct FgMatch {
++    u32 job;           // in the flush being replayed
++    const FgFlush *pf;  // the previous frame's flush and job
++    u32 pjob;
++};
++
++using FgMatches = std::vector<std::vector<FgMatch>>;  // per flush of the frame replayed
++
++// The draws of frame f found again in prev (none: no prev, or too few of them). Returns the vertices matched.
++u64 fg_match(const FgFrame &f, const FgFrame *prev, FgMatches &matches) {
++    const FgConf &cf = fg_conf();
++    // matching: a draw of this frame is the k-th with its key here, so the k-th with that key in the previous frame
++    matches.assign(f.flushes.size(), {});
++    u64 verts3d = 0, matched = 0;
++    if (prev) {
++        std::unordered_map<u64, std::vector<std::pair<const FgFlush *, u32>>> pm;
++        for (const auto &pf : prev->flushes)
++            for (u32 j = 0; j < pf->mb.jobs.size(); j++) pm[pf->mb.jobs[j].fg_key].emplace_back(pf.get(), j);
++        std::unordered_map<u64, u32> occ;
++        for (size_t fi = 0; fi < f.flushes.size(); fi++) {
++            const FgFlush &fl = *f.flushes[fi];
++            for (u32 j = 0; j < fl.mb.jobs.size(); j++) {
++                const GpuVsJob &jb = fl.mb.jobs[j];
++                const u32 k = occ[jb.fg_key]++;
++                if (jb.fg_2d && !cf.ui) continue;
++                verts3d += jb.p.nverts;
++                auto it = pm.find(jb.fg_key);
++                if (it == pm.end() || k >= it->second.size()) continue;
++                const auto [pf, pj] = it->second[k];
++                const GpuVsJob &pjb = pf->mb.jobs[pj];
++                if (pjb.kernel != jb.kernel || pjb.p.nverts != jb.p.nverts ||
++                    memcmp(&pf->mb.vids[pjb.vids_off], &fl.mb.vids[jb.vids_off], (size_t)jb.p.nverts * 4))
++                    continue;
++                matches[fi].push_back({j, pf, pj});
++                matched += jb.p.nverts;
++                fg_st.jobs_matched++;
++                if (memcmp(pjb.p.f, jb.p.f, sizeof jb.p.f) || pf->mb.vdata.size() != fl.mb.vdata.size()) fg_st.jobs_moved++;
++            }
++        }
++        fg_st.verts += verts3d;
++        fg_st.matched += matched;
++        if (verts3d && (double)matched < cf.min_match * (double)verts3d) {
++            fg_st.low_match++;
++            for (auto &m : matches) m.clear();
++            matched = 0;
++        } else if (matched) {
++            fg_st.lerped++;
++        }
++    } else {
++        fg_st.no_prev++;
++    }
++    return matched;
++}
++
++// Replays frame f into the shadow targets, its matched draws interpolated at t (t = 1: as recorded). Returns the top
++// screen's picture (rows x TW RGBA8; in `out` when given, else a new host-cached buffer), recorded in the command
++// buffer being recorded.
++BufP fg_replay(FgFrame &f, const FgMatches &matches, float t, BufP out = nullptr) {
++    const FgConf &cf = fg_conf();
++    std::vector<ImgP> keep;
++    auto upload = [&](const void *p, size_t n) {
++        const Slice sl = arena(n);
++        if (n) memcpy(sl.p, p, n);
++        return sl;
++    };
++    for (size_t fi = 0; fi < f.flushes.size(); fi++) {
++        const FgFlush &fl = *f.flushes[fi];
++        GRT &c = fg_shadow_rt(fl.col);
++        GRT *d = fl.has_dep ? &fg_shadow_rt(fl.dep) : nullptr;
++        if (fl.cs == FG_SNAPSHOT) {
++            copy_image(*fl.csnap, *c.tex, 0, 0, c.tex->w, c.tex->h, VK_IMAGE_ASPECT_COLOR_BIT);
++            c.ms_valid = false;
++        }
++        if (d && fl.ds == FG_SNAPSHOT) {
++            copy_image(*fl.dsnap, *d->tex, 0, 0, d->tex->w, d->tex->h, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
++            d->ms_valid = false;
++        }
++        // vertices: the recorded batch, with the previous frame's matched draws appended (shaded into gbuf after it)
++        const MBatch *m = &fl.mb;
++        MBatch merged;
++        std::vector<u32> pairs, pair_job;  // (pair_job: the pair's draw, counted among this flush's matches)
++        if (t < 1.0f && !matches[fi].empty()) {
++            merged.vdata = fl.mb.vdata;
++            merged.vids = fl.mb.vids;
++            merged.jobs = fl.mb.jobs;
++            merged.gpu_verts = fl.mb.gpu_verts;
++            std::unordered_map<const FgFlush *, u32> vbase;
++            for (const FgMatch &mt : matches[fi]) {
++                auto vb = vbase.find(mt.pf);
++                if (vb == vbase.end()) {
++                    vb = vbase.emplace(mt.pf, (u32)merged.vdata.size()).first;
++                    merged.vdata.insert(merged.vdata.end(), mt.pf->mb.vdata.begin(), mt.pf->mb.vdata.end());
++                }
++                GpuVsJob pj = mt.pf->mb.jobs[mt.pjob];
++                for (VsAttrG &a : pj.p.attr)
++                    if (a.elems >= 1 && a.elems <= 4) a.offset += (s32)vb->second;
++                const u32 nv = pj.p.nverts;
++                const u32 vo = (u32)merged.vids.size();
++                merged.vids.insert(merged.vids.end(), mt.pf->mb.vids.begin() + pj.vids_off, mt.pf->mb.vids.begin() + pj.vids_off + nv);
++                pj.vids_off = vo;
++                pj.p.out_base = merged.gpu_verts;
++                merged.gpu_verts += nv;
++                const u32 cb0 = fl.mb.jobs[mt.job].p.out_base;
++                const u32 draw = (u32)(&mt - matches[fi].data());
++                for (u32 i = 0; i < nv; i++) {
++                    pairs.push_back(cb0 + i);
++                    pairs.push_back(pj.p.out_base + i);
++                    pair_job.push_back(draw);
++                }
++                merged.jobs.push_back(pj);
++            }
++            m = &merged;
++        }
++        const size_t gbytes = (size_t)m->gpu_verts * sizeof(OutVertex);
++        fg_st.pairs += pairs.size() / 2;
++        fg_st.cpu_verts += fl.mb.cverts.size();
++        const Slice cbuf = upload(fl.mb.cverts.data(), fl.mb.cverts.size() * sizeof(OutVertex));
++        const Slice ibuf = upload(fl.mb.idx.data(), fl.mb.idx.size() * 4);
++        const size_t cbytes = std::max<size_t>(16, fl.mb.cverts.size() * sizeof(OutVertex)), ibytes = std::max<size_t>(16, fl.mb.idx.size() * 4);
++        if (!m->jobs.empty() && gbytes) {
++            ensure_buffer(gbuf_dev, gbytes, Mem::Device);
++            const Slice dbuf = upload(m->vdata.data(), m->vdata.size());
++            encode_vs(*m, dbuf, gbytes);
++            if (!pairs.empty()) {
++                if (!kpipe[K_LERP]) kpipe[K_LERP] = make_kernel((std::string(kVkKernelHead) + kVkLerpGLSL).c_str(), "k_fg_lerp");
++                if (!kpipe[K_FGSTAT]) kpipe[K_FGSTAT] = make_kernel((std::string(kVkKernelHead) + kVkFgStatGLSL).c_str(), "k_fg_stat");
++                if (kpipe[K_LERP] && kpipe[K_FGSTAT]) {
++                    const u32 n = (u32)pairs.size() / 2;
++                    const Slice ps = upload(pairs.data(), pairs.size() * 4);
++                    const Slice js = upload(pair_job.data(), pair_job.size() * 4);
++                    const std::vector<u32> zeros(2 + matches[fi].size(), 0);
++                    const Slice st = upload(zeros.data(), zeros.size() * 4);
++                    VkCommandBuffer cb = rec();
++                    barrier(cb);
++                    u32 tb, cl;
++                    memcpy(&tb, &t, 4);
++                    memcpy(&cl, &cf.clamp, 4);
++                    u32 cut;
++                    memcpy(&cut, &cf.cut, 4);
++                    const u32 prm[4] = {n, tb, cl, 0}, prq[4] = {cut, 0, 0, 0};
++                    dispatch(cb, K_FGSTAT,
++                             {kb(0, *gbuf_dev, 0, gbytes), kb(1, ps, pairs.size() * 4), kb(2, st, zeros.size() * 4), kb(3, js, pair_job.size() * 4)},
++                             prm, prq, 256, (n + 255) / 256);
++                    barrier(cb);
++                    dispatch(cb, K_LERP,
++                             {kb(0, *gbuf_dev, 0, gbytes), kb(1, ps, pairs.size() * 4), kb(2, st, zeros.size() * 4), kb(3, js, pair_job.size() * 4)},
++                             prm, prq, 256, (n + 255) / 256);
++                }
++            }
++        }
++        const Slice us = upload(fl.ub.data(), fl.ub.size());
++        std::vector<Prep> preps = fl.preps;
++        for (const FgSurf &sf : fl.surfs) {
++            auto it = fg_shadow.find(sf.src.serial);
++            if (it == fg_shadow.end() || !it->second.rt) continue;
++            ImgP im = sf.guest ? fg_guest_tex(*it->second.rt, sf.w, sf.h, sf.fmt) : fg_surface(*it->second.rt, sf.w, sf.h, sf.fmt);
++            preps[sf.prep].tv[sf.k] = im->view;
++            keep.push_back(std::move(im));
++        }
++        encode_pass(fl.rt, fl.H, c, d, fl.cla, fl.dla, preps, us, cbuf, ibuf, cbytes, ibytes, gbytes);
++    }
++    // the top screen's picture
++    const FgXfer &x = f.xfer;
++    GRT tmp;
++    GRT *src = nullptr;
++    if (x.snap) {
++        tmp.tex = x.snap;
++        src = &tmp;
++    } else {
++        auto it = fg_shadow.find(x.src.serial);
++        if (it != fg_shadow.end()) src = it->second.rt.get();
++    }
++    if (!src) return nullptr;
++    if (!out) out = make_buf((size_t)x.rows * x.TW * 4, Mem::Readback);
++    VkCommandBuffer cb = rec();
++    barrier(cb);
++    encode_rot(cb, *src, *out, x.rows, x.TW, x.flags, x.row0);
++    return out;
++}
++
++void fg_finish_frame(GRT &src) {
++    const FgConf &cf = fg_conf();
++    FgFrame &f = *fg_cur;
++    fg_frames++;
++    fg_st.frames++;
++    const bool ok = !f.bad && f.S == S;
++    const bool dump = ok && !cf.dump.empty() && f.vblank >= cf.from && f.vblank <= cf.to;
++    const FgFrame *pf = cf.stride == 2 ? fg_prev2.get() : fg_prev.get();
++    const bool prev_ok = pf && !pf->bad && pf->S == S;
++    if (!ok) fg_st.bad++;
++    if (ok && cf.replay && f.vblank + 8 >= cf.from && f.vblank <= cf.to) {
++        const double t0 = now_ms();
++        BufP real;
++        if (dump) {
++            real = make_buf((size_t)f.xfer.rows * f.xfer.TW * 4, Mem::Readback);
++            VkCommandBuffer cb = rec();
++            barrier(cb);
++            encode_rot(cb, src, *real, f.xfer.rows, f.xfer.TW, f.xfer.flags, f.xfer.row0);
++        }
++        FgMatches matches(f.flushes.size());
++        const bool present = g_framegen_mult > 1;
++        const u64 matched = cf.t < 1.0f || present ? fg_match(f, prev_ok ? pf : nullptr, matches) : 0;
++        if (present) fg_out = FgGen{};
++        if (present && !src.skipped) {  // (a frame with draws left out is held back by the frontend: no pictures)
++            // The frame's pictures for the frontend, in one of its two sets of present images: the in-between ones
++            // (none when nothing that can be interpolated moves), then the frame itself. Each is submitted on its
++            // own, so that it is finished as early as can be. (The lock is not held while they are made: the UI
++            // thread asks for pictures all the time. fg_sets.busy keeps the set's images alive meanwhile.)
++            const int n = g_framegen_mult;
++            int set = -1;
++            u64 imgs[8] = {};
++            {
++                std::lock_guard<std::mutex> lk(fg_sets.m);
++                if (fg_sets.n == n && fg_sets.w == f.xfer.rows && fg_sets.h == f.xfer.TW) {
++                    set = fg_sets.next;
++                    fg_sets.next ^= 1;
++                    fg_out.set = set;
++                    fg_out.serial = fg_sets.serial;
++                    fg_out.content = fg_sets.content[set] = ++fg_sets.counter;
++                    memcpy(imgs, fg_sets.img[set], sizeof imgs);
++                    fg_sets.busy = true;
++                }
++            }
++            if (set >= 0) {
++                fg_out.tl.assign((size_t)n, 0);
++                const size_t bytes = (size_t)f.xfer.rows * f.xfer.TW * 4;
++                if (!fg_rot || fg_rot->size < bytes) fg_rot = make_buf(bytes, Mem::Device);
++                for (int i = 1; matched && i < n; i++) {
++                    if (!fg_replay(f, matches, (float)i / (float)n, fg_rot)) break;
++                    fg_copy_to_present(rec(), *fg_rot, imgs[i - 1], f.xfer.rows, f.xfer.TW);
++                    fg_out.tl[i - 1] = submit();
++                    fg_st.shown++;
++                }
++                VkCommandBuffer cb = rec();
++                barrier(cb);
++                encode_rot(cb, src, *fg_rot, f.xfer.rows, f.xfer.TW, f.xfer.flags, f.xfer.row0);
++                fg_copy_to_present(cb, *fg_rot, imgs[n - 1], f.xfer.rows, f.xfer.TW);
++                const u64 done = fg_out.tl[n - 1] = submit();
++                {
++                    std::lock_guard<std::mutex> lk(fg_sets.m);
++                    fg_sets.last_tl = done;
++                    fg_sets.busy = false;
++                }
++                fg_sets.cv.notify_all();
++            }
++        }
++        BufP gen;
++        if (!present || dump) gen = fg_replay(f, matches, cf.t);
++        fg_st.replay_ms += now_ms() - t0;
++        if (dump) {
++            wait_value(submit(), "frame generation");
++            char name[64];
++            snprintf(name, sizeof name, "/real_%06llu.ppm", (unsigned long long)f.vblank);
++            real->invalidate();
++            fg_write_ppm(cf.dump + name, real->p, f.xfer.rows, f.xfer.TW);
++            if (gen) {
++                gen->invalidate();
++                snprintf(name, sizeof name, "/fg_%06llu.ppm", (unsigned long long)f.vblank);
++                fg_write_ppm(cf.dump + name, gen->p, f.xfer.rows, f.xfer.TW);
++            }
++        }
++    }
++    if ((g_stats && fg_st.frames % 120 == 0) || dump)
++        LOG("[fg] frame %llu (vblank %llu): %zu flushes; so far %llu frames, %llu interpolated, %llu low match, %llu without a "
++            "previous frame, %llu not recorded; 3D vertices matched %.1f%%; replay %.2f, recording %.2f, frame end %.2f ms/frame (CPU); %llu in-between "
++            "pictures handed over\n",
++            (unsigned long long)fg_frames, (unsigned long long)f.vblank, f.flushes.size(), (unsigned long long)fg_st.frames,
++            (unsigned long long)fg_st.lerped, (unsigned long long)fg_st.low_match, (unsigned long long)fg_st.no_prev,
++            (unsigned long long)fg_st.bad, fg_st.verts ? 100.0 * fg_st.matched / fg_st.verts : 0.0,
++            fg_st.replay_ms / std::max<u64>(1, fg_st.frames), fg_st.record_ms / std::max<u64>(1, fg_st.frames),
++            fg_st.xfer_ms / std::max<u64>(1, fg_st.frames), (unsigned long long)fg_st.shown);
++    if (dump)
++        LOG("[fg]   jobs matched %llu (uniforms changed %llu), vertex pairs %llu, CPU-shaded vertices %llu; target starts: "
++            "%llu cleared, %llu continued, %llu snapshots; top screen from a snapshot %llu; render-to-texture: %llu redrawn, "
++            "%llu as recorded\n",
++            (unsigned long long)fg_st.jobs_matched, (unsigned long long)fg_st.jobs_moved, (unsigned long long)fg_st.pairs,
++            (unsigned long long)fg_st.cpu_verts, (unsigned long long)fg_st.starts[0], (unsigned long long)fg_st.starts[1],
++            (unsigned long long)fg_st.starts[2], (unsigned long long)fg_st.xfer_snap, (unsigned long long)fg_st.surf_shadow,
++            (unsigned long long)fg_st.surf_copy);
++    if (cf.stride == 2) fg_prev2 = std::move(fg_prev);
++    fg_prev = std::move(fg_cur);
++    if (!ok)  // (after a scale change: temporary images of the old size are no longer used)
++        fg_imgs.erase(std::remove_if(fg_imgs.begin(), fg_imgs.end(), [](const FgPooled &q) { return q.im.use_count() == 1; }), fg_imgs.end());
++    fg_valid.clear();
++    // shadow targets of render targets no longer drawn
++    for (auto it = fg_shadow.begin(); it != fg_shadow.end();)
++        if (it->second.used + 120 < fg_frames) it = fg_shadow.erase(it);
++        else ++it;
++}
++}  // namespace
++
++void fg_record_flush(const RTConfig &rt, u32 H, GRT &col, GRT *dep, const LoadAction &cla, const LoadAction &dla,
++                     const MBatch &mb, std::vector<Prep> &preps, const u8 *ub, size_t ubytes) {
++    FgFrame &fr = fg_frame();
++    if (fr.bad) return;
++    const double rec_t0 = now_ms();
++    struct RecTime {
++        double t0;
++        ~RecTime() { fg_st.record_ms += now_ms() - t0; }
++    } rec_time{rec_t0};
++    const FgConf &cf = fg_conf();
++    const u64 v = g_frame.load(std::memory_order_relaxed);
++    if (!cf.replay || v + 8 < cf.from || v > cf.to + 2) {  // (outside the frames asked for: not recorded)
++        fr.bad = true;
++        fr.flushes.clear();
++        return;
++    }
++    if (fr.S != S || fr.flushes.size() >= 512 || fr.bytes > (256u << 20)) {  // (a frame that does not end, too)
++        fr.bad = true;
++        fr.flushes.clear();
++        return;
++    }
++    auto fl = std::make_unique<FgFlush>();
++    FgFlush &f = *fl;
++    f.rt = rt;
++    f.H = H;
++    f.col = fg_tgt(col);
++    f.has_dep = dep != nullptr;
++    if (dep) f.dep = fg_tgt(*dep);
++    f.cla = cla;
++    f.dla = dla;
++    auto start = [&](const GRT &r, const LoadAction &la, ImgP &snap) {
++        if (la.clear) return FG_CLEAR;
++        auto it = fg_valid.find(r.serial);
++        if (it != fg_valid.end() && it->second == r.version) return FG_CONTINUE;  // (any other change bumps the version)
++        snap = fg_snapshot(r);
++        fr.bytes += (size_t)r.tex->w * r.tex->h * 4;
++        return FG_SNAPSHOT;
++    };
++    f.cs = start(col, cla, f.csnap);
++    fg_st.starts[f.cs]++;
++    if (dep) fg_st.starts[f.ds = start(*dep, dla, f.dsnap)]++;
++    f.mb = mb;
++    fr.bytes += mb.vdata.size() + mb.vids.size() * 4 + mb.idx.size() * 4 + mb.cverts.size() * sizeof(OutVertex) + ubytes;
++    std::unordered_map<const DrawState *, const DrawState *> sm;
++    for (MSeg &sg : f.mb.segs) {
++        auto it = sm.find(sg.ds);
++        if (it == sm.end()) {
++            f.states.push_back(std::make_unique<DrawState>(*sg.ds));
++            it = sm.emplace(sg.ds, f.states.back().get()).first;
++        }
++        sg.ds = it->second;
++    }
++    f.ub.assign(ub, ub + ubytes);
++    f.preps = preps;
++    for (u32 i = 0; i < f.preps.size(); i++) {
++        Prep &p = f.preps[i];
++        p.seg = &f.mb.segs[preps[i].seg - mb.segs.data()];
++        for (int k = 0; k < 3; k++) {
++            const DrawState &ds = *p.seg->ds;
++            if (!(p.surf >> k & 1) && ds.need_shade && ds.need_tex[k] && !ds.tex[k].null_tex && ds.tex[k].face[0] &&
++                (k != 0 || ds.tex[k].type == 0 || ds.tex[k].type == 3)) {
++                // a texture decoded from guest memory that a render target of this frame was written back to
++                // (post-processing: the scene drawn, written back, and sampled): the shadow target's picture instead
++                const TexEntry *e = ds.tex[k].face[0];
++                for (auto &r : rts) {
++                    if (r->depth || r->addr != e->addr || r->w != e->w || r->h < e->h || r->fmt != e->fmt || e->fmt > 4) continue;
++                    auto it = fg_valid.find(r->serial);
++                    if (it == fg_valid.end() || it->second != r->version) continue;
++                    f.surfs.push_back({i, k, fg_tgt(*r), e->w, e->h, e->fmt, true});
++                    fg_st.surf_shadow++;
++                    break;
++                }
++            }
++            if (!(p.surf >> k & 1)) continue;
++            const TexUnitState &t = p.seg->ds->tex[k];
++            GRT *r = find_color(rts, t.surf_addr, t.w, t.surf_fmt);
++            if (!r) continue;
++            auto it = fg_valid.find(r->serial);
++            if (it != fg_valid.end() && it->second == r->version) {
++                f.surfs.push_back({i, k, fg_tgt(*r), t.w, t.h, t.surf_fmt});
++                fg_st.surf_shadow++;
++            } else {  // (the replay does not draw it: as it is now)
++                p.keep[k] = fg_surface(*r, t.w, t.h, t.surf_fmt);
++                fg_st.surf_copy++;
++                p.tv[k] = p.keep[k]->view;
++            }
++        }
++    }
++    fr.flushes.push_back(std::move(fl));
++}
++
++// gpu::set_framegen's wish, taken over between two frames (a frame is recorded whole or not at all)
++void fg_apply_want() {
++    const int w = g_framegen_want.load(std::memory_order_relaxed);
++    if (w < 0 || w == (g_framegen ? g_framegen_mult : 0)) return;
++    g_framegen = w >= 2;
++    g_framegen_mult = w >= 2 ? w : 1;
++    fg_cur.reset();
++    fg_prev.reset();
++    fg_prev2.reset();
++    fg_valid.clear();
++    fg_out = FgGen{};
++    if (!g_framegen) {
++        fg_shadow.clear();
++        fg_imgs.clear();
++        fg_rot.reset();
++    }
++}
++
++void fg_take_gen(FgGen &g) {
++    g = std::move(fg_out);
++    fg_out = FgGen{};
++}
++
++void fg_after_flush(const GRT &col, const GRT *dep) {
++    if (!fg_cur || fg_cur->bad) return;
++    fg_valid[col.serial] = col.version;
++    if (dep) fg_valid[dep->serial] = dep->version;
++}
++
++void fg_on_transfer(GRT &src, u32 rows, u32 TW, u32 flags, u32 row0) {
++    const double xfer_t0 = now_ms();
++    struct XferTime {
++        double t0;
++        ~XferTime() { fg_st.xfer_ms += now_ms() - t0; }
++    } xfer_time{xfer_t0};
++    FgFrame &f = fg_frame();
++    f.vblank = g_frame.load(std::memory_order_relaxed);
++    FgXfer &x = f.xfer;
++    x.src = fg_tgt(src);
++    x.rows = rows;
++    x.TW = TW;
++    x.flags = flags;
++    x.row0 = row0;
++    auto it = fg_valid.find(src.serial);
++    if (it == fg_valid.end() || it->second != src.version) {
++        x.snap = fg_snapshot(src);
++        fg_st.xfer_snap++;
++    }
++    fg_finish_frame(src);
++}
++
+diff --git a/runtime/gpu/vulkan.cpp b/runtime/gpu/vulkan.cpp
+index 3066e83..55cbf89 100644
+--- a/runtime/gpu/vulkan.cpp
++++ b/runtime/gpu/vulkan.cpp
+@@ -479,10 +479,10 @@ VkShaderModule make_module(const std::vector<u32> &spv) {
+ }
+ 
+ // compute kernels: storage buffers 0-3, storage images 4-5, push constants p, q (uvec4 each)
+-enum Kern { K_ROT, K_ENC, K_DEC, K_DEC_DEPTH, K_ENC_DEPTH, K_TCONV, K_XFER, K_SNAP, K_COUNT };
++enum Kern { K_ROT, K_ENC, K_DEC, K_DEC_DEPTH, K_ENC_DEPTH, K_TCONV, K_XFER, K_SNAP, K_COUNT, K_LERP = K_COUNT, K_FGTEX, K_FGSTAT };  // (K_LERP, K_FGTEX: frame generation's, made when first needed)
+ VkDescriptorSetLayout k_dsl;
+ VkPipelineLayout k_layout;
+-VkPipeline kpipe[K_COUNT];
++VkPipeline kpipe[K_COUNT + 3];
+ 
+ struct KBind {
+     u32 binding;
+@@ -1121,6 +1121,7 @@ void verify_partial(const TexEntry *e, const VTex &m, u32 f, u32 u, u32 wraps) {
+ 
+ // up: the unit sampling it, if it may be upscaled (2D / projected textures); *ul: log2 of the upscale factor
+ bool draw_2d = false;  // the draw being set up has no depth test (an interface: "texture pack for menus" may be off)
++const ImgP *fg_last_tex = nullptr;  // (frame generation) the image get_texture last returned
+ 
+ const Img *get_texture(const TexEntry *e, const TexUnitState *up = nullptr, u32 *ul = nullptr) {
+     if (ul) *ul = 0;
+@@ -1129,6 +1130,7 @@ const Img *get_texture(const TexEntry *e, const TexUnitState *up = nullptr, u32
+     char key[64];
+     snprintf(key, sizeof key, "%08x:%u:%u:%u:%u", e->addr, e->w, e->h, e->fmt, e->levels);
+     VTex &m = tex_cache[key];
++    fg_last_tex = &m.tex;
+     const int want = up ? tf_mode : 0;
+     // (with "pack for menus and text" off: none in draws without a depth test, nor for text-like textures anywhere,
+ // such as the battle menu's prerendered lines, drawn with a depth test)
+@@ -1683,10 +1685,18 @@ VkCompareOp cmp_op(u32 f) {
+ }
+ 
+ // ---------------------------------------------------------------- display images
++// frame generation (RECOMP_FRAMEGEN >= 2): where a frame's pictures are, in the frontend's two sets of present images
++struct FgGen {
++    int set = -1;                 // (-1: none)
++    u64 serial = 0, content = 0;  // the registration, and the contents of the set, they were made for
++    std::vector<u64> tl;          // per picture (the in-between ones, then the frame itself): the timeline value that
++                                  // completes it (0: not made)
++};
+ struct DisplayImage : DisplayImageBase {  // (the bookkeeping in hwshared.h)
+     BufP buf;     // the image (RGBA8 rows), host-cached
+     u64 tl = 0;   // while the image is still being made: the timeline value that completes it
+     bool direct = false;  // made by vk_display_transfer: guest memory is final already, only the image is pending
++    FgGen gen;  // frame generation: this image's pictures
+ };
+ std::mutex disp_mtx;
+ DisplayImages<DisplayImage> displays;  // (disp_mtx held)
+@@ -2514,277 +2524,101 @@ const void *vk_vs_kernel(const ShaderProgram *p, u32 entry, const ShaderSetup &s
+     return nullptr;
+ }
+ 
+-void vk_flush(const RTConfig &rt, const MBatch &mb) {
+-    if (!active || mb.empty() || !rt.color_addr || !pptr(rt.color_addr)) return;
+-    if (rt.color_fmt & 0x80) {
+-        if (!warned_shadow) LOG("gpu vulkan: shadow-map rendering is not supported, draws skipped\n");
+-        warned_shadow = true;
+-        return;
+-    }
+-    const double t0 = g_stats ? now_ms() : 0;
+-    flushes++;
+-    if (const u32 ws = want_scale.load(); ws && ws != S) apply_scale(ws);
+-    if (const int wf = want_filter.load(); wf != tf_mode) {
+-        LOG("gpu vulkan: texture filter %s -> %s\n", vk_texture_filter_name(tf_mode), vk_texture_filter_name(wf));
+-        tf_mode = wf;
+-        tf_drop_all();
+-        gpu_outs.outs.clear();
+-    }
+-    flush_no++;
+-    bool uses_depth = false;
+-    for (const MSeg &seg : mb.segs) uses_depth |= seg.ds->depth_test || seg.ds->depth_write || seg.ds->stencil;
+-    const bool has_dep = uses_depth && rt.depth_addr && pptr(rt.depth_addr);
+-    const GRT *tall_c = find_view(rts, rt.color_addr, rt.w, rt.color_fmt, false, true);
+-    const GRT *tall_d = has_dep ? find_view(rts, rt.depth_addr, rt.w, rt.depth_fmt, true, true) : nullptr;
+-    const u32 hc = std::max(rt.h, tall_c ? tall_c->h : 0u), hd = has_dep ? std::max(rt.h, tall_d ? tall_d->h : 0u) : hc;
+-    const u32 H = hc == hd ? hc : rt.h;
+-    GRT &col = target_for(rt.color_addr, rt.w, H, rt.color_fmt, false);
+-    GRT *dep = has_dep ? &target_for(rt.depth_addr, rt.w, H, rt.depth_fmt, true) : nullptr;
+-    // (a game that draws a frame into the target it just transferred to the screen does not wait for that transfer;
+-    // a pending depth write-back holding the colour target's memory is read on the GPU, below)
+-    PendingXfer *dsrc = eager_writeback ? nullptr : depth_source(col);
+-    drain_touching(col.addr, rt_bytes(col), &col, dsrc);
+-    if (dep) drain_touching(dep->addr, rt_bytes(*dep), dep, nullptr);
+-    if (dsrc) dsrc = depth_source(col);  // (gone if the depth target's own drain landed it)
+-    for (auto &o : rts) {
+-        if (o.get() == &col || o.get() == dep) continue;
+-        const bool ov_c = overlaps(o->addr, rt_bytes(*o), col.addr, rt_bytes(col));
+-        const bool ov_d = dep && overlaps(o->addr, rt_bytes(*o), dep->addr, rt_bytes(*dep));
+-        if (!ov_c && !ov_d) continue;
+-        if (o->gpu_newer) {
+-            if (o->depth && ov_c && !ov_d && !eager_writeback && col.addr >= o->addr &&
+-                col.addr + rt_bytes(col) <= o->addr + rt_bytes(*o) && (col.addr - o->addr) % storage_align == 0 &&
+-                guest_kept(*o, "vulkan"))
+-                dsrc = defer_depth_writeback(*o);
+-            else if (o->depth) write_back_depth(*o);
+-            else write_back_color(*o);
+-        }
+-        o->synced = false;
+-    }
+-    std::unordered_map<u64, const TexEntry *> surf_decoded;
+-    auto surf_key = [](const TexUnitState &t) { return (u64)t.surf_addr << 32 ^ (u64)t.w << 20 ^ (u64)t.h << 4 ^ t.surf_fmt; };
+-    for (const MSeg &seg : mb.segs)
+-        for (const TexUnitState &t : seg.ds->tex) {
+-            if (!t.surf || surf_decoded.count(surf_key(t))) continue;
+-            GRT *r = find_color(rts, t.surf_addr, t.w, t.surf_fmt);
+-            if (r && r->h >= t.h) continue;
+-            vk_guest_read(t.surf_addr, t.w * t.h * pixel_bytes(cbuf_to_pixfmt(t.surf_fmt)));
+-            surf_decoded[surf_key(t)] = texcache_get(t.surf_addr, t.w, t.h, t.surf_fmt, 1);
+-        }
+-    LoadAction cla;
+-    if (dsrc && std::find(dsrc->restored.begin(), dsrc->restored.end(), &col) == dsrc->restored.end()) {
+-        restore_from(col, *dsrc);
+-    } else {
+-        cla = sync_rt(col);
+-    }
+-    if (col.clear_next) {
+-        col.clear_next = false;
+-        cla.clear = true;
+-        cla.color = 0;
+-    }
+-    LoadAction dla;
+-    if (dep) dla = sync_rt(*dep);
++// a draw of a flush, ready for the pass: pipeline, uniforms, LUTs and textures, all made (and uploaded) before the
++// pass begins
++struct Prep {
++    const MSeg *seg;
++    Pipe *pipe;
++    bool fetch;  // the shader reads the destination
++    VkRect2D sc;
++    size_t uo, lo = 0, fo = 0;
++    bool lut = false, fog = false, pt = false;  // pt: binding 2 holds the procedural texture's block (fo)
++    VkImageView tv[3], fv[5];
++    VkSampler sm[3];
++    // frame generation (recording): the images behind tv (0-2) and fv (3-7), kept alive for the replay; surf: the
++    // units whose texture is a snapshot of a render target (bit k)
++    ImgP keep[8];
++    u8 surf = 0;
++};
+ 
+-    // vertices (shaded by the CPU) and indices
+-    auto upload = [&](const void *p, size_t n) {
+-        const Slice sl = arena(n);
+-        if (n) memcpy(sl.p, p, n);
+-        return sl;
++// the vertex program kernels of a batch's draws, shading its vertices into gbuf_dev (dbuf: its vertex arrays)
++void encode_vs(const MBatch &mb, const Slice &dbuf, size_t gbytes) {
++    // (counted first, then each group's vertex ids, parameter blocks and draw indices written straight into the
++    // arena: no vectors to grow and copy)
++    struct Group {
++        VkPipeline ps;
++        u32 njobs = 0, nverts = 0, jw = 0, vw = 0;
++        Slice vb{}, pb{}, tb{};
+     };
+-    const Slice cbuf = upload(mb.cverts.data(), mb.cverts.size() * sizeof(OutVertex));
+-    const Slice ibuf = upload(mb.idx.data(), mb.idx.size() * 4);
+-    const size_t cbytes = std::max<size_t>(16, mb.cverts.size() * sizeof(OutVertex)), ibytes = std::max<size_t>(16, mb.idx.size() * 4);
+-    const size_t gbytes = (size_t)mb.gpu_verts * sizeof(OutVertex);
+-    if (!mb.jobs.empty() && gbytes) {
+-        // one dispatch per kernel: its draws' vertices one after the other, with their parameter blocks in a buffer
+-        // and each thread's draw in tj (draws are often only a few vertices). The draws write disjoint ranges of gbuf.
+-        ensure_buffer(gbuf_dev, gbytes, Mem::Device);
+-        const Slice dbuf = upload(mb.vdata.data(), mb.vdata.size());
+-        // (counted first, then each group's vertex ids, parameter blocks and draw indices written straight into the
+-        // arena: no vectors to grow and copy)
+-        struct Group {
+-            VkPipeline ps;
+-            u32 njobs = 0, nverts = 0, jw = 0, vw = 0;
+-            Slice vb{}, pb{}, tb{};
+-        };
+-        std::vector<Group> groups;
+-        thread_local std::vector<u32> job_group;
+-        job_group.resize(mb.jobs.size());
+-        for (size_t k = 0; k < mb.jobs.size(); k++) {
+-            const GpuVsJob &j = mb.jobs[k];
+-            const VkPipeline ps = ((const VsKern *)j.kernel)->ps;
+-            u32 gi = 0;
+-            while (gi < groups.size() && groups[gi].ps != ps) gi++;
+-            if (gi == groups.size()) groups.push_back({ps});
+-            groups[gi].njobs++;
+-            groups[gi].nverts += j.p.nverts;
+-            job_group[k] = gi;
+-        }
+-        for (Group &g : groups) {
+-            g.vb = arena((size_t)g.nverts * 4);
+-            g.pb = arena((size_t)g.njobs * sizeof(VsParamsG));
+-            g.tb = arena((size_t)g.nverts * 4);
+-        }
+-        for (size_t k = 0; k < mb.jobs.size(); k++) {
+-            const GpuVsJob &j = mb.jobs[k];
+-            Group &g = groups[job_group[k]];
+-            VsParamsG *P = (VsParamsG *)g.pb.p + g.jw;
+-            memcpy((void *)P, &j.p, sizeof(VsParamsG));
+-            P->first = g.vw;
+-            memcpy(g.vb.p + (size_t)g.vw * 4, &mb.vids[j.vids_off], (size_t)j.p.nverts * 4);
+-            u32 *t = (u32 *)g.tb.p + g.vw;
+-            for (u32 i = 0; i < j.p.nverts; i++) t[i] = g.jw;
+-            g.vw += j.p.nverts;
+-            g.jw++;
+-        }
+-        VkCommandBuffer vcb = rec();
+-        barrier(vcb);
+-        for (const Group &g : groups) {
+-            if (!g.nverts) continue;
+-            vkCmdBindPipeline(vcb, VK_PIPELINE_BIND_POINT_COMPUTE, g.ps);
+-            VkDescriptorBufferInfo bi[5] = {{dbuf.buf->b, dbuf.off, std::max<size_t>(16, mb.vdata.size())},
+-                                            {g.vb.buf->b, g.vb.off, (size_t)g.nverts * 4},
+-                                            {g.pb.buf->b, g.pb.off, (size_t)g.njobs * sizeof(VsParamsG)},
+-                                            {gbuf_dev->b, 0, gbytes},
+-                                            {g.tb.buf->b, g.tb.off, (size_t)g.nverts * 4}};
+-            VkWriteDescriptorSet w[5];
+-            for (u32 i = 0; i < 5; i++) {
+-                w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+-                w[i].dstBinding = i;
+-                w[i].descriptorCount = 1;
+-                w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+-                w[i].pBufferInfo = &bi[i];
+-            }
+-            vkPushDescriptors(vcb, VK_PIPELINE_BIND_POINT_COMPUTE, v_layout, 0, 5, w);
+-            const u32 nt[4] = {g.nverts, 0, 0, 0};
+-            vkCmdPushConstants(vcb, v_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 16, nt);
+-            vkCmdDispatch(vcb, (g.nverts + 63) / 64, 1, 1);
++    std::vector<Group> groups;
++    thread_local std::vector<u32> job_group;
++    job_group.resize(mb.jobs.size());
++    for (size_t k = 0; k < mb.jobs.size(); k++) {
++        const GpuVsJob &j = mb.jobs[k];
++        const VkPipeline ps = ((const VsKern *)j.kernel)->ps;
++        u32 gi = 0;
++        while (gi < groups.size() && groups[gi].ps != ps) gi++;
++        if (gi == groups.size()) groups.push_back({ps});
++        groups[gi].njobs++;
++        groups[gi].nverts += j.p.nverts;
++        job_group[k] = gi;
++    }
++    for (Group &g : groups) {
++        g.vb = arena((size_t)g.nverts * 4);
++        g.pb = arena((size_t)g.njobs * sizeof(VsParamsG));
++        g.tb = arena((size_t)g.nverts * 4);
++    }
++    for (size_t k = 0; k < mb.jobs.size(); k++) {
++        const GpuVsJob &j = mb.jobs[k];
++        Group &g = groups[job_group[k]];
++        VsParamsG *P = (VsParamsG *)g.pb.p + g.jw;
++        memcpy((void *)P, &j.p, sizeof(VsParamsG));
++        P->first = g.vw;
++        memcpy(g.vb.p + (size_t)g.vw * 4, &mb.vids[j.vids_off], (size_t)j.p.nverts * 4);
++        u32 *t = (u32 *)g.tb.p + g.vw;
++        for (u32 i = 0; i < j.p.nverts; i++) t[i] = g.jw;
++        g.vw += j.p.nverts;
++        g.jw++;
++    }
++    VkCommandBuffer vcb = rec();
++    barrier(vcb);
++    for (const Group &g : groups) {
++        if (!g.nverts) continue;
++        vkCmdBindPipeline(vcb, VK_PIPELINE_BIND_POINT_COMPUTE, g.ps);
++        VkDescriptorBufferInfo bi[5] = {{dbuf.buf->b, dbuf.off, std::max<size_t>(16, mb.vdata.size())},
++                                        {g.vb.buf->b, g.vb.off, (size_t)g.nverts * 4},
++                                        {g.pb.buf->b, g.pb.off, (size_t)g.njobs * sizeof(VsParamsG)},
++                                        {gbuf_dev->b, 0, gbytes},
++                                        {g.tb.buf->b, g.tb.off, (size_t)g.nverts * 4}};
++        VkWriteDescriptorSet w[5];
++        for (u32 i = 0; i < 5; i++) {
++            w[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
++            w[i].dstBinding = i;
++            w[i].descriptorCount = 1;
++            w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
++            w[i].pBufferInfo = &bi[i];
+         }
++        vkPushDescriptors(vcb, VK_PIPELINE_BIND_POINT_COMPUTE, v_layout, 0, 5, w);
++        const u32 nt[4] = {g.nverts, 0, 0, 0};
++        vkCmdPushConstants(vcb, v_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 16, nt);
++        vkCmdDispatch(vcb, (g.nverts + 63) / 64, 1, 1);
+     }
++}
+ 
+-    std::unordered_map<u64, const Img *> surf_tex;
+-    for (const MSeg &seg : mb.segs)
+-        for (const TexUnitState &t : seg.ds->tex)
+-            if (t.surf && !surf_decoded.count(surf_key(t)) && !surf_tex.count(surf_key(t)))
+-                surf_tex[surf_key(t)] = surface_snapshot(t.surf_addr, t.w, t.h, t.surf_fmt);
+-
+-    // per segment: pipeline, uniforms, LUTs and textures, all made (and uploaded) before the pass begins
+-    struct Prep {
+-        const MSeg *seg;
+-        Pipe *pipe;
+-        bool fetch;  // the shader reads the destination
+-        VkRect2D sc;
+-        size_t uo, lo = 0, fo = 0;
+-        bool lut = false, fog = false, pt = false;  // pt: binding 2 holds the procedural texture's block (fo)
+-        VkImageView tv[3], fv[5];
+-        VkSampler sm[3];
+-    };
+-    std::vector<Prep> preps;
+-    preps.reserve(mb.segs.size());
+-    size_t uoff = 0;
+-    auto ualloc = [&](size_t n) {
+-        const size_t o = (uoff + kUniformAlign - 1) & ~(kUniformAlign - 1);
+-        uoff = o + n;
+-        return o;
+-    };
+-    std::unordered_map<const void *, size_t> lut_map;  // a LUT snapshot's place in the buffer
+-    const Slice us = arena(uniform_bytes(mb));
+-    u8 *ub = us.p;
+-    for (const MSeg &seg : mb.segs) {
+-        const DrawState &ds = *seg.ds;
+-        if (ds.skip || ds.shadow_mode || ds.gas) continue;
+-        Pipe *pipe = get_pipeline(ds);
+-        if (!pipe || !pipe->ps) {
+-            col.skipped++;
+-            continue;
+-        }
+-        const bool fetch = ds.need_shade && !fs_hw_blend(ds, {ShaderLang::GLSL, has_logic_op, MS});
+-        if (fetch && !has_local_read) {
+-            if (!warned_fetch) LOG("gpu vulkan: blending in the shader is not supported on this device, draws skipped\n");
+-            warned_fetch = true;
+-            continue;
+-        }
+-        Prep pr{};
+-        pr.seg = &seg;
+-        pr.pipe = pipe;
+-        pr.fetch = fetch;
+-        st_fetch += fetch;
+-        if (fetch && g_stats) LOG("gpu vulkan: draw blending in the shader (logic op %u, blend %u)\n", ds.logic_op, ds.blend);
+-        u32 sc[4];
+-        if (!scissor_rect(ds, rt, S, sc)) continue;
+-        pr.sc = {{(s32)sc[0], (s32)sc[1]}, {sc[2], sc[3]}};
+-        pr.uo = ualloc(sizeof(Uni));
+-        Uni &u = *(Uni *)(ub + pr.uo);
+-        fill_uniforms(u, ds, rt, S);
+-        if (ds.lighting) {
+-            const LightingState &l = ds.light;
+-            const void *lk = l.luts.get();
+-            auto it = lut_map.find(lk);
+-            if (it == lut_map.end()) {
+-                pr.lo = ualloc(sizeof(LightLuts));
+-                memcpy(ub + pr.lo, l.luts->vd, sizeof(LightLuts));
+-                lut_map[lk] = pr.lo;
+-            } else {
+-                pr.lo = it->second;
+-            }
+-            pr.lut = true;
+-        }
+-        if (ds.fog) {
+-            const void *fk = ds.fog_lut.get();
+-            auto it = lut_map.find(fk);
+-            if (it == lut_map.end()) {
+-                pr.fo = ualloc(sizeof(FogLut));
+-                memcpy(ub + pr.fo, ds.fog_lut->vd, sizeof(FogLut));
+-                lut_map[fk] = pr.fo;
+-            } else {
+-                pr.fo = it->second;
+-            }
+-            pr.fog = true;
+-        }
+-        if (ds.need_shade && ds.need_tex[3]) {
+-            pr.fo = ualloc(kProcTexBytes);
+-            fill_proctex(ub + pr.fo, ds);
+-            pr.pt = true;
+-        }
+-        for (int k = 0; k < 3; k++) {
+-            pr.tv[k] = black->view;
+-            pr.sm[k] = dummy_sampler;
+-        }
+-        for (int f = 0; f < 5; f++) pr.fv[f] = black->view;
+-        if (ds.need_shade) {
+-            draw_2d = !ds.depth_test;
+-            for (int k = 0; k < 3; k++) {
+-                const TexUnitState &t = ds.tex[k];
+-                if (!ds.need_tex[k] || t.null_tex) continue;
+-                // upscaling (texture filter): 2D and projected textures only (not cube or shadow maps)
+-                const bool up = (tf_mode || texpack::active()) && (k != 0 || t.type == 0 || t.type == 3);
+-                u32 ul = 0;
+-                const Img *tex = nullptr;
+-                if (t.surf) {
+-                    auto si = surf_tex.find(surf_key(t));
+-                    if (si != surf_tex.end()) tex = si->second;
+-                    auto di = surf_decoded.find(surf_key(t));
+-                    if (di != surf_decoded.end()) tex = get_texture(di->second);
+-                } else {
+-                    tex = get_texture(t.face[0], up ? &t : nullptr, &ul);
+-                }
+-                if (!tex) tex = black.get();
+-                pr.tv[k] = tex->view;
+-                pr.sm[k] = get_sampler(t, tex->levels, ul);
+-                // the LOD bias of a texture without mipmaps does nothing on the PICA (games leave any value);
+-                // upscaled, it has levels: no bias then, or a positive one would pick the original level
+-                if (ul && tex->levels == ul + 1) u.bias[k] = 0;
+-                if (k == 0 && (t.type == 1 || t.type == 4))
+-                    for (int f = 1; f < 6; f++) {
+-                        const Img *ft = get_texture(t.face[f]);
+-                        pr.fv[f - 1] = ft ? ft->view : tex->view;
+-                    }
+-            }
+-        }
+-        preps.push_back(pr);
+-    }
+-    arena_trim(us, uoff);
++void fg_record_flush(const RTConfig &rt, u32 H, GRT &col, GRT *dep, const LoadAction &cla, const LoadAction &dla,
++                     const MBatch &mb, std::vector<Prep> &preps, const u8 *ub, size_t ubytes);
++void fg_after_flush(const GRT &col, const GRT *dep);
++void fg_on_transfer(GRT &src, u32 rows, u32 TW, u32 flags, u32 row0);
++void fg_take_gen(FgGen &g);
++void fg_apply_want();
+ 
++struct PassOut {
++    bool wrote_color = false, wrote_depth = false, restore_c = false, restore_d = false;
++};
++// a flush's render pass into col (and dep: its depth target, null: a scratch one) of H rows: the draws of preps, their
++// uniforms in us, the vertices the CPU shaded in cbuf, the indices in ibuf, the kernels' in gbuf_dev (gbytes)
++PassOut encode_pass(const RTConfig &rt, u32 H, GRT &col, GRT *dep, LoadAction cla, LoadAction dla, const std::vector<Prep> &preps,
++                    const Slice &us, const Slice &cbuf, const Slice &ibuf, size_t cbytes, size_t ibytes, size_t gbytes) {
+     // the pass: with MSAA it draws into the multisampled targets and resolves them into the single-sample ones; a
+     // multisampled target older than its resolved copy (guest memory uploaded since) is restored from it first
+     const bool msaa = MS > 1;
+@@ -2925,7 +2759,9 @@ void vk_flush(const RTConfig &rt, const MBatch &mb) {
+         const VkViewport v = {0, (float)(rt.h * S), (float)(rt.w * S), -(float)(rt.h * S), 0, 1};
+         vkCmdSetViewport(cb, 0, 1, &v);
+     }
+-    bool wrote_color = false, wrote_depth = false;
++    PassOut po;
++    po.restore_c = restore_c;
++    po.restore_d = restore_d;
+     VkPipeline bound = VK_NULL_HANDLE;
+     for (const Prep &pr : preps) {
+         const DrawState &ds = *pr.seg->ds;
+@@ -3010,13 +2846,238 @@ void vk_flush(const RTConfig &rt, const MBatch &mb) {
+             vkCmdPipelineBarrier2(cb, &di);
+         }
+         vkCmdDraw(cb, pr.seg->count, 1, pr.seg->first, 0);
+-        if (ds.color_write) wrote_color = true;
+-        if (ds.depth_write || (ds.stencil && ds.st_mask_w)) wrote_depth = true;
++        if (ds.color_write) po.wrote_color = true;
++        if (ds.depth_write || (ds.stencil && ds.st_mask_w)) po.wrote_depth = true;
+     }
+     vkCmdEndRendering(cb);
++    return po;
++}
++
++void vk_flush(const RTConfig &rt, const MBatch &mb) {
++    if (!active || mb.empty() || !rt.color_addr || !pptr(rt.color_addr)) return;
++    if (rt.color_fmt & 0x80) {
++        if (!warned_shadow) LOG("gpu vulkan: shadow-map rendering is not supported, draws skipped\n");
++        warned_shadow = true;
++        return;
++    }
++    const double t0 = g_stats ? now_ms() : 0;
++    flushes++;
++    if (const u32 ws = want_scale.load(); ws && ws != S) apply_scale(ws);
++    if (const int wf = want_filter.load(); wf != tf_mode) {
++        LOG("gpu vulkan: texture filter %s -> %s\n", vk_texture_filter_name(tf_mode), vk_texture_filter_name(wf));
++        tf_mode = wf;
++        tf_drop_all();
++        gpu_outs.outs.clear();
++    }
++    flush_no++;
++    bool uses_depth = false;
++    for (const MSeg &seg : mb.segs) uses_depth |= seg.ds->depth_test || seg.ds->depth_write || seg.ds->stencil;
++    const bool has_dep = uses_depth && rt.depth_addr && pptr(rt.depth_addr);
++    const GRT *tall_c = find_view(rts, rt.color_addr, rt.w, rt.color_fmt, false, true);
++    const GRT *tall_d = has_dep ? find_view(rts, rt.depth_addr, rt.w, rt.depth_fmt, true, true) : nullptr;
++    const u32 hc = std::max(rt.h, tall_c ? tall_c->h : 0u), hd = has_dep ? std::max(rt.h, tall_d ? tall_d->h : 0u) : hc;
++    const u32 H = hc == hd ? hc : rt.h;
++    GRT &col = target_for(rt.color_addr, rt.w, H, rt.color_fmt, false);
++    GRT *dep = has_dep ? &target_for(rt.depth_addr, rt.w, H, rt.depth_fmt, true) : nullptr;
++    // (a game that draws a frame into the target it just transferred to the screen does not wait for that transfer;
++    // a pending depth write-back holding the colour target's memory is read on the GPU, below)
++    PendingXfer *dsrc = eager_writeback ? nullptr : depth_source(col);
++    drain_touching(col.addr, rt_bytes(col), &col, dsrc);
++    if (dep) drain_touching(dep->addr, rt_bytes(*dep), dep, nullptr);
++    if (dsrc) dsrc = depth_source(col);  // (gone if the depth target's own drain landed it)
++    for (auto &o : rts) {
++        if (o.get() == &col || o.get() == dep) continue;
++        const bool ov_c = overlaps(o->addr, rt_bytes(*o), col.addr, rt_bytes(col));
++        const bool ov_d = dep && overlaps(o->addr, rt_bytes(*o), dep->addr, rt_bytes(*dep));
++        if (!ov_c && !ov_d) continue;
++        if (o->gpu_newer) {
++            if (o->depth && ov_c && !ov_d && !eager_writeback && col.addr >= o->addr &&
++                col.addr + rt_bytes(col) <= o->addr + rt_bytes(*o) && (col.addr - o->addr) % storage_align == 0 &&
++                guest_kept(*o, "vulkan"))
++                dsrc = defer_depth_writeback(*o);
++            else if (o->depth) write_back_depth(*o);
++            else write_back_color(*o);
++        }
++        o->synced = false;
++    }
++    std::unordered_map<u64, const TexEntry *> surf_decoded;
++    auto surf_key = [](const TexUnitState &t) { return (u64)t.surf_addr << 32 ^ (u64)t.w << 20 ^ (u64)t.h << 4 ^ t.surf_fmt; };
++    for (const MSeg &seg : mb.segs)
++        for (const TexUnitState &t : seg.ds->tex) {
++            if (!t.surf || surf_decoded.count(surf_key(t))) continue;
++            GRT *r = find_color(rts, t.surf_addr, t.w, t.surf_fmt);
++            if (r && r->h >= t.h) continue;
++            vk_guest_read(t.surf_addr, t.w * t.h * pixel_bytes(cbuf_to_pixfmt(t.surf_fmt)));
++            surf_decoded[surf_key(t)] = texcache_get(t.surf_addr, t.w, t.h, t.surf_fmt, 1);
++        }
++    LoadAction cla;
++    if (dsrc && std::find(dsrc->restored.begin(), dsrc->restored.end(), &col) == dsrc->restored.end()) {
++        restore_from(col, *dsrc);
++    } else {
++        cla = sync_rt(col);
++    }
++    if (col.clear_next) {
++        col.clear_next = false;
++        cla.clear = true;
++        cla.color = 0;
++    }
++    LoadAction dla;
++    if (dep) dla = sync_rt(*dep);
++
++    // vertices (shaded by the CPU) and indices
++    auto upload = [&](const void *p, size_t n) {
++        const Slice sl = arena(n);
++        if (n) memcpy(sl.p, p, n);
++        return sl;
++    };
++    const Slice cbuf = upload(mb.cverts.data(), mb.cverts.size() * sizeof(OutVertex));
++    const Slice ibuf = upload(mb.idx.data(), mb.idx.size() * 4);
++    const size_t cbytes = std::max<size_t>(16, mb.cverts.size() * sizeof(OutVertex)), ibytes = std::max<size_t>(16, mb.idx.size() * 4);
++    const size_t gbytes = (size_t)mb.gpu_verts * sizeof(OutVertex);
++    if (!mb.jobs.empty() && gbytes) {
++        // one dispatch per kernel: its draws' vertices one after the other, with their parameter blocks in a buffer
++        // and each thread's draw in tj (draws are often only a few vertices). The draws write disjoint ranges of gbuf.
++        ensure_buffer(gbuf_dev, gbytes, Mem::Device);
++        const Slice dbuf = upload(mb.vdata.data(), mb.vdata.size());
++        encode_vs(mb, dbuf, gbytes);
++    }
++
++    std::unordered_map<u64, const Img *> surf_tex;
++    for (const MSeg &seg : mb.segs)
++        for (const TexUnitState &t : seg.ds->tex)
++            if (t.surf && !surf_decoded.count(surf_key(t)) && !surf_tex.count(surf_key(t)))
++                surf_tex[surf_key(t)] = surface_snapshot(t.surf_addr, t.w, t.h, t.surf_fmt);
++
++    // per segment: pipeline, uniforms, LUTs and textures, all made (and uploaded) before the pass begins
++    std::vector<Prep> preps;
++    preps.reserve(mb.segs.size());
++    size_t uoff = 0;
++    auto ualloc = [&](size_t n) {
++        const size_t o = (uoff + kUniformAlign - 1) & ~(kUniformAlign - 1);
++        uoff = o + n;
++        return o;
++    };
++    std::unordered_map<const void *, size_t> lut_map;  // a LUT snapshot's place in the buffer
++    const Slice us = arena(uniform_bytes(mb));
++    u8 *ub = us.p;
++    // (frame generation keeps the bytes: built in ordinary memory and copied over, since reading upload memory back
++    // is very slow)
++    static std::vector<u8> ub_cpu;
++    if (g_framegen) {
++        ub_cpu.resize(std::max<size_t>(uniform_bytes(mb), 16));
++        ub = ub_cpu.data();
++    }
++    for (const MSeg &seg : mb.segs) {
++        const DrawState &ds = *seg.ds;
++        if (ds.skip || ds.shadow_mode || ds.gas) continue;
++        Pipe *pipe = get_pipeline(ds);
++        if (!pipe || !pipe->ps) {
++            col.skipped++;
++            continue;
++        }
++        const bool fetch = ds.need_shade && !fs_hw_blend(ds, {ShaderLang::GLSL, has_logic_op, MS});
++        if (fetch && !has_local_read) {
++            if (!warned_fetch) LOG("gpu vulkan: blending in the shader is not supported on this device, draws skipped\n");
++            warned_fetch = true;
++            continue;
++        }
++        Prep pr{};
++        pr.seg = &seg;
++        pr.pipe = pipe;
++        pr.fetch = fetch;
++        st_fetch += fetch;
++        if (fetch && g_stats) LOG("gpu vulkan: draw blending in the shader (logic op %u, blend %u)\n", ds.logic_op, ds.blend);
++        u32 sc[4];
++        if (!scissor_rect(ds, rt, S, sc)) continue;
++        pr.sc = {{(s32)sc[0], (s32)sc[1]}, {sc[2], sc[3]}};
++        pr.uo = ualloc(sizeof(Uni));
++        Uni &u = *(Uni *)(ub + pr.uo);
++        fill_uniforms(u, ds, rt, S);
++        if (ds.lighting) {
++            const LightingState &l = ds.light;
++            const void *lk = l.luts.get();
++            auto it = lut_map.find(lk);
++            if (it == lut_map.end()) {
++                pr.lo = ualloc(sizeof(LightLuts));
++                memcpy(ub + pr.lo, l.luts->vd, sizeof(LightLuts));
++                lut_map[lk] = pr.lo;
++            } else {
++                pr.lo = it->second;
++            }
++            pr.lut = true;
++        }
++        if (ds.fog) {
++            const void *fk = ds.fog_lut.get();
++            auto it = lut_map.find(fk);
++            if (it == lut_map.end()) {
++                pr.fo = ualloc(sizeof(FogLut));
++                memcpy(ub + pr.fo, ds.fog_lut->vd, sizeof(FogLut));
++                lut_map[fk] = pr.fo;
++            } else {
++                pr.fo = it->second;
++            }
++            pr.fog = true;
++        }
++        if (ds.need_shade && ds.need_tex[3]) {
++            pr.fo = ualloc(kProcTexBytes);
++            fill_proctex(ub + pr.fo, ds);
++            pr.pt = true;
++        }
++        for (int k = 0; k < 3; k++) {
++            pr.tv[k] = black->view;
++            pr.sm[k] = dummy_sampler;
++        }
++        for (int f = 0; f < 5; f++) pr.fv[f] = black->view;
++        if (ds.need_shade) {
++            draw_2d = !ds.depth_test;
++            for (int k = 0; k < 3; k++) {
++                const TexUnitState &t = ds.tex[k];
++                if (!ds.need_tex[k] || t.null_tex) continue;
++                // upscaling (texture filter): 2D and projected textures only (not cube or shadow maps)
++                const bool up = (tf_mode || texpack::active()) && (k != 0 || t.type == 0 || t.type == 3);
++                u32 ul = 0;
++                const Img *tex = nullptr;
++                fg_last_tex = nullptr;
++                if (t.surf) {
++                    auto si = surf_tex.find(surf_key(t));
++                    if (si != surf_tex.end()) {
++                        tex = si->second;
++                        if (g_framegen && tex) pr.surf |= 1u << k;
++                    }
++                    auto di = surf_decoded.find(surf_key(t));
++                    if (di != surf_decoded.end()) tex = get_texture(di->second);
++                } else {
++                    tex = get_texture(t.face[0], up ? &t : nullptr, &ul);
++                }
++                if (g_framegen && fg_last_tex && tex == fg_last_tex->get()) pr.keep[k] = *fg_last_tex;
++                if (!tex) tex = black.get();
++                pr.tv[k] = tex->view;
++                pr.sm[k] = get_sampler(t, tex->levels, ul);
++                // the LOD bias of a texture without mipmaps does nothing on the PICA (games leave any value);
++                // upscaled, it has levels: no bias then, or a positive one would pick the original level
++                if (ul && tex->levels == ul + 1) u.bias[k] = 0;
++                if (k == 0 && (t.type == 1 || t.type == 4))
++                    for (int f = 1; f < 6; f++) {
++                        fg_last_tex = nullptr;
++                        const Img *ft = get_texture(t.face[f]);
++                        pr.fv[f - 1] = ft ? ft->view : tex->view;
++                        if (g_framegen && ft && fg_last_tex) pr.keep[3 + f - 1] = *fg_last_tex;
++                        else if (g_framegen) pr.keep[3 + f - 1] = pr.keep[k];
++                    }
++            }
++        }
++        preps.push_back(pr);
++    }
++    if (g_framegen && uoff) memcpy(us.p, ub, uoff);
++    arena_trim(us, uoff);
++
++    if (g_framegen) fg_record_flush(rt, H, col, dep, cla, dla, mb, preps, ub, uoff);
++    const PassOut po = encode_pass(rt, H, col, dep, cla, dla, preps, us, cbuf, ibuf, cbytes, ibytes, gbytes);
++    const bool wrote_color = po.wrote_color, wrote_depth = po.wrote_depth, restore_c = po.restore_c, restore_d = po.restore_d;
+     if (wrote_color) col.gpu_newer = true;
+     col.version++;
+     if (dep && wrote_depth) dep->gpu_newer = true;
++    if (g_framegen) fg_after_flush(col, dep);
+     if (eager_writeback) {
+         if (col.gpu_newer) write_back_color(col);
+         if (dep && dep->gpu_newer) write_back_depth(*dep);
+@@ -3139,8 +3200,24 @@ void clear_now(GRT &r) {
+     clear_image(*r.tex, false, 0, 0, 0);
+     r.ms_valid = false;
+ }
++// frame generation: the frontend's present images, two sets of n (in a set: the in-between pictures, then the frame
++// itself), written in turn so that the set being shown is left alone
++struct FgSets {
++    std::mutex m;
++    u64 img[2][8] = {};
++    int n = 0;  // (0: none registered)
++    u32 w = 0, h = 0;
++    u64 serial = 0, counter = 0, last_tl = 0;
++    u64 content[2] = {};
++    int next = 0;
++    bool busy = false;  // the GX thread is writing a set (fg_finish_frame, without the lock); cv: it is done
++    std::condition_variable cv;
++} fg_sets;
++void fg_copy_to_present(VkCommandBuffer cb, const Buf &b, u64 image, u32 w, u32 h);
+ }  // namespace
+ 
++#include "gpu/vk_framegen.inc"
++
+ bool vk_defer_transfer(u32 in_paddr, u32 out_paddr, u32 in_dims, u32 out_dims, u32 flags, u32 out_size) {
+     if (!active || eager_writeback || (flags & 2)) return false;
+     u32 row0 = 0;
+@@ -3179,6 +3256,8 @@ bool vk_defer_transfer(u32 in_paddr, u32 out_paddr, u32 in_dims, u32 out_dims, u
+     const u32 tp[4] = {in_dims & 0xffff, out_w, out_h, flags}, tq[4] = {in_paddr - src->addr, 0, 0, 0};
+     dispatch(cb, K_TCONV, {kb(0, *op->gbytes), kb(1, *op->obytes)}, tp, tq, out_w, out_h);
+     op->tl = submit();
++    if (g_framegen && (out_dims >> 16) == 400) fg_on_transfer(*src, rows, TW, flags, row0);
++    if ((out_dims >> 16) == 400) fg_apply_want();
+     src->gpu_newer = false;
+     src->own = false;
+     if (clear_after_top) clear_overlapping(rts, *src);
+@@ -3194,6 +3273,7 @@ bool vk_defer_transfer(u32 in_paddr, u32 out_paddr, u32 in_dims, u32 out_dims, u
+         DisplayImage &d = new_display(out_paddr, out_size, out_dims, flags, rows, TW);
+         d.tl = op->tl;
+         d.buf = op->disp;
++        if (g_framegen && (out_dims >> 16) == 400) fg_take_gen(d.gen);
+         d.incomplete = src->skipped > 0;
+         src->skipped = 0;
+     }
+@@ -3302,6 +3382,8 @@ void vk_display_transfer(u32 in_paddr, u32 out_paddr, u32 in_dims, u32 out_dims,
+     barrier(cb);
+     encode_rot(cb, *src, *buf, rows, TW, flags, row0);
+     const u64 tl = submit();  // (not waited for: the UI waits if it reads the image before the GPU made it)
++    if (g_framegen && out_h0 == 400) fg_on_transfer(*src, rows, TW, flags, row0);
++    if (out_h0 == 400) fg_apply_want();
+     const u32 hs = ((flags >> 24) & 3) ? 1 : 0, vs = ((flags >> 24) & 3) == 2 ? 1 : 0;
+     const u32 out_size = (out_w0 >> hs) * (out_h0 >> vs) * pixel_bytes((flags >> 12) & 7);
+     std::lock_guard<std::mutex> lk(disp_mtx);
+@@ -3310,6 +3392,7 @@ void vk_display_transfer(u32 in_paddr, u32 out_paddr, u32 in_dims, u32 out_dims,
+     d.tl = tl;
+     d.direct = true;
+     d.buf = buf;
++    if (g_framegen && out_h0 == 400) fg_take_gen(d.gen);
+     d.incomplete = src->skipped > 0;
+     src->skipped = 0;
+     src->own = false;
+@@ -3429,6 +3512,22 @@ bool copy_view(const Buf &buf, u32 dw, const DisplayView<DisplayImage> &v, u64 t
+     ui_submit_wait(tl);
+     return true;
+ }
++// a picture (w x h RGBA8 rows in b) into a present image, in the GX thread's command stream
++void fg_copy_to_present(VkCommandBuffer cb, const Buf &b, u64 image, u32 w, u32 h) {
++    const VkImage img = (VkImage)(uintptr_t)image;
++    barrier(cb);
++    image_barrier(cb, img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
++                  VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_NONE, VK_PIPELINE_STAGE_2_COPY_BIT,
++                  VK_ACCESS_2_TRANSFER_WRITE_BIT);
++    VkBufferImageCopy c{};
++    c.bufferRowLength = w;
++    c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
++    c.imageExtent = {w, h, 1};
++    vkCmdCopyBufferToImage(cb, b.b, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
++    image_barrier(cb, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
++                  VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
++                  VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
++}
+ // fn's ScreenImage for a view of a display buffer (copy_to only when presenting on this device)
+ void view_pixels(const BufP &buf, u32 dw, u64 tl, const DisplayView<DisplayImage> &v, const std::function<void(const ScreenImage &)> &fn) {
+     ScreenImage si{(const u32 *)buf->p + (size_t)v.y0 * dw + v.x0, (int)v.w, (int)v.h, (int)dw, {}};
+@@ -3545,6 +3644,52 @@ u64 vk_use_display_image(u32 fb_paddr, u32 stride, u32 lines, u64 have, const st
+     return v.key;
+ }
+ 
++// Frame generation: picture idx (the in-between ones, then the frame itself) of the image the framebuffer shows, in
++// the frontend's present images. 0: no image, or the one the UI has (have); 1: no such picture; 2: finished, in set
++// *set; 3: the GPU has not finished it (never waited for); 4: the image has draws left out (no pictures were made; *set: the set written last).
++int vk_gen_picture(u32 fb_paddr, u32 stride, u32 lines, u64 have, int idx, int *set, u64 *key) {
++    u64 tl;
++    if (key) *key = 0;
++    {
++        std::lock_guard<std::mutex> lk(disp_mtx);
++        DisplayView<DisplayImage> v;
++        if (!displays.view(fb_paddr, stride, lines, v)) return 0;
++        if (key) *key = v.key;
++        if (v.key == have) return 0;
++        const FgGen &g = v.d->gen;
++        if (v.d->incomplete) {
++            std::lock_guard<std::mutex> lk2(fg_sets.m);
++            *set = fg_sets.next ^ 1;  // (the set written last: the next pictures go into the other one)
++            return 4;
++        }
++        if (g.set < 0 || idx < 0 || (size_t)idx >= g.tl.size() || !g.tl[idx]) return 1;
++        if (v.x0 || v.y0 || v.w != v.d->w || v.h != v.d->h) return 1;  // (only a part is shown: not handled)
++        std::lock_guard<std::mutex> lk2(fg_sets.m);
++        if (g.serial != fg_sets.serial || g.content != fg_sets.content[g.set]) return 1;  // (written over since)
++        tl = g.tl[idx];
++        *set = g.set;
++    }
++    return completed_value() < tl ? 3 : 2;
++}
++// The frontend's present images for frame generation: two sets of n, each w x h (images null or n 0: none any more).
++// Returns once nothing is being copied into the ones registered before, which may then be destroyed.
++void vk_fg_set_images(const u64 *images, int n, int w, int h) {
++    u64 tl;
++    {
++        std::unique_lock<std::mutex> lk(fg_sets.m);
++        fg_sets.cv.wait(lk, [] { return !fg_sets.busy; });  // (a set being written: its last copy is in last_tl then)
++        tl = fg_sets.last_tl;
++        fg_sets.n = images && n > 0 && n <= 8 ? n : 0;
++        fg_sets.w = (u32)w;
++        fg_sets.h = (u32)h;
++        fg_sets.serial++;
++        for (int k = 0; k < 2; k++)
++            for (int i = 0; i < 8; i++) fg_sets.img[k][i] = i < fg_sets.n ? images[k * fg_sets.n + i] : 0;
++        fg_sets.content[0] = fg_sets.content[1] = 0;
++    }
++    wait_value(tl);
++}
++
+ bool vk_get_display_image(int screen, const u32 **rgba, int *w, int *h) {
+     u32 addr;
+     {
+@@ -3577,6 +3722,8 @@ const HwBackend *vulkan_backend() {
+         .get_display_image_for = vk_get_display_image_for,
+         .use_display_image = vk_use_display_image,
+         .get_display_image = vk_get_display_image,
++        .gen_picture = vk_gen_picture,
++        .fg_set_images = vk_fg_set_images,
+         .set_scale = vk_set_scale,
+         .scale = vk_scale,
+         .scale_is_auto = vk_scale_is_auto,
+diff --git a/runtime/gpu_iface.h b/runtime/gpu_iface.h
+index 01ad1bb..d2675b7 100644
+--- a/runtime/gpu_iface.h
++++ b/runtime/gpu_iface.h
+@@ -37,6 +37,21 @@ struct ScreenImage {
+     std::function<bool(u64 image)> copy_to;
+ };
+ u64 use_display_image(u32 fb_paddr, u32 stride, u32 lines, u64 have, const std::function<void(const ScreenImage &)> &fn);
++// Frame generation (framegen_mult() pictures shown per game frame: the in-between ones, then the frame itself). The
++// frontend registers two sets of that many present images, each the size of the top screen's (fg_set_images: images
++// = set 0's then set 1's; null: none any more; returns once the ones registered before are no longer written and may
++// be destroyed), and the backend puts each new frame's pictures into one set, in turn. gen_picture: picture idx of the
++// image use_display_image would give: 0: that image is the one the UI has (have; or there is none), 1: no such
++// picture, 2: finished, in set *set, 3: the GPU has not finished it (it is never waited for), 4: the image has draws
++// left out (use_display_image holds such an image back for a few frames) and no pictures: the sets are as they were, *set is the one written last (the other one is written next).
++// (*key, when not null: the version of the image, 0 without one)
++int gen_picture(u32 fb_paddr, u32 stride, u32 lines, u64 have, int idx, int *set, u64 *key = nullptr);
++// set_framegen: pictures per game frame from now on (under 2: off), unless RECOMP_FRAMEGEN is set (framegen_env:
++// its value, 0 when unset), which then decides alone. framegen_possible: the backend can do it.
++void set_framegen(int n);
++int framegen_env();
++bool framegen_possible();
++void fg_set_images(const u64 *images, int n, int w, int h);
+ // Presenting through the GPU backend's own device (the Vulkan backend, with SDL's Vulkan renderer made on it): no
+ // read-back of the screens' images. set_present_extensions: before init, the instance extensions the window system
+ // needs; present_device: after it, where the renderer goes (false: not possible, the images go through the CPU).
+diff --git a/runtime/menu.cpp b/runtime/menu.cpp
+index 4b4c30b..7e9c2d4 100644
+--- a/runtime/menu.cpp
++++ b/runtime/menu.cpp
+@@ -369,6 +369,16 @@ std::vector<Row> rows(Page p) {
+             r.push_back({"Widescreen", onoff(s.widescreen), "Experimental: a wide picture (16:9, a little wider in a maximized window) in a window or screen at least 16:9 wide, "
+                          "showing more of the world at the sides. Some screens may look off.",
+                          [&s](int) { s.widescreen = !s.widescreen; }});
++        if (gpu::framegen_possible() && !gpu::framegen_env()) {
++            static const int vals[] = {0, 2, 4, 1};
++            static const char *const names[] = {"Off", "120 a second", "240 a second", "Match the display"};
++            int at = 0;
++            for (int i = 0; i < 4; i++)
++                if (vals[i] == s.smooth) at = i;
++            r.push_back({"Smooth motion", names[at], "Experimental: in-between pictures drawn between the game's frames, for displays faster than 60 Hz. "
++                         "Never more than the display can show. Costs graphics power: lower the internal resolution if the game slows down.",
++                         [&s, at](int d) { s.smooth = vals[(at + d + 4) % 4]; }});
++        }
+         {
+             static const std::vector<std::string> pip_names = {"Off", "When it changes", "Always"},
+                                                    corners = {"Top right", "Top left", "Bottom right", "Bottom left"},
+diff --git a/runtime/onescreen.cpp b/runtime/onescreen.cpp
+index e4162fb..d47bdf1 100644
+--- a/runtime/onescreen.cpp
++++ b/runtime/onescreen.cpp
+@@ -4,6 +4,8 @@
+ // with the game's own call for it ("tools hold"), made on its thread.
+ #include "onescreen.h"
+ 
++#include "frontend.h"
++
+ #include <algorithm>
+ #include <cmath>
+ #include <cstring>
+@@ -1078,8 +1080,8 @@ static void draw_lite_map(SDL_Renderer *r, SDL_Texture *bottom, float px) {
+     const profile::MapArea *a = map_area();
+     if (overlay == MAP && a) {
+         last = *a;
+-        t = std::min(1.0f, t + 0.2f);
+-    } else {
++        if (!frontend_inbetween()) t = std::min(1.0f, t + 0.2f);
++    } else if (!frontend_inbetween()) {
+         t = std::max(0.0f, t - 0.25f);
+     }
+     if (t <= 0 || !bottom || last.w <= 0 || last.h <= 0) return;
+@@ -1153,8 +1155,8 @@ void draw(SDL_Renderer *r, SDL_Texture *bottom, float px) {
+     static float shown_t;
+     if (overlay != NONE) {
+         shown = overlay;
+-        shown_t = std::min(1.0f, shown_t + 0.14f);
+-    } else {
++        if (!frontend_inbetween()) shown_t = std::min(1.0f, shown_t + 0.14f);
++    } else if (!frontend_inbetween()) {
+         shown_t = std::max(0.0f, shown_t - 0.2f);
+         if (shown_t <= 0) shown = NONE;
+     }
+diff --git a/runtime/settings.cpp b/runtime/settings.cpp
+index 5026188..1c03d23 100644
+--- a/runtime/settings.cpp
++++ b/runtime/settings.cpp
+@@ -72,6 +72,7 @@ void settings_load() {
+     num("fps60", s.fps60);
+     num("outlines", s.outlines);
+     num("widescreen", s.widescreen);
++    num("smooth_motion", s.smooth);
+     num("item_stacks", s.stack_items);  // (a new key: on by default, whatever "stack_items" said)
+     num("free_camera", s.free_camera);
+     num("camera_invert_y", s.camera_invert_y);
+@@ -104,7 +105,7 @@ void settings_save() {
+       << "\nforgive_unsaved=" << s.forgive_unsaved << "\nautosave=" << s.autosave
+       << "\npip=" << s.pip << "\npip_corner=" << s.pip_corner << "\npip_x=" << s.pip_x << "\npip_y=" << s.pip_y
+       << "\npip_size=" << s.pip_size << "\nauto_focus=" << s.auto_focus << "\nhud=" << s.hud
+-      << "\ntex_filter=" << s.tex_filter << "\ntexture_pack=" << s.texture_pack << "\npack_ui=" << s.pack_ui << "\nfps60=" << s.fps60 << "\noutlines=" << s.outlines << "\nwidescreen=" << s.widescreen << "\nitem_stacks=" << s.stack_items << "\naim_speed=" << s.aim_speed << "\nflight_speed=" << s.flight_speed << "\nskip_intro=" << s.skip_intro << "\nswords=" << s.swords << "\nclassic_layout=" << s.classic_layout
++      << "\ntex_filter=" << s.tex_filter << "\ntexture_pack=" << s.texture_pack << "\npack_ui=" << s.pack_ui << "\nfps60=" << s.fps60 << "\noutlines=" << s.outlines << "\nwidescreen=" << s.widescreen << "\nsmooth_motion=" << s.smooth << "\nitem_stacks=" << s.stack_items << "\naim_speed=" << s.aim_speed << "\nflight_speed=" << s.flight_speed << "\nskip_intro=" << s.skip_intro << "\nswords=" << s.swords << "\nclassic_layout=" << s.classic_layout
+       << "\nfree_camera=" << s.free_camera << "\ncamera_invert_y=" << s.camera_invert_y
+       << "\npad_prompts=" << s.pad_prompts << "\ngame_language=" << s.game_language << "\n";
+ }
+diff --git a/runtime/settings.h b/runtime/settings.h
+index 86ecb44..f772dcc 100644
+--- a/runtime/settings.h
++++ b/runtime/settings.h
+@@ -25,6 +25,7 @@ struct Settings {
+     bool show_fps = false;  // frame rate counter in the corner
+     bool classic_layout = false;  // "Classic 3DS layout": the game's two screens as made, its profile's one-screen
+                                   // rules left out (from the next start; RECOMP_CLASSIC=0/1 wins)
++    int smooth = 0;         // frame generation, in-between pictures: 0 off, 1 as many as the display shows, 2 = 120, 4 = 240 a second
+     bool widescreen = false; // the top screen alone, 16:9 to 1.82:1 in a window at least 16:9 wide, with a wider 3D view
+     bool skip_intro = false; // the game's opening logos and movie skipped (games whose profile reads "skipintro")
+     std::string game_language;  // the game's text language, a name of its profile's "language" rule ("": the first)
+diff --git a/runtime/stacks.cpp b/runtime/stacks.cpp
+index 549c81d..8976199 100644
+--- a/runtime/stacks.cpp
++++ b/runtime/stacks.cpp
+@@ -15,6 +15,7 @@
+ #include <sstream>
+ #include <vector>
+ 
++#include "frontend.h"
+ #include "onescreen.h"
+ #include "profile.h"
+ #include "rt.h"
+@@ -256,7 +257,7 @@ void draw(SDL_Renderer *r, const SDL_FRect &d, float px, float alpha) {
+     constexpr int kSettleFrames = 12;
+     static int shown_frames;
+     const bool shown = profile::cond(t.open_cond) || (st.shown_cond >= 0 && profile::cond(st.shown_cond));
+-    shown_frames = shown ? shown_frames + 1 : 0;
++    if (!frontend_inbetween()) shown_frames = shown ? shown_frames + 1 : 0;
+     if (st.kinds.empty() || !d.w || alpha <= 0 || (int)t.slots.size() < kSlots || shown_frames < kSettleFrames) return;
+     alpha *= std::min(1.0f, (shown_frames - kSettleFrames + 1) / 6.0f);
+     int n[kSlots];
