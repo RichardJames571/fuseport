@@ -1,0 +1,1668 @@
+diff --git a/runtime/lang.cpp b/runtime/lang.cpp
+new file mode 100644
+index 0000000..b57c6a3
+--- /dev/null
++++ b/runtime/lang.cpp
+@@ -0,0 +1,833 @@
++// The runtime's own words in the game's text language (lang.h): one table, English first (the key, exactly as the
++// code writes it), then French, German, Italian, Spanish. The words follow the game's own where it has them (its
++// message files: Sauvegarder / Speichern / Salva / Guardar, Équipe / Team / Squadra / Equipo, Annuler, Bestätigen...).
++// French has no-break spaces (U+00A0) before ? ! : ; so that a line is not broken there.
++#include "lang.h"
++
++#include <cstdarg>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <mutex>
++#include <set>
++#include <string_view>
++#include <unordered_map>
++
++#include "profile.h"
++#include "rt.h"
++
++namespace lang {
++namespace {
++
++struct Entry {
++    const char *en, *fr, *de, *it, *es;
++};
++
++const Entry kTable[] = {
++    // ---- the list of pages
++    {"PAUSED", "PAUSE", "PAUSE", "PAUSA", "PAUSA"},
++    {"Resume", "Reprendre", "Fortsetzen", "Riprendi", "Reanudar"},
++    {"Back to the game.", "Retour au jeu.", "Zurück zum Spiel.", "Torna al gioco.", "Vuelve al juego."},
++    {"Game", "Jeu", "Spiel", "Gioco", "Juego"},
++    {"Language, speed and what the game does by itself.", "Langue, vitesse et ce que le jeu fait tout seul.",
++     "Sprache, Tempo und was das Spiel von selbst tut.", "Lingua, velocità e ciò che il gioco fa da solo.",
++     "Idioma, velocidad y lo que el juego hace solo."},
++    {"Picture", "Image", "Bild", "Immagine", "Imagen"},
++    {"Screen, sharpness and motion.", "Écran, netteté et mouvement.", "Bildschirm, Schärfe und Bewegung.",
++     "Schermo, nitidezza e movimento.", "Pantalla, nitidez y movimiento."},
++    {"Sound & controls", "Son et commandes", "Ton & Steuerung", "Audio e comandi", "Sonido y controles"},
++    {"Volume and button prompts.", "Volume et symboles des boutons.", "Lautstärke und Tastensymbole.",
++     "Volume e simboli dei tasti.", "Volumen y símbolos de los botones."},
++    {"Saves", "Sauvegardes", "Spielstände", "Salvataggi", "Guardado"},
++    {"Backups, quick saves and cloud saves.", "Copies, sauvegardes rapides et sauvegardes en ligne.",
++     "Sicherungen, Schnellspeicher und Cloud-Spielstände.", "Copie, salvataggi rapidi e salvataggi nel cloud.",
++     "Copias, guardados rápidos y guardado en la nube."},
++    {"Clock", "Horloge", "Uhr", "Orologio", "Reloj"},
++    {"The 3DS clock the game reads.", "L'horloge de la 3DS que le jeu consulte.", "Die 3DS-Uhr, die das Spiel liest.",
++     "L'orologio del 3DS che il gioco legge.", "El reloj de la 3DS que consulta el juego."},
++    {"Cheats", "Triches", "Cheats", "Trucchi", "Trucos"},
++    {"Cheats, and the 3DS clock the game reads.", "Triches, et l'horloge de la 3DS que le jeu consulte.",
++     "Cheats und die 3DS-Uhr, die das Spiel liest.", "Trucchi e l'orologio del 3DS che il gioco legge.",
++     "Trucos y el reloj de la 3DS que consulta el juego."},
++    {"Advanced", "Avancé", "Erweitert", "Avanzate", "Avanzado"},
++    {"Two-screen layouts and technical picture settings.", "Dispositions à deux écrans et réglages techniques de l'image.",
++     "Zwei-Bildschirm-Anordnungen und technische Bildeinstellungen.",
++     "Disposizioni a due schermi e impostazioni tecniche dell'immagine.",
++     "Disposiciones de dos pantallas y ajustes técnicos de imagen."},
++    {"Restart to apply", "Relancer pour appliquer", "Neu starten und anwenden", "Riavvia per applicare", "Reiniciar y aplicar"},
++    {"Restarts the game now, to apply the picture changes.", "Relance le jeu maintenant pour appliquer les changements d'image.",
++     "Startet das Spiel jetzt neu, um die Bildänderungen anzuwenden.",
++     "Riavvia subito il gioco per applicare le modifiche all'immagine.",
++     "Reinicia el juego ahora para aplicar los cambios de imagen."},
++    {"Restart game", "Relancer le jeu", "Spiel neu starten", "Riavvia il gioco", "Reiniciar el juego"},
++    {"Starts the game again from its title screen.", "Relance le jeu depuis son écran titre.",
++     "Startet das Spiel ab dem Titelbildschirm neu.", "Riavvia il gioco dalla schermata del titolo.",
++     "Vuelve a iniciar el juego desde la pantalla de título."},
++    {"Restart the game? Progress since its last save is lost.",
++     "Relancer le jeu ? La progression depuis la dernière sauvegarde sera perdue.",
++     "Das Spiel neu starten? Der Fortschritt seit dem letzten Speichern geht verloren.",
++     "Riavviare il gioco? I progressi dopo l'ultimo salvataggio andranno persi.",
++     "¿Reiniciar el juego? Se perderá el progreso desde el último guardado."},
++    {"Choose another game", "Choisir un autre jeu", "Anderes Spiel wählen", "Scegli un altro gioco", "Elegir otro juego"},
++    {"Leave this game? Progress since its last save is lost.",
++     "Quitter ce jeu ? La progression depuis la dernière sauvegarde sera perdue.",
++     "Dieses Spiel verlassen? Der Fortschritt seit dem letzten Speichern geht verloren.",
++     "Uscire da questo gioco? I progressi dopo l'ultimo salvataggio andranno persi.",
++     "¿Salir de este juego? Se perderá el progreso desde el último guardado."},
++    {"Quit", "Quitter", "Beenden", "Esci", "Salir"},
++    {"Closes the game.", "Ferme le jeu.", "Schließt das Spiel.", "Chiude il gioco.", "Cierra el juego."},
++    {"Quit? Progress since the game's last save is lost.",
++     "Quitter ? La progression depuis la dernière sauvegarde sera perdue.",
++     "Beenden? Der Fortschritt seit dem letzten Speichern geht verloren.",
++     "Uscire? I progressi dopo l'ultimo salvataggio andranno persi.",
++     "¿Salir? Se perderá el progreso desde el último guardado."},
++    // ---- shared
++    {"On", "Oui", "An", "Sì", "Sí"},
++    {"Off", "Non", "Aus", "No", "No"},
++    {" Applies from the next start.", " Prend effet au prochain lancement.", " Gilt ab dem nächsten Start.",
++     " Vale dal prossimo avvio.", " Se aplica en el próximo inicio."},
++    {" (from the next start)", " (au prochain lancement)", " (ab dem nächsten Start)", " (dal prossimo avvio)",
++     " (en el próximo inicio)"},
++    {" Applies after a restart.", " Prend effet après relance du jeu.", " Gilt nach einem Neustart.",
++     " Vale dopo un riavvio.", " Se aplica tras reiniciar."},
++    {" A change applies after a restart.", " Tout changement prend effet après relance du jeu.",
++     " Eine Änderung gilt nach einem Neustart.", " Una modifica vale dopo un riavvio.",
++     " Un cambio se aplica tras reiniciar."},
++    {"Restart now to apply", "Relancer maintenant pour appliquer", "Jetzt neu starten und anwenden",
++     "Riavvia ora per applicare", "Reiniciar ahora y aplicar"},
++    {"Are you sure?", "Confirmer ?", "Sicher?", "Confermi?", "¿Seguro?"},
++    {"Cancel", "Annuler", "Abbrechen", "Annulla", "Cancelar"},
++    {"Confirm", "Confirmer", "Bestätigen", "Conferma", "Confirmar"},
++    {"Not now", "Pas maintenant", "Jetzt nicht", "Non ora", "Ahora no"},
++    // ---- Game
++    {"Language", "Langue", "Sprache", "Lingua", "Idioma"},
++    {"The language of the game's text.", "La langue des textes du jeu.", "Die Sprache der Spieltexte.",
++     "La lingua dei testi del gioco.", "El idioma de los textos del juego."},
++    {"English", "Anglais", "Englisch", "Inglese", "Inglés"},
++    {"French", "Français", "Französisch", "Francese", "Francés"},
++    {"German", "Allemand", "Deutsch", "Tedesco", "Alemán"},
++    {"Italian", "Italien", "Italienisch", "Italiano", "Italiano"},
++    {"Spanish", "Espagnol", "Spanisch", "Spagnolo", "Español"},
++    {"Skip intro", "Passer l'intro", "Intro überspringen", "Salta l'intro", "Saltar la intro"},
++    {"Goes straight to the title screen when the game starts.", "Va directement à l'écran titre au lancement du jeu.",
++     "Geht beim Start des Spiels direkt zum Titelbildschirm.", "Va subito alla schermata del titolo all'avvio del gioco.",
++     "Va directamente a la pantalla de título al iniciar el juego."},
++    {"Restore swords", "Rétablir les épées", "Schwerter wiederherstellen", "Ripristina le spade", "Restaurar las espadas"},
++    {"Uses the original swords in the attack and story scenes where the US release changed them to wooden sticks (from "
++     "the next scene).",
++     "Remet les épées d'origine dans les scènes d'attaque et d'histoire où elles avaient été remplacées par des bâtons "
++     "en bois (dès la prochaine scène).",
++     "Zeigt in den Angriffs- und Story-Szenen wieder die ursprünglichen Schwerter statt der Holzstöcke, durch die sie "
++     "ersetzt wurden (ab der nächsten Szene).",
++     "Rimette le spade originali nelle scene di attacco e della storia in cui erano state sostituite da bastoni di "
++     "legno (dalla prossima scena).",
++     "Vuelve a mostrar las espadas originales en las escenas de ataque y de la historia donde se cambiaron por palos de "
++     "madera (desde la próxima escena)."},
++    {"Flight speed", "Vitesse de vol", "Fluggeschwindigkeit", "Velocità di volo", "Velocidad de vuelo"},
++    {"How fast you fly, out in the open.", "La vitesse à laquelle vous volez, à l'extérieur.",
++     "Wie schnell du im Freien fliegst.", "La velocità di volo all'aperto.", "Lo rápido que vuelas al aire libre."},
++    {"Speed", "Vitesse", "Tempo", "Velocità", "Velocidad"},
++    {"Game speed", "Vitesse du jeu", "Spieltempo", "Velocità del gioco", "Velocidad del juego"},
++    {"The game's normal pace.", "Le rythme normal du jeu.", "Das normale Tempo des Spiels.",
++     "Il ritmo normale del gioco.", "El ritmo normal del juego."},
++    {"Everything runs at this pace, music included.", "Tout va à ce rythme, musique comprise.",
++     "Alles läuft in diesem Tempo, auch die Musik.", "Tutto va a questo ritmo, musica compresa.",
++     "Todo va a este ritmo, también la música."},
++    {"Saving", "Sauvegarde", "Speichern", "Salvataggio", "Guardado"},
++    {"Autosave", "Sauvegarde automatique", "Automatisches Speichern", "Salvataggio automatico", "Guardado automático"},
++    {"The game saves by itself each time you have control again after a battle, a talk or an event (into its own save, "
++     "not a quick save slot).",
++     "Le jeu sauvegarde tout seul chaque fois que vous reprenez la main après un combat, un dialogue ou un événement "
++     "(dans sa propre sauvegarde, pas dans une sauvegarde rapide).",
++     "Das Spiel speichert von selbst, sobald du nach einem Kampf, einem Gespräch oder einem Ereignis wieder steuern "
++     "kannst (in seinen eigenen Spielstand, nicht in einen Schnellspeicher).",
++     "Il gioco salva da solo ogni volta che riprendi il controllo dopo una battaglia, un dialogo o un evento (nel suo "
++     "salvataggio, non in un salvataggio rapido).",
++     "El juego guarda solo cada vez que recuperas el control tras un combate, una conversación o un evento (en su "
++     "propia partida, no en un guardado rápido)."},
++    {"Forgive unsaved quits", "Pardonner les arrêts sans sauvegarde", "Beenden ohne Speichern verzeihen",
++     "Perdona le uscite senza salvare", "Perdonar salidas sin guardar"},
++    {"After a crash or closing without saving, the game goes on from what it last wrote without scolding you.",
++     "Après un plantage ou une fermeture sans sauvegarde, le jeu reprend depuis sa dernière écriture, sans "
++     "vous gronder.",
++     "Nach einem Absturz oder Schließen ohne Speichern macht das Spiel beim zuletzt Geschriebenen weiter, ohne zu "
++     "schimpfen.",
++     "Dopo un crash o una chiusura senza salvare, il gioco riparte dagli ultimi dati salvati senza rimproverarti.",
++     "Tras un fallo o un cierre sin guardar, el juego sigue desde lo último que escribió, sin regañarte."},
++    // ---- Picture
++    {"Screen", "Écran", "Bildschirm", "Schermo", "Pantalla"},
++    {"Fullscreen", "Plein écran", "Vollbild", "Schermo intero", "Pantalla completa"},
++    {"The game fills the screen. F11 switches it while playing.", "Le jeu remplit l'écran. F11 l'active ou le désactive en jeu.",
++     "Das Spiel füllt den Bildschirm. F11 schaltet beim Spielen um.",
++     "Il gioco riempie lo schermo. F11 lo attiva o disattiva mentre giochi.",
++     "El juego ocupa toda la pantalla. F11 lo cambia mientras juegas."},
++    {"Widescreen", "Écran large", "Breitbild", "Schermo largo", "Pantalla ancha"},
++    {"Experimental: a wide picture (16:9) that shows more of the world at the sides, in a window or screen at least "
++     "that wide. Some screens may look off.",
++     "Expérimental : une image large (16/9) qui montre plus de décor sur les côtés, dans une fenêtre ou un écran au "
++     "moins aussi large. Certains menus peuvent paraître bizarres.",
++     "Experimentell: ein breites Bild (16:9), das an den Seiten mehr von der Welt zeigt, in einem Fenster oder auf "
++     "einem Bildschirm, der mindestens so breit ist. Manche Ansichten können seltsam aussehen.",
++     "Sperimentale: un'immagine larga (16:9) che mostra più mondo ai lati, in una finestra o uno schermo almeno "
++     "altrettanto larghi. Alcune schermate possono apparire strane.",
++     "Experimental: una imagen ancha (16:9) que muestra más mundo a los lados, en una ventana o pantalla al menos así "
++     "de ancha. Algunas pantallas pueden verse raras."},
++    {"Classic 3DS layout", "Disposition 3DS classique", "Klassische 3DS-Anordnung", "Disposizione 3DS classica",
++     "Disposición clásica de 3DS"},
++    {"Both screens as on the 3DS, with the menus and the HUD where the 3DS had them, instead of one screen.",
++     "Les deux écrans comme sur la 3DS, avec les menus et l'interface là où la 3DS les avait, au lieu d'un seul écran.",
++     "Beide Bildschirme wie auf dem 3DS, mit den Menüs und Anzeigen dort, wo der 3DS sie hatte, statt nur eines "
++     "Bildschirms.",
++     "Entrambi gli schermi come sul 3DS, con i menu e l'interfaccia dove li aveva il 3DS, invece di uno schermo solo.",
++     "Las dos pantallas como en la 3DS, con los menús y la interfaz donde los tenía la 3DS, en lugar de una sola "
++     "pantalla."},
++    {"Sharpness", "Netteté", "Schärfe", "Nitidezza", "Nitidez"},
++    {"The software renderer ignores these settings.", "Le rendu logiciel ignore ces réglages.",
++     "Der Software-Renderer beachtet diese Einstellungen nicht.", "Il rendering software ignora queste impostazioni.",
++     "El renderizador por software ignora estos ajustes."},
++    {"Resolution", "Résolution", "Auflösung", "Risoluzione", "Resolución"},
++    {"Auto (%d×)", "Auto (%d×)", "Auto (%d×)", "Auto (%d×)", "Auto (%d×)"},
++    {"How sharp the 3D picture is drawn. Auto picks it from the size of the window; a higher number is sharper but "
++     "needs a faster graphics card.",
++     "La netteté de l'image 3D. Auto la choisit selon la taille de la fenêtre ; un nombre plus élevé est plus net "
++     "mais demande une carte graphique plus rapide.",
++     "Wie scharf das 3D-Bild gezeichnet wird. Auto wählt nach der Fenstergröße; eine höhere Zahl ist schärfer, braucht "
++     "aber eine schnellere Grafikkarte.",
++     "Quanto è nitida l'immagine 3D. Auto la sceglie in base alla grandezza della finestra; un numero più alto è più "
++     "nitido ma richiede una scheda grafica più veloce.",
++     "Lo nítida que se dibuja la imagen 3D. Auto la elige según el tamaño de la ventana; un número mayor es más nítido "
++     "pero exige una tarjeta gráfica más potente."},
++    {"Smooth edges", "Lissage des bords", "Kantenglättung", "Bordi lisci", "Suavizar bordes"},
++    {"Smooths the jagged edges of the 3D picture (anti-aliasing).", "Lisse les bords en escalier de l'image 3D (anticrénelage).",
++     "Glättet gezackte Kanten des 3D-Bilds (Anti-Aliasing).",
++     "Attenua i bordi seghettati dell'immagine 3D (anti-aliasing).",
++     "Suaviza los bordes dentados de la imagen 3D (antialiasing)."},
++    {"Texture pack", "Pack de textures", "Texturpaket", "Pacchetto di texture", "Paquete de texturas"},
++    {"On  ·  %d textures", "Oui  ·  %d textures", "An  ·  %d Texturen", "Sì  ·  %d texture", "Sí  ·  %d texturas"},
++    {"On (no textures found)", "Oui (aucune texture trouvée)", "An (keine Texturen gefunden)", "Sì (nessuna texture trovata)",
++     "Sí (no se encontraron texturas)"},
++    {"The sharp replacement pictures from the textures folder. F4 switches it while playing; switching it on reads the "
++     "folder again.",
++     "Les images nettes de remplacement du dossier textures. F4 active ou désactive le pack en jeu ; l'activer relit le dossier.",
++     "Die scharfen Ersatzbilder aus dem Ordner textures. F4 schaltet sie beim Spielen um; beim Einschalten wird der "
++     "Ordner neu gelesen.",
++     "Le immagini nitide sostitutive della cartella textures. F4 lo attiva o disattiva mentre giochi; attivandolo la cartella viene "
++     "riletta.",
++     "Las imágenes nítidas de reemplazo de la carpeta textures. F4 lo cambia mientras juegas; al activarlo se vuelve a "
++     "leer la carpeta."},
++    {"Motion", "Mouvement", "Bewegung", "Movimento", "Movimiento"},
++    {"60 frames per second", "60 images par seconde", "60 Bilder pro Sekunde", "60 fotogrammi al secondo",
++     "60 fotogramas por segundo"},
++    {"The game drawn 60 times a second instead of 30. Some animations or effects may run at the wrong speed.",
++     "Le jeu est affiché 60 fois par seconde au lieu de 30. Certaines animations ou certains effets peuvent aller à la "
++     "mauvaise vitesse.",
++     "Das Spiel wird 60-mal pro Sekunde gezeichnet statt 30-mal. Manche Animationen oder Effekte können im falschen "
++     "Tempo laufen.",
++     "Il gioco viene disegnato 60 volte al secondo invece di 30. Alcune animazioni o effetti possono andare alla "
++     "velocità sbagliata.",
++     "El juego se dibuja 60 veces por segundo en vez de 30. Algunas animaciones o efectos pueden ir a una velocidad "
++     "incorrecta."},
++    {"Smooth motion", "Mouvement fluide", "Flüssige Bewegung", "Movimento fluido", "Movimiento fluido"},
++    {"120 a second", "120 par seconde", "120 pro Sekunde", "120 al secondo", "120 por segundo"},
++    {"240 a second", "240 par seconde", "240 pro Sekunde", "240 al secondo", "240 por segundo"},
++    {"Match the display", "Comme l'écran", "Wie der Bildschirm", "Come lo schermo", "Como la pantalla"},
++    {"Experimental: in-between pictures drawn between the game's frames, for displays faster than 60 Hz. Never more "
++     "than the display can show. Costs graphics power: lower the resolution if the game slows down.",
++     "Expérimental : des images intermédiaires entre celles du jeu, pour les écrans à plus de 60 Hz. Jamais plus que "
++     "l'écran ne peut en montrer. Demande de la puissance graphique : baissez la résolution si le jeu ralentit.",
++     "Experimentell: Zwischenbilder zwischen den Bildern des Spiels, für Bildschirme mit mehr als 60 Hz. Nie mehr, als "
++     "der Bildschirm zeigen kann. Kostet Grafikleistung: Auflösung senken, wenn das Spiel langsamer wird.",
++     "Sperimentale: fotogrammi intermedi tra quelli del gioco, per schermi oltre i 60 Hz. Mai più di quanti lo schermo "
++     "possa mostrarne. Richiede potenza grafica: abbassa la risoluzione se il gioco rallenta.",
++     "Experimental: fotogramas intermedios entre los del juego, para pantallas de más de 60 Hz. Nunca más de los que la "
++     "pantalla puede mostrar. Consume potencia gráfica: baja la resolución si el juego va lento."},
++    {"Show frame rate", "Afficher les images par seconde", "Bildrate anzeigen", "Mostra gli FPS",
++     "Mostrar FPS"},
++    {"A small counter in the top left corner while playing.", "Un petit compteur en haut à gauche pendant le jeu.",
++     "Ein kleiner Zähler oben links beim Spielen.", "Un piccolo contatore in alto a sinistra mentre giochi.",
++     "Un pequeño contador arriba a la izquierda mientras juegas."},
++    {"Look", "Apparence", "Aussehen", "Aspetto", "Aspecto"},
++    {"Outlines", "Contours", "Umrisse", "Contorni", "Contornos"},
++    {"The dark outline the game draws around characters. It is made at the game's own small resolution, so it looks "
++     "jagged on a big picture: off removes it.",
++     "Le contour sombre que le jeu dessine autour des personnages. Il est fait à la petite résolution du jeu et paraît "
++     "donc en escalier sur une grande image : « Non » l'enlève.",
++     "Der dunkle Umriss, den das Spiel um die Figuren zeichnet. Er entsteht in der kleinen Auflösung des Spiels und "
++     "wirkt auf einem großen Bild gezackt: Aus entfernt ihn.",
++     "Il contorno scuro che il gioco disegna attorno ai personaggi. È fatto alla piccola risoluzione del gioco, quindi "
++     "appare seghettato su un'immagine grande: No lo toglie.",
++     "El contorno oscuro que el juego dibuja alrededor de los personajes. Se dibuja a la baja resolución del juego y "
++     "se ve dentado en una imagen grande: con «No» se quita."},
++    // ---- Sound & controls
++    {"Sound", "Son", "Ton", "Audio", "Sonido"},
++    {"Volume", "Volume", "Lautstärke", "Volume", "Volumen"},
++    {"Muted", "Muet", "Stumm", "Muto", "Silenciado"},
++    {"How loud the game is.", "Le volume sonore du jeu.", "Wie laut das Spiel ist.", "Quanto è alto il volume del gioco.",
++     "Lo alto que suena el juego."},
++    {"Controls", "Commandes", "Steuerung", "Comandi", "Controles"},
++    {"Button prompts", "Symboles des boutons", "Tastensymbole", "Simboli dei tasti", "Símbolos de botones"},
++    {"Auto", "Auto", "Auto", "Auto", "Auto"},
++    {"Keyboard", "Clavier", "Tastatur", "Tastiera", "Teclado"},
++    {"Auto follows the gamepad or keyboard in use. ", "Auto suit la manette ou le clavier utilisé. ",
++     "Auto richtet sich nach Controller oder Tastatur. ", "Auto segue il controller o la tastiera in uso. ",
++     "Auto sigue al mando o al teclado en uso. "},
++    {"The buttons follow the prompts: on Xbox and PlayStation the bottom button confirms, on Nintendo the right one.",
++     "Les boutons suivent les symboles : sur Xbox et PlayStation le bouton du bas confirme, sur Nintendo celui de "
++     "droite.",
++     "Die Tasten folgen den Symbolen: bei Xbox und PlayStation bestätigt die untere Taste, bei Nintendo die rechte.",
++     "I tasti seguono i simboli: su Xbox e PlayStation conferma il tasto in basso, su Nintendo quello a destra.",
++     "Los botones siguen a los símbolos: en Xbox y PlayStation confirma el botón de abajo, en Nintendo el de la "
++     "derecha."},
++    {"Aim speed", "Vitesse de visée", "Tempo beim Zielen", "Velocità di mira", "Velocidad de apuntado"},
++    {"How fast the right stick and the mouse move the reticle and turn the camera.",
++     "La vitesse à laquelle le stick droit et la souris déplacent le viseur et font tourner la caméra.",
++     "Wie schnell der rechte Stick und die Maus das Fadenkreuz bewegen und die Kamera drehen.",
++     "Quanto velocemente la levetta destra e il mouse muovono il mirino e girano la visuale.",
++     "Lo rápido que la palanca derecha y el ratón mueven la mira y giran la cámara."},
++    // ---- Saves
++    {"Current save", "Sauvegarde actuelle", "Aktueller Spielstand", "Salvataggio attuale", "Partida actual"},
++    {"No save yet", "Pas encore de sauvegarde", "Noch kein Spielstand", "Ancora nessun salvataggio", "Aún no hay partida"},
++    {", last written %d %b %H:%M", ", du %d %b à %H:%M", ", zuletzt gespeichert am %d. %b, %H:%M",
++     ", scritto: %d %b, %H:%M", ", guardada el %d %b a las %H:%M"},
++    {"Back up now", "Faire une copie", "Jetzt sichern", "Fai una copia ora", "Hacer una copia ahora"},
++    {"Keeps a copy of the save as it is now, in Backups.", "Garde une copie de la sauvegarde telle qu'elle est, dans Copies.",
++     "Legt eine Kopie des Spielstands, wie er jetzt ist, in den Sicherungen ab.",
++     "Conserva una copia del salvataggio com'è adesso, in Copie.",
++     "Guarda una copia de la partida tal como está ahora, en Copias."},
++    {"Backed up", "Copie faite", "Gesichert", "Copia fatta", "Copia hecha"},
++    {"Nothing to back up", "Rien à copier", "Nichts zu sichern", "Niente da copiare", "Nada que copiar"},
++    {"Back up at each start", "Copie à chaque lancement", "Bei jedem Start sichern", "Copia a ogni avvio",
++     "Copia en cada inicio"},
++    {"A copy of the save each time the game starts. The last 5 are kept.",
++     "Une copie de la sauvegarde à chaque lancement du jeu. Les 5 dernières sont gardées.",
++     "Eine Kopie des Spielstands bei jedem Start des Spiels. Die letzten 5 bleiben erhalten.",
++     "Una copia del salvataggio a ogni avvio del gioco. Si conservano le ultime 5.",
++     "Una copia de la partida cada vez que se inicia el juego. Se conservan las últimas 5."},
++    {"Quick save", "Sauvegarde rapide", "Schnellspeicher", "Salvataggio rapido", "Guardado rápido"},
++    {"Quick save slot", "Emplacement rapide", "Schnellspeicherplatz", "Slot rapido", "Ranura rápida"},
++    {"F5 saves to it where the game could save by itself, F6 picks the next slot, F9 loads it.",
++     "F5 y sauvegarde là où le jeu pourrait sauvegarder tout seul, F6 passe à l'emplacement suivant, F9 le charge.",
++     "F5 speichert dorthin, wo das Spiel auch selbst speichern könnte, F6 wählt den nächsten Platz, F9 lädt ihn.",
++     "F5 salva nello slot (dove il gioco potrebbe salvare da solo), F6 passa al successivo, F9 lo carica.",
++     "F5 guarda en ella donde el juego podría guardar solo, F6 pasa a la ranura siguiente, F9 la carga."},
++    {"empty", "vide", "leer", "vuoto", "vacía"},
++    {"saved", "sauvegardé", "gespeichert", "salvato", "guardada"},
++    {"saved %d %b %H:%M", "du %d %b à %H:%M", "vom %d. %b, %H:%M", "%d %b, %H:%M", "del %d %b a las %H:%M"},
++    {"Load quick save %d…", "Charger la sauvegarde rapide %d…", "Schnellspeicher %d laden…", "Carica il salvataggio rapido %d…",
++     "Cargar el guardado rápido %d…"},
++    {"Goes back to that quick save. The current save is backed up first.",
++     "Revient à cette sauvegarde rapide. La sauvegarde actuelle est d'abord copiée.",
++     "Geht zu diesem Schnellspeicher zurück. Der aktuelle Spielstand wird vorher gesichert.",
++     "Torna a quel salvataggio rapido. Prima viene fatta una copia del salvataggio attuale.",
++     "Vuelve a ese guardado rápido. Antes se hace una copia de la partida actual."},
++    {"Load quick save %d and restart the game? The current save is backed up first.",
++     "Charger la sauvegarde rapide %d et relancer le jeu ? La sauvegarde actuelle est d'abord copiée.",
++     "Schnellspeicher %d laden und das Spiel neu starten? Der aktuelle Spielstand wird vorher gesichert.",
++     "Caricare il salvataggio rapido %d e riavviare il gioco? Prima viene fatta una copia del salvataggio attuale.",
++     "¿Cargar el guardado rápido %d y reiniciar el juego? Antes se hace una copia de la partida actual."},
++    {"More", "Plus", "Mehr", "Altro", "Más"},
++    {"Backups", "Copies", "Sicherungen", "Copie", "Copias"},
++    {"None yet", "Aucune", "Noch keine", "Nessuna", "Ninguna"},
++    {"The copies kept of the save: restore or delete one.", "Les copies de la sauvegarde : en restaurer ou en effacer une.",
++     "Die aufbewahrten Kopien des Spielstands: eine wiederherstellen oder löschen.",
++     "Le copie conservate del salvataggio: ripristinane o eliminane una.",
++     "Las copias guardadas de la partida: restaura o borra una."},
++    {"Cloud saves", "Sauvegardes en ligne", "Cloud-Spielstände", "Salvataggi nel cloud", "Guardado en la nube"},
++    {"Not connected", "Non connecté", "Nicht verbunden", "Non connesso", "No conectado"},
++    {"The save kept in your own online storage, to go on from it on another computer.",
++     "La sauvegarde gardée dans votre propre stockage en ligne, pour continuer sur un autre ordinateur.",
++     "Der Spielstand in deinem eigenen Online-Speicher, um auf einem anderen Computer weiterzuspielen.",
++     "Il salvataggio conservato nel tuo spazio online, per continuare su un altro computer.",
++     "La partida guardada en tu propio almacenamiento en línea, para seguir en otro ordenador."},
++    {"Show the folder", "Ouvrir le dossier", "Ordner anzeigen", "Mostra la cartella", "Mostrar la carpeta"},
++    {"Opens the folder that holds the save, the backups and the settings.",
++     "Ouvre le dossier qui contient la sauvegarde, les copies et les réglages.",
++     "Öffnet den Ordner mit dem Spielstand, den Sicherungen und den Einstellungen.",
++     "Apre la cartella con il salvataggio, le copie e le impostazioni.",
++     "Abre la carpeta con la partida, las copias y los ajustes."},
++    {"Delete save…", "Effacer la sauvegarde…", "Spielstand löschen…", "Elimina il salvataggio…", "Borrar la partida…"},
++    {"Starts over. A copy of the save is kept in Backups.", "Recommence à zéro. Une copie de la sauvegarde est gardée dans Copies.",
++     "Fängt von vorn an. Eine Kopie des Spielstands bleibt in den Sicherungen.",
++     "Ricomincia da capo. Una copia del salvataggio resta in Copie.",
++     "Empieza de cero. Se conserva una copia de la partida en Copias."},
++    {"Delete the current save and restart the game? A copy is kept in the backups.",
++     "Effacer la sauvegarde actuelle et relancer le jeu ? Une copie est gardée dans Copies.",
++     "Den aktuellen Spielstand löschen und das Spiel neu starten? Eine Kopie bleibt in den Sicherungen.",
++     "Eliminare il salvataggio attuale e riavviare il gioco? Una copia resta in Copie.",
++     "¿Borrar la partida actual y reiniciar el juego? Se conserva una copia en Copias."},
++    {"Could not delete the save", "Impossible d'effacer la sauvegarde", "Der Spielstand konnte nicht gelöscht werden",
++     "Impossibile eliminare il salvataggio", "No se pudo borrar la partida"},
++    {"No backups yet.", "Pas encore de copie.", "Noch keine Sicherungen.", "Ancora nessuna copia.", "Aún no hay copias."},
++    {"Select to restore or delete this backup.", "Sélectionnez pour restaurer ou effacer cette copie.",
++     "Auswählen, um diese Sicherung wiederherzustellen oder zu löschen.",
++     "Seleziona per ripristinare o eliminare questa copia.", "Selecciona para restaurar o borrar esta copia."},
++    {"Backup", "Copie", "Sicherung", "Copia", "Copia"},
++    {"Restore this backup…", "Restaurer cette copie…", "Diese Sicherung wiederherstellen…", "Ripristina questa copia…",
++     "Restaurar esta copia…"},
++    {"The current save is backed up first, then the game restarts.", "La sauvegarde actuelle est d'abord copiée, puis le jeu se relance.",
++     "Der aktuelle Spielstand wird vorher gesichert, dann startet das Spiel neu.",
++     "Prima viene fatta una copia del salvataggio attuale, poi il gioco si riavvia.",
++     "Antes se hace una copia de la partida actual y luego el juego se reinicia."},
++    {"Replace the current save with this backup and restart the game? The current save is backed up first.",
++     "Remplacer la sauvegarde actuelle par cette copie et relancer le jeu ? La sauvegarde actuelle est d'abord copiée.",
++     "Den aktuellen Spielstand durch diese Sicherung ersetzen und das Spiel neu starten? Der aktuelle Spielstand wird "
++     "vorher gesichert.",
++     "Sostituire il salvataggio attuale con questa copia e riavviare il gioco? Prima viene fatta una copia del "
++     "salvataggio attuale.",
++     "¿Sustituir la partida actual por esta copia y reiniciar el juego? Antes se hace una copia de la partida actual."},
++    {"Could not restore the backup", "Impossible de restaurer la copie", "Die Sicherung konnte nicht wiederhergestellt werden",
++     "Impossibile ripristinare la copia", "No se pudo restaurar la copia"},
++    {"Delete this backup…", "Effacer cette copie…", "Diese Sicherung löschen…", "Elimina questa copia…", "Borrar esta copia…"},
++    {"This cannot be undone.", "Cette action est définitive.", "Das lässt sich nicht rückgängig machen.",
++     "È definitivo.", "No se puede deshacer."},
++    {"Delete this backup? This cannot be undone.", "Effacer cette copie ? Cette action est définitive.",
++     "Diese Sicherung löschen? Das lässt sich nicht rückgängig machen.", "Eliminare questa copia? È definitivo.",
++     "¿Borrar esta copia? No se puede deshacer."},
++    {" KB", " Ko", " KB", " KB", " KB"},
++    {"Backup deleted", "Copie effacée", "Sicherung gelöscht", "Copia eliminata", "Copia borrada"},
++    {"Could not delete it", "Impossible de l'effacer", "Löschen nicht möglich", "Impossibile eliminarla", "No se pudo borrar"},
++    // ---- Cloud saves
++    {"Keeps this game's save in your own online storage (an S3 bucket), so that another computer can go on from it. "
++     "Not connected.",
++     "Garde la sauvegarde de ce jeu dans votre propre stockage en ligne (un bucket S3), pour qu'un autre ordinateur "
++     "puisse continuer. Non connecté.",
++     "Bewahrt den Spielstand dieses Spiels in deinem eigenen Online-Speicher (einem S3-Bucket) auf, damit du auf einem anderen "
++     "Computer weiterspielen kannst. Nicht verbunden.",
++     "Conserva il salvataggio di questo gioco nel tuo spazio online (un bucket S3), così un altro computer può "
++     "continuare da lì. Non connesso.",
++     "Guarda la partida de este juego en tu propio almacenamiento en línea (un bucket S3), para que otro ordenador "
++     "pueda seguir desde ella. No conectado."},
++    {"Connect…", "Se connecter…", "Verbinden…", "Connetti…", "Conectar…"},
++    {"Copy your bucket's line first - s3://<key ID>:<application key>@<endpoint>/<bucket> - then select this. Every "
++     "game on this computer uses it.",
++     "Copiez d'abord la ligne de votre bucket - s3://<key ID>:<application key>@<endpoint>/<bucket> - puis sélectionnez "
++     "ceci. Tous les jeux de cet ordinateur l'utilisent.",
++     "Kopiere zuerst die Zeile deines Buckets - s3://<key ID>:<application key>@<endpoint>/<bucket> - und wähle dann "
++     "„Verbinden…“. Jedes Spiel auf diesem Computer nutzt sie.",
++     "Copia prima la riga del tuo bucket - s3://<key ID>:<application key>@<endpoint>/<bucket> - poi seleziona questa "
++     "voce. La usano tutti i giochi di questo computer.",
++     "Copia primero la línea de tu bucket - s3://<key ID>:<application key>@<endpoint>/<bucket> - y luego selecciona "
++     "esto. La usan todos los juegos de este ordenador."},
++    {"Connected", "Connecté", "Verbunden", "Connesso", "Conectado"},
++    {"Can't connect: ", "Connexion impossible : ", "Verbindung nicht möglich: ", "Impossibile connettersi: ",
++     "No se puede conectar: "},
++    {"Could not use the downloaded save", "Impossible d'utiliser la sauvegarde téléchargée",
++     "Der heruntergeladene Spielstand konnte nicht verwendet werden", "Impossibile usare il salvataggio scaricato",
++     "No se pudo usar la partida descargada"},
++    {"Sync this device", "Synchroniser cet appareil", "Dieses Gerät synchronisieren", "Sincronizza questo dispositivo",
++     "Sincronizar este dispositivo"},
++    {"Status", "État", "Status", "Stato", "Estado"},
++    {"Working…", "En cours…", "Läuft…", "In corso…", "En curso…"},
++    {"Upload now", "Envoyer maintenant", "Jetzt hochladen", "Invia ora", "Subir ahora"},
++    {"This device is \"%s\" (cloud.ini in the saves folder).", "Cet appareil est « %s » (cloud.ini dans le dossier des sauvegardes).",
++     "Dieses Gerät ist „%s“ (cloud.ini im Ordner der Spielstände).",
++     "Questo dispositivo è \"%s\" (cloud.ini nella cartella dei salvataggi).",
++     "Este dispositivo es «%s» (cloud.ini en la carpeta de guardado)."},
++    {"Check again", "Vérifier à nouveau", "Erneut prüfen", "Controlla di nuovo", "Comprobar de nuevo"},
++    {"Saves in the cloud", "Sauvegardes en ligne", "Spielstände in der Cloud", "Salvataggi nel cloud", "Partidas en la nube"},
++    {"The save here now.", "La sauvegarde présente ici.", "Der Spielstand auf diesem Gerät.", "Il salvataggio presente qui.",
++     "La partida que hay aquí ahora."},
++    {"Made with other game files (another version): not used.", "Faite avec d'autres fichiers de jeu (une autre version) : non utilisée.",
++     "Mit anderen Spieldateien erstellt (andere Version): wird nicht verwendet.",
++     "Fatto con altri file di gioco (un'altra versione): non usato.",
++     "Hecha con otros archivos del juego (otra versión): no se usa."},
++    {"Select to use this save instead.", "Sélectionnez pour utiliser cette sauvegarde à la place.",
++     "Auswählen, um stattdessen diesen Spielstand zu verwenden.", "Seleziona per usare invece questo salvataggio.",
++     "Selecciona para usar esta partida en su lugar."},
++    {"Use the save from %s (%s)? It replaces the one here, which is backed up first, and the game restarts.",
++     "Utiliser la sauvegarde de %s (%s) ? Elle remplace celle d'ici, qui est d'abord copiée, et le jeu se relance.",
++     "Den Spielstand von %s (%s) verwenden? Er ersetzt den auf diesem Gerät, der vorher gesichert wird, und das Spiel startet neu.",
++     "Usare il salvataggio di %s (%s)? Sostituisce quello presente, di cui prima viene fatta una copia, e il gioco si riavvia.",
++     "¿Usar la partida de %s (%s)? Sustituye a la de aquí, de la que antes se hace una copia, y el juego se reinicia."},
++    {" (this device)", " (cet appareil)", " (dieses Gerät)", " (questo dispositivo)", " (este dispositivo)"},
++    {"  ·  in use", "  ·  utilisée", "  ·  aktiv", "  ·  in uso", "  ·  en uso"},
++    {"  ·  another version", "  ·  autre version", "  ·  andere Version", "  ·  altra versione", "  ·  otra versión"},
++    {"No device has uploaded a save of this game yet.", "Aucun appareil n'a encore envoyé de sauvegarde de ce jeu.",
++     "Noch hat kein Gerät einen Spielstand dieses Spiels hochgeladen.",
++     "Nessun dispositivo ha ancora inviato un salvataggio di questo gioco.",
++     "Ningún dispositivo ha subido aún una partida de este juego."},
++    {"Disconnect…", "Se déconnecter…", "Trennen…", "Disconnetti…", "Desconectar…"},
++    {"Stops syncing on this device. The saves in the bucket stay.", "Arrête la synchronisation sur cet appareil. Les sauvegardes du bucket restent.",
++     "Beendet die Synchronisierung auf diesem Gerät. Die Spielstände im Bucket bleiben.",
++     "Interrompe la sincronizzazione su questo dispositivo. I salvataggi nel bucket restano.",
++     "Deja de sincronizar en este dispositivo. Las partidas del bucket se conservan."},
++    {"Stop syncing on this device and forget the key? The saves in the bucket stay.",
++     "Arrêter la synchronisation sur cet appareil et oublier la clé ? Les sauvegardes du bucket restent.",
++     "Die Synchronisierung auf diesem Gerät beenden und den Schlüssel vergessen? Die Spielstände im Bucket bleiben.",
++     "Interrompere la sincronizzazione su questo dispositivo e dimenticare la chiave? I salvataggi nel bucket restano.",
++     "¿Dejar de sincronizar en este dispositivo y olvidar la clave? Las partidas del bucket se conservan."},
++    // ---- Cheats and the clock
++    {"Cheats change your save when the game saves.", "Les triches modifient votre sauvegarde quand le jeu sauvegarde.",
++     "Cheats ändern deinen Spielstand, wenn das Spiel speichert.", "I trucchi modificano il salvataggio quando il gioco salva.",
++     "Los trucos cambian tu partida cuando el juego guarda."},
++    {"Not available here; try again in the field", "Indisponible ici ; réessayez sur le terrain",
++     "Hier nicht verfügbar; im Freien erneut versuchen", "Non disponibile qui; riprova sul campo",
++     "No disponible aquí; inténtalo de nuevo en el campo"},
++    {": done", " : fait", ": erledigt", ": fatto", ": hecho"},
++    {": failed", " : échec", ": fehlgeschlagen", ": non riuscito", ": error"},
++    {"3DS clock", "Horloge de la 3DS", "3DS-Uhr", "Orologio del 3DS", "Reloj de la 3DS"},
++    {"The game's clock", "Horloge du jeu", "Die Uhr des Spiels", "Orologio del gioco", "El reloj del juego"},
++    {"%a %d %b %Y, %H:%M", "%a %d %b %Y, %H:%M", "%a, %d. %b %Y, %H:%M", "%a %d %b %Y, %H:%M", "%a %d %b %Y, %H:%M"},
++    {"%a %d %b, %H:%M", "%a %d %b, %H:%M", "%a, %d. %b, %H:%M", "%a %d %b, %H:%M", "%a %d %b, %H:%M"},
++    {"Skip ahead one day", "Avancer d'un jour", "Einen Tag vorstellen", "Avanti di un giorno", "Avanzar un día"},
++    {" day", " jour", " Tag", " giorno", " día"},
++    {" days", " jours", " Tage", " giorni", " días"},
++    {"For once-a-day things. Games look at the date as they load the save: save in the game, then Restart game and "
++     "Continue. The clock stays ahead from then on.",
++     "Pour ce qui n'arrive qu'une fois par jour. Le jeu regarde la date en chargeant la sauvegarde : sauvegardez "
++     "dans le jeu, puis choisissez Relancer le jeu et Continuer. L'horloge reste ensuite en avance.",
++     "Für Dinge, die es einmal am Tag gibt. Das Spiel liest das Datum beim Laden des Spielstands: im Spiel speichern, "
++     "dann Spiel neu starten und fortsetzen. Die Uhr bleibt danach vorgestellt.",
++     "Per le cose che capitano una volta al giorno. Il gioco guarda la data quando carica il salvataggio: salva nel "
++     "gioco, poi Riavvia il gioco e Continua. Da allora l'orologio resta avanti.",
++     "Para lo que ocurre una vez al día. El juego mira la fecha al cargar la partida: guarda en el juego, luego "
++     "elige Reiniciar el juego y Continuar. Desde entonces el reloj sigue adelantado."},
++    {"The 3DS clock is a day ahead: save, then restart the game", "L'horloge de la 3DS est en avance d'un jour : sauvegardez, puis relancez le jeu",
++     "Die 3DS-Uhr geht einen Tag vor: speichern, dann das Spiel neu starten",
++     "L'orologio del 3DS è avanti di un giorno: salva, poi riavvia il gioco",
++     "El reloj de la 3DS va un día adelantado: guarda y reinicia el juego"},
++    {"Games read the clock when they need it; some notice when it moves.",
++     "Les jeux lisent l'horloge quand ils en ont besoin ; certains remarquent quand elle change.",
++     "Spiele lesen die Uhr bei Bedarf; manche merken, wenn sie verstellt wird.",
++     "I giochi leggono l'orologio quando serve; alcuni si accorgono se viene spostato.",
++     "Los juegos leen el reloj cuando lo necesitan; algunos notan si se cambia."},
++    {"Year", "Année", "Jahr", "Anno", "Año"},
++    {"Month", "Mois", "Monat", "Mese", "Mes"},
++    {"Day", "Jour", "Tag", "Giorno", "Día"},
++    {"Hour", "Heure", "Stunde", "Ora", "Hora"},
++    {"Minute", "Minute", "Minute", "Minuto", "Minuto"},
++    {"Use the computer's clock", "Utiliser l'horloge de l'ordinateur", "Uhr des Computers verwenden",
++     "Usa l'orologio del computer", "Usar el reloj del ordenador"},
++    {"The game's clock follows the computer's clock now.", "L'horloge du jeu suit maintenant celle de l'ordinateur.",
++     "Die Uhr des Spiels folgt jetzt der Uhr des Computers.", "Ora l'orologio del gioco segue quello del computer.",
++     "El reloj del juego sigue ahora al del ordenador."},
++    {"The game's clock is set apart from the computer's clock now; this puts it back.",
++     "L'horloge du jeu est décalée par rapport à celle de l'ordinateur ; ceci la remet à l'heure.",
++     "Die Uhr des Spiels weicht jetzt von der Uhr des Computers ab; dies gleicht sie wieder an.",
++     "Ora l'orologio del gioco è diverso da quello del computer; questa voce lo rimette a posto.",
++     "El reloj del juego ya no coincide con el del ordenador; esto lo vuelve a igualar."},
++    // (this game's cheats: the profile's "cheat" lines)
++    {"Fill all Energy", "Remplir toute l'Énergie", "Energie ganz auffüllen", "Riempi tutta l'Energia", "Llenar toda la Energía"},
++    {"Each colour filled up to what your team can carry (recruit more of a race to carry more).",
++     "Chaque couleur remplie au maximum que votre équipe peut porter (recrutez plus de membres d'une race pour en "
++     "porter plus).",
++     "Jede Farbe so weit aufgefüllt, wie dein Team tragen kann (rekrutiere mehr von einem Volk, um mehr zu tragen).",
++     "Ogni colore riempito fino a quanto può portare la tua squadra (recluta più membri di una razza per portarne di "
++     "più).",
++     "Cada color lleno hasta lo que tu equipo puede llevar (recluta más miembros de una raza para llevar más)."},
++    {"Play Coins: 300", "Pièces de jeu : 300", "Spielmünzen: 300", "Monete di gioco: 300", "Monedas: 300"},
++    {"The console's Play Coins, spent at the Special Move Learning Machine, set to the most a 3DS holds.",
++     "Les pièces de jeu de la console, dépensées à la machine d'apprentissage des coups spéciaux, mises au maximum "
++     "qu'une 3DS peut contenir.",
++     "Die Spielmünzen der Konsole, die an der Spezial-Move-Lernmaschine ausgegeben werden, auf den Höchstwert eines "
++     "3DS gesetzt.",
++     "Le monete di gioco della console, spese alla macchina per imparare le mosse speciali, portate al massimo che un "
++     "3DS può contenere.",
++     "Las monedas de la consola, que se gastan en la máquina de aprendizaje de movimientos especiales, puestas al "
++     "máximo que admite una 3DS."},
++    // ---- Advanced
++    {"Texture filtering", "Filtrage des textures", "Texturfilterung", "Filtro delle texture", "Filtrado de texturas"},
++    {"%d× anisotropic", "%d× anisotrope", "%d× anisotrop", "%d× anisotropico", "%d× anisotrópico"},
++    {"Standard", "Standard", "Standard", "Standard", "Estándar"},
++    {"How sharp the ground and walls stay in the distance.", "La netteté du sol et des murs au loin.",
++     "Wie scharf Boden und Wände in der Ferne bleiben.", "Quanto restano nitidi il terreno e i muri in lontananza.",
++     "Lo nítidos que se ven el suelo y las paredes a lo lejos."},
++    {"Upscale textures", "Agrandir les textures", "Texturen hochskalieren", "Ingrandisci le texture", "Ampliar texturas"},
++    {"Sharp", "Net", "Scharf", "Nitido", "Nítido"},
++    {"Smooth", "Doux", "Weich", "Morbido", "Suave"},
++    {"Sharpens the game's small textures: Sharp for crisp cartoon edges, Smooth for softer art.",
++     "Affine les petites textures du jeu : Net pour des bords de dessin animé bien nets, Doux pour un rendu plus doux.",
++     "Schärft die kleinen Texturen des Spiels: Scharf für klare Zeichentrick-Kanten, Weich für sanftere Bilder.",
++     "Rende più nitide le piccole texture del gioco: Nitido per bordi da cartone animato netti, Morbido per immagini "
++     "più dolci.",
++     "Da nitidez a las texturas pequeñas del juego: Nítido para bordes de dibujo bien definidos, Suave para un aspecto más "
++     "difuminado."},
++    {"Two screens", "Deux écrans", "Zwei Bildschirme", "Due schermi", "Dos pantallas"},
++    {"Screen layout", "Disposition des écrans", "Bildschirmanordnung", "Disposizione degli schermi", "Disposición de pantallas"},
++    {"Automatic: ", "Automatique : ", "Automatisch: ", "Automatica: ", "Automática: "},
++    {"Stacked", "L'un sur l'autre", "Übereinander", "Uno sopra l'altro", "Una sobre otra"},
++    {"Top screen only", "Écran du haut seul", "Nur oberer Bildschirm", "Solo schermo superiore", "Solo pantalla superior"},
++    {"Side by side", "Côte à côte", "Nebeneinander", "Affiancati", "Una junto a otra"},
++    {"Large top, small bottom", "Grand en haut, petit en bas", "Oben groß, unten klein", "Grande sopra, piccolo sotto",
++     "Grande arriba, pequeña abajo"},
++    {"Bottom screen only", "Écran du bas seul", "Nur unterer Bildschirm", "Solo schermo inferiore", "Solo pantalla inferior"},
++    {"Stacked, bottom first", "L'un sur l'autre, bas d'abord", "Übereinander, unterer zuerst", "Uno sopra l'altro, prima l'inferiore",
++     "Una sobre otra, primero la inferior"},
++    {"Where the two screens go. Used when the screens share one window.",
++     "Où vont les deux écrans. Utilisé quand ils partagent une seule fenêtre.",
++     "Wo die beiden Bildschirme liegen. Gilt, wenn sie sich ein Fenster teilen.",
++     "Dove vanno i due schermi. Si usa quando condividono una finestra.",
++     "Dónde van las dos pantallas. Se usa cuando comparten una ventana."},
++    {"Where the two screens go. F2 cycles the layouts while playing.",
++     "Où vont les deux écrans. F2 passe d'une disposition à l'autre pendant le jeu.",
++     "Wo die beiden Bildschirme liegen. F2 wechselt beim Spielen die Anordnung.",
++     "Dove vanno i due schermi. F2 cambia disposizione mentre giochi.",
++     "Dónde van las dos pantallas. F2 cambia de disposición mientras juegas."},
++    {"Separate windows", "Fenêtres séparées", "Getrennte Fenster", "Finestre separate", "Ventanas separadas"},
++    {"One per screen", "Une par écran", "Eines pro Bildschirm", "Una per schermo", "Una por pantalla"},
++    {"Put each screen on its own display; F11 makes the window you are in fullscreen.",
++     "Mettez chaque écran sur son propre moniteur ; F11 met en plein écran la fenêtre où vous êtes.",
++     "Zieh jedes Fenster auf einen eigenen Monitor; F11 macht das aktive Fenster zum Vollbild.",
++     "Metti ogni schermo su un proprio monitor; F11 porta a schermo intero la finestra in cui ti trovi.",
++     "Pon cada pantalla en su propio monitor; F11 pone a pantalla completa la ventana en la que estás."},
++    {"Other screen in a corner", "Autre écran dans un coin", "Anderer Bildschirm in einer Ecke", "Altro schermo in un angolo",
++     "La otra pantalla en una esquina"},
++    {"When it changes", "Quand il change", "Wenn er sich ändert", "Quando cambia", "Cuando cambia"},
++    {"Always", "Toujours", "Immer", "Sempre", "Siempre"},
++    {"In the single-screen layouts. Tab swaps the screens; click the corner to touch it.",
++     "Dans les dispositions à un écran. Tab échange les écrans ; cliquez sur le coin pour le toucher.",
++     "In den Anordnungen mit einem Bildschirm. Tab tauscht die Bildschirme; ein Klick auf die Ecke zählt als Berührung.",
++     "Nelle disposizioni a uno schermo. Tab scambia gli schermi; fai clic sull'angolo per toccarlo.",
++     "En las disposiciones de una pantalla. Tab intercambia las pantallas; haz clic en la esquina para tocarla."},
++    {"Corner position", "Position du coin", "Position der Ecke", "Posizione dell'angolo", "Posición de la esquina"},
++    {"Where you dragged it", "Là où vous l'avez mis", "Wohin du sie gezogen hast", "Dove l'hai trascinato", "Donde la arrastraste"},
++    {"Top right", "En haut à droite", "Oben rechts", "In alto a destra", "Arriba a la derecha"},
++    {"Top left", "En haut à gauche", "Oben links", "In alto a sinistra", "Arriba a la izquierda"},
++    {"Bottom right", "En bas à droite", "Unten rechts", "In basso a destra", "Abajo a la derecha"},
++    {"Bottom left", "En bas à gauche", "Unten links", "In basso a sinistra", "Abajo a la izquierda"},
++    {"Drag the tab next to it to move it; drag its handle or scroll over it to resize it.",
++     "Faites glisser l'onglet à côté pour le déplacer ; faites glisser sa poignée ou utilisez la molette dessus pour "
++     "changer sa taille.",
++     "Zieh den Reiter daneben, um die Ecke zu verschieben; zieh an ihrem Griff oder dreh das Mausrad darüber, um die Größe "
++     "zu ändern.",
++     "Trascina la linguetta accanto per spostarlo; trascina la maniglia o usa la rotellina sopra di esso per "
++     "ridimensionarlo.",
++     "Arrastra la pestaña de al lado para moverla; arrastra su tirador o usa la rueda sobre ella para cambiar su "
++     "tamaño."},
++    {"Corner size", "Taille du coin", "Größe der Ecke", "Grandezza dell'angolo", "Tamaño de la esquina"},
++    {"Of the window's height.", "De la hauteur de la fenêtre.", "Anteil an der Fensterhöhe.", "Dell'altezza della finestra.",
++     "De la altura de la ventana."},
++    {"Automatic screen", "Écran automatique", "Automatischer Bildschirm", "Schermo automatico", "Pantalla automática"},
++    {"In the single-screen layouts, shows the screen the game needs (such as the bottom one on menus that use it).",
++     "Dans les dispositions à un écran, montre l'écran dont le jeu a besoin (par exemple celui du bas dans les menus "
++     "qui l'utilisent).",
++     "Zeigt in den Anordnungen mit einem Bildschirm den, den das Spiel gerade braucht (etwa den unteren in Menüs, die "
++     "ihn nutzen).",
++     "Nelle disposizioni a uno schermo, mostra lo schermo che serve al gioco (per esempio quello inferiore nei menu "
++     "che lo usano).",
++     "En las disposiciones de una pantalla, muestra la pantalla que el juego necesita (por ejemplo la inferior en los "
++     "menús que la usan)."},
++    {"Not for this game", "Pas pour ce jeu", "Nicht für dieses Spiel", "Non per questo gioco", "No disponible en este juego"},
++    {"Extra HUD", "Interface supplémentaire", "Zusätzliche Anzeigen", "Interfaccia aggiuntiva", "Interfaz adicional"},
++    {"When the bottom screen is hidden", "Quand l'écran du bas est caché", "Wenn der untere Bildschirm ausgeblendet ist",
++     "Quando lo schermo inferiore è nascosto", "Cuando la pantalla inferior está oculta"},
++    {"What the bottom screen shows during play, over the top screen. E (or a left stick click) uses the stored item.",
++     "Ce que l'écran du bas montre pendant le jeu, par-dessus l'écran du haut. E (ou un clic du stick gauche) utilise "
++     "l'objet gardé.",
++     "Was der untere Bildschirm beim Spielen zeigt, über dem oberen Bildschirm. E (oder ein Klick des linken Sticks) "
++     "benutzt den aufbewahrten Gegenstand.",
++     "Ciò che lo schermo inferiore mostra mentre giochi, sopra lo schermo superiore. E (o un clic della levetta "
++     "sinistra) usa l'oggetto conservato.",
++     "Lo que muestra la pantalla inferior mientras juegas, sobre la pantalla superior. E (o un clic de la palanca "
++     "izquierda) usa el objeto guardado."},
++    // ---- Keys while playing, and the keys along the bottom
++    {"Keys while playing", "Touches pendant le jeu", "Tasten beim Spielen", "Tasti durante il gioco", "Teclas durante el juego"},
++    {"Esc", "Échap", "Esc", "Esc", "Esc"},
++    {"This menu", "Ce menu", "Dieses Menü", "Questo menu", "Este menú"},
++    {"Fullscreen on or off", "Plein écran oui/non", "Vollbild an oder aus", "Schermo intero sì/no",
++     "Pantalla completa sí o no"},
++    {"Load the quick save", "Charger la sauvegarde rapide", "Schnellspeicher laden", "Carica il salvataggio rapido",
++     "Cargar el guardado rápido"},
++    {"F9, twice", "F9, deux fois", "F9, zweimal", "F9, due volte", "F9, dos veces"},
++    {"Next quick save slot", "Emplacement rapide suivant", "Nächster Schnellspeicherplatz", "Slot rapido successivo",
++     "Siguiente ranura rápida"},
++    {"Texture pack on or off", "Pack de textures oui/non", "Texturpaket an oder aus", "Pacchetto di texture sì/no",
++     "Paquete de texturas sí o no"},
++    {"Choose", "Choisir", "Wählen", "Scegli", "Elegir"},
++    {"Change", "Changer", "Ändern", "Cambia", "Cambiar"},
++    {"Select", "Valider", "Bestätigen", "Conferma", "Aceptar"},
++    {"Back", "Retour", "Zurück", "Indietro", "Atrás"},
++    {"Enter", "Entrée", "Enter", "Invio", "Intro"},
++    {"‹ Back", "‹ Retour", "‹ Zurück", "‹ Indietro", "‹ Atrás"},
++    {"Close", "Fermer", "Schließen", "Chiudi", "Cerrar"},
++    {"Cross", "Croix", "Kreuz", "Croce", "Cruz"},
++    {"Circle", "Rond", "Kreis", "Cerchio", "Círculo"},
++    {"Square", "Carré", "Quadrat", "Quadrato", "Cuadrado"},
++    {"Triangle", "Triangle", "Dreieck", "Triangolo", "Triángulo"},
++    // ---- the keyboard for the game's text fields
++    {"Enter a number", "Entrez un nombre", "Zahl eingeben", "Inserisci un numero", "Escribe un número"},
++    {"Enter text", "Entrez un texte", "Text eingeben", "Inserisci un testo", "Escribe un texto"},
++    {"Return", "Entrée", "Enter", "Invio", "Intro"},
++    {"Type with your keyboard   ·   Return confirms", "Écrivez au clavier   ·   Entrée confirme",
++     "Mit der Tastatur schreiben   ·   Enter bestätigt", "Scrivi con la tastiera   ·   Invio conferma",
++     "Escribe con el teclado   ·   Intro confirma"},
++    // ---- notices while playing (quick saves)
++    {"Quick save failed", "Échec de la sauvegarde rapide", "Schnellspeichern fehlgeschlagen", "Salvataggio rapido non riuscito",
++     "Error en el guardado rápido"},
++    {"Quick save %d saved", "Sauvegarde rapide %d faite", "Schnellspeicher %d angelegt", "Salvataggio rapido %d fatto",
++     "Guardado rápido %d hecho"},
++    {"A quick save is being made: try again in a moment", "Une sauvegarde rapide est en cours : réessayez dans un instant",
++     "Ein Schnellspeicher wird gerade angelegt: gleich noch einmal versuchen",
++     "Un salvataggio rapido è in corso: riprova tra un momento",
++     "Se está haciendo un guardado rápido: inténtalo de nuevo en un momento"},
++    {"The game is saving: try again in a moment", "Le jeu sauvegarde : réessayez dans un instant",
++     "Das Spiel speichert gerade: gleich noch einmal versuchen", "Il gioco sta salvando: riprova tra un momento",
++     "El juego está guardando: inténtalo de nuevo en un momento"},
++    {"Quick save %d is empty", "La sauvegarde rapide %d est vide", "Schnellspeicher %d ist leer", "Il salvataggio rapido %d è vuoto",
++     "El guardado rápido %d está vacío"},
++    {"Quick load failed: ", "Échec du chargement rapide : ", "Schnellladen fehlgeschlagen: ", "Caricamento rapido non riuscito: ",
++     "Error en la carga rápida: "},
++    {"Press F9 again to load quick save %d", "Appuyez encore sur F9 pour charger la sauvegarde rapide %d",
++     "F9 noch einmal drücken, um Schnellspeicher %d zu laden", "Premi di nuovo F9 per caricare il salvataggio rapido %d",
++     "Pulsa F9 otra vez para cargar el guardado rápido %d"},
++    {"Quick save slot %d: %s", "Emplacement rapide %d : %s", "Schnellspeicherplatz %d: %s", "Slot rapido %d: %s",
++     "Ranura rápida %d: %s"},
++    {"Quick save not made: something started first (F5 again once you can move)",
++     "Pas de sauvegarde rapide : autre chose a commencé (refaites F5 après)",
++     "Kein Schnellspeicher: etwas kam dazwischen (F5 erneut, sobald du laufen kannst)",
++     "Salvataggio rapido non fatto: è iniziato altro (ripremi F5 appena puoi muoverti)",
++     "Guardado rápido no hecho: algo empezó antes (F5 otra vez cuando puedas moverte)"},
++    {"Saving…", "Sauvegarde en cours…", "Speichern…", "Salvataggio…", "Guardando…"},
++    {"Can't save yet: try again in a moment", "Sauvegarde impossible pour le moment : réessayez dans un instant",
++     "Speichern noch nicht möglich: gleich noch einmal versuchen", "Non si può ancora salvare: riprova tra un momento",
++     "Aún no se puede guardar: inténtalo de nuevo en un momento"},
++    {"Can't save here", "Impossible de sauvegarder ici", "Speichern hier nicht möglich", "Qui non si può salvare",
++     "Aquí no se puede guardar"},
++    {"Quick save failed: the game kept saving (try again where it is calm)",
++     "Échec de la sauvegarde rapide : le jeu sauvegardait sans arrêt (réessayez au calme)",
++     "Schnellspeichern fehlgeschlagen: das Spiel speicherte weiter (an ruhiger Stelle erneut)",
++     "Salvataggio rapido non riuscito: il gioco continuava a salvare (riprova in un punto calmo)",
++     "Error en el guardado rápido: el juego seguía guardando (reinténtalo en un lugar tranquilo)"},
++    {"The game did not save (try again where it is calm)", "Le jeu n'a pas sauvegardé (réessayez dans un endroit calme)",
++     "Das Spiel hat nicht gespeichert (an einer ruhigen Stelle erneut versuchen)",
++     "Il gioco non ha salvato (riprova in un punto tranquillo)", "El juego no ha guardado (inténtalo de nuevo en un lugar tranquilo)"},
++    {"Quick save %d loaded", "Sauvegarde rapide %d chargée", "Schnellspeicher %d geladen", "Salvataggio rapido %d caricato",
++     "Guardado rápido %d cargado"},
++};
++
++// the days' and months' names (%a, %b, %B), from Sunday and January
++const char *const kDays[5][7] = {
++    {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"},
++    {"dim.", "lun.", "mar.", "mer.", "jeu.", "ven.", "sam."},
++    {"So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"},
++    {"dom", "lun", "mar", "mer", "gio", "ven", "sab"},
++    {"dom", "lun", "mar", "mié", "jue", "vie", "sáb"},
++};
++const char *const kMonthsShort[5][12] = {
++    {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"},
++    {"janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."},
++    {"Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sept.", "Okt.", "Nov.", "Dez."},
++    {"gen", "feb", "mar", "apr", "mag", "giu", "lug", "ago", "set", "ott", "nov", "dic"},
++    {"ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"},
++};
++const char *const kMonths[5][12] = {
++    {"January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"},
++    {"janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"},
++    {"Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"},
++    {"gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre"},
++    {"enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"},
++};
++
++std::mutex m;  // (tr is called from the game's threads too: the quick saves' notices)
++int cur = -1;  // -1: not worked out yet
++
++const char *pick(const Entry &e, int l) {
++    const char *s = l == 1 ? e.fr : l == 2 ? e.de : l == 3 ? e.it : l == 4 ? e.es : e.en;
++    return s ? s : e.en;
++}
++const Entry *find(std::string_view en) {
++    static const std::unordered_map<std::string_view, const Entry *> *map = [] {
++        auto *mp = new std::unordered_map<std::string_view, const Entry *>;
++        for (const Entry &e : kTable) mp->emplace(e.en, &e);
++        return mp;
++    }();
++    const auto it = map->find(en);
++    return it == map->end() ? nullptr : it->second;
++}
++
++}  // namespace
++
++int current() {
++    std::lock_guard<std::mutex> lock(m);
++    if (cur < 0) {
++        const std::string s = profile::language_romfs_suffix();
++        cur = s == "fr" ? 1 : s == "de" ? 2 : s == "it" ? 3 : s == "es" ? 4 : 0;
++    }
++    return cur;
++}
++void refresh() {
++    std::lock_guard<std::mutex> lock(m);
++    cur = -1;
++}
++const char *code() {
++    static const char *const codes[] = {"en", "fr", "de", "it", "es"};
++    return codes[current()];
++}
++
++const char *tr(const char *english) {
++    const int l = current();
++    if (!l || !english) return english;
++    const Entry *e = find(english);
++    return e ? pick(*e, l) : english;
++}
++std::string tr(const std::string &english) {
++    const int l = current();
++    if (!l) return english;
++    const Entry *e = find(english);
++    return e ? std::string(pick(*e, l)) : english;
++}
++
++std::string fmt(const char *pattern, ...) {
++    char b[1024];
++    va_list ap;
++    va_start(ap, pattern);
++    vsnprintf(b, sizeof b, tr(pattern), ap);
++    va_end(ap);
++    return b;
++}
++
++std::string time_text(const char *format, time_t t) {
++    const int l = current();
++    tm lt{};
++    if (const tm *p = localtime(&t)) lt = *p;
++    char b[160];
++    if (!l) {  // (English: the C library's own, as before)
++        b[0] = 0;
++        strftime(b, sizeof b, format, &lt);
++        return b;
++    }
++    // the names put in by hand, the rest by strftime, piece by piece
++    std::string out, piece;
++    auto flush = [&] {
++        if (piece.empty()) return;
++        if (strftime(b, sizeof b, piece.c_str(), &lt)) out += b;
++        piece.clear();
++    };
++    for (const char *f = tr(format); *f; f++) {
++        if (*f == '%' && f[1] && strchr("abB", f[1])) {
++            flush();
++            const int wd = ((lt.tm_wday % 7) + 7) % 7, mo = ((lt.tm_mon % 12) + 12) % 12;
++            out += f[1] == 'a' ? kDays[l][wd] : f[1] == 'b' ? kMonthsShort[l][mo] : kMonths[l][mo];
++            f++;
++        } else if (*f == '%' && f[1]) {
++            piece += *f, piece += f[1];
++            f++;
++        } else if ((unsigned char)*f >= 0x80) {  // (a letter of the language: not through strftime, whose locale is C)
++            flush();
++            out += *f;
++        } else {
++            piece += *f;
++        }
++    }
++    flush();
++    return out;
++}
++
++bool logging() {
++    static const bool on = getenv("RECOMP_MENU_LOG") != nullptr;
++    return on;
++}
++void drawn(const std::string &text) {
++    static std::set<std::string> seen;
++    static std::mutex sm;
++    std::lock_guard<std::mutex> lock(sm);
++    if (seen.insert(text).second) LOG("[menu] text: %s\n", text.c_str());
++}
++void clipped(const char *where, const std::string &text) {
++    static std::set<std::string> seen;
++    static std::mutex sm;
++    std::lock_guard<std::mutex> lock(sm);
++    if (seen.insert(std::string(where) + "|" + text).second) LOG("[menu] does not fit (%s): %s\n", where, text.c_str());
++}
++
++}  // namespace lang
+diff --git a/runtime/lang.h b/runtime/lang.h
+new file mode 100644
+index 0000000..017eb3f
+--- /dev/null
++++ b/runtime/lang.h
+@@ -0,0 +1,27 @@
++// The runtime's own words (the menu, its notices) in the game's text language: English as written in the code, and
++// French, German, Italian and Spanish from one table (lang.cpp) when the profile's "language" rule runs the game in
++// one of them (told by that language's file suffix: fr, de, it, es). A text the table lacks stays English.
++#pragma once
++#include <ctime>
++#include <string>
++
++namespace lang {
++int current();   // 0 English, 1 French, 2 German, 3 Italian, 4 Spanish
++void refresh();  // the game's language may have changed (profile::set_language)
++const char *code();  // "en", "fr", "de", "it", "es"
++// the text in the game's language: the table's (which lives as long as the program), else the one given
++const char *tr(const char *english);
++std::string tr(const std::string &english);
++// tr(pattern) filled in as printf does (the translations take the same arguments in the same order)
++std::string fmt(const char *pattern, ...)
++#if defined(__GNUC__)
++    __attribute__((format(printf, 1, 2)))
++#endif
++    ;
++// strftime with tr(format), the day's and month's names (%a %b %B) in the game's language
++std::string time_text(const char *format, time_t t);
++// (RECOMP_MENU_LOG, tests) every text the menu draws and every one that does not fit is logged
++bool logging();
++void drawn(const std::string &text);
++void clipped(const char *where, const std::string &text);
++}  // namespace lang
+diff --git a/runtime/menu.cpp b/runtime/menu.cpp
+index 3189733..2f69680 100644
+--- a/runtime/menu.cpp
++++ b/runtime/menu.cpp
+@@ -18,6 +18,7 @@
+ #include "cloud.h"
+ #include "freecam.h"
+ #include "gpu_iface.h"
++#include "lang.h"
+ #include "loader.h"
+ #include "platform.h"
+ #include "profile.h"
+@@ -62,6 +63,7 @@ const Text &text(const std::string &s, float px, SDL_Color c, bool bold = false)
+         for (auto &[k, t] : text_cache) SDL_DestroyTexture(t.tex);
+         text_cache.clear();
+     }
++    if (lang::logging()) lang::drawn(s);
+     const text::Texture t = text::render(ren, s, px, c, bold);
+     return text_cache[s + key] = {t.tex, t.w, t.h};
+ }
+@@ -96,8 +98,13 @@ Uint64 toast_until;
+ int msaa_at_launch, aniso_at_launch;  // the values the GPU backend started with
+ bool pad_hints = false;               // a gamepad was used last on the menu: the hints along the bottom show its buttons
+ 
++// the words in the game's language (lang.h): T a text, F a text with numbers or names in it (as printf)
++const char *T(const char *s) { return lang::tr(s); }
++std::string T(const std::string &s) { return lang::tr(s); }
++template <class... A> std::string F(const char *pattern, A... a) { return lang::fmt(pattern, a...); }
++
+ void say(const std::string &s) {
+-    toast = s;
++    toast = T(s);
+     toast_until = SDL_GetTicks() + 3000;
+ }
+ void push(Page p) { stack.push_back({p, 0}); }
+@@ -106,7 +113,7 @@ void pop() {
+     else toggle();
+ }
+ void confirm(const std::string &q, std::function<void()> yes) {
+-    confirm_text = q;
++    confirm_text = T(q);
+     confirm_yes = std::move(yes);
+     push(CONFIRM);
+ }
+@@ -115,32 +122,29 @@ template <class T> void cycle(T &v, const std::vector<T> &opts, int dir) {
+     int i = it == opts.end() ? 0 : (int)(it - opts.begin());
+     v = opts[(i + dir + (int)opts.size()) % opts.size()];
+ }
+-std::string onoff(bool b) { return b ? "On" : "Off"; }
+-std::string when(time_t t) {
+-    char b[64];
+-    strftime(b, sizeof b, "%a %d %b, %H:%M", localtime(&t));
+-    return b;
+-}
++std::string onoff(bool b) { return T(b ? "On" : "Off"); }
++std::string when(time_t t) { return lang::time_text("%a %d %b, %H:%M", t); }
+ bool cloud_restart;  // a save picked from the cloud: restored (and the game restarted) once it's downloaded
+ 
+ // the rows of a page, by kind
+ using Rows = std::vector<Row>;
+-void sec(Rows &r, const std::string &title) { r.push_back({title, "", "", nullptr, nullptr, SECTION}); }
+-void info(Rows &r, const std::string &label, const std::string &value) { r.push_back({label, value, "", nullptr, nullptr, INFO}); }
+-void para(Rows &r, const std::string &s) { r.push_back({s, "", "", nullptr, nullptr, TEXT}); }
++// (each puts its words in the game's language; a text already in it, or one the table lacks, stays as it is)
++void sec(Rows &r, const std::string &title) { r.push_back({T(title), "", "", nullptr, nullptr, SECTION}); }
++void info(Rows &r, const std::string &label, const std::string &value) { r.push_back({T(label), T(value), "", nullptr, nullptr, INFO}); }
++void para(Rows &r, const std::string &s) { r.push_back({T(s), "", "", nullptr, nullptr, TEXT}); }
+ void val(Rows &r, const std::string &label, const std::string &value, const std::string &note, std::function<void(int)> change) {
+-    r.push_back({label, value, note, std::move(change)});
++    r.push_back({T(label), T(value), T(note), std::move(change)});
+ }
+ void tog(Rows &r, const std::string &label, bool on, const std::string &note, std::function<void()> flip) {
+-    Row x{label, onoff(on), note, [flip = std::move(flip)](int) { flip(); }};
++    Row x{T(label), onoff(on), T(note), [flip = std::move(flip)](int) { flip(); }};
+     x.sw = on;
+     r.push_back(std::move(x));
+ }
+ void go(Rows &r, const std::string &label, const std::string &note, std::function<void()> fn) {
+-    r.push_back({label, "", note, nullptr, std::move(fn)});
++    r.push_back({T(label), "", T(note), nullptr, std::move(fn)});
+ }
+ void link(Rows &r, const std::string &label, const std::string &value, const std::string &note, Page p) {
+-    Row x{label, value, note, nullptr, [p] { push(p); }};
++    Row x{T(label), T(value), T(note), nullptr, [p] { push(p); }};
+     x.opens = p;
+     r.push_back(std::move(x));
+ }
+@@ -165,7 +169,7 @@ void cloud_rows(Rows &r) {
+                char *str = SDL_GetClipboardText();
+                std::string why;
+                if (cloud_connect(str ? str : "", &why)) say("Connected");
+-               else say("Can't connect: " + why);
++               else say(T("Can't connect: ") + why);
+                SDL_free(str);
+            });
+         return;
+@@ -178,26 +182,26 @@ void cloud_rows(Rows &r) {
+     std::string line = v.error.empty() ? v.status : v.error;
+     if (v.progress >= 0) line += " " + std::to_string((int)(v.progress * 100)) + "%";
+     tog(r, "Sync this device", v.sync, v.where, [v] { cloud_set_sync(!v.sync); });
+-    info(r, "Status", line.empty() ? (v.busy ? "Working…" : "") : line);
+-    go(r, "Upload now", "This device is \"" + v.device + "\" (cloud.ini in the saves folder).", [] { cloud_upload_now(); });
++    info(r, "Status", line.empty() ? (v.busy ? T("Working…") : "") : line);
++    go(r, "Upload now", F("This device is \"%s\" (cloud.ini in the saves folder).", v.device.c_str()), [] { cloud_upload_now(); });
+     go(r, "Check again", "", [] { cloud_refresh(); });
+     sec(r, "Saves in the cloud");
+     for (auto &s : v.slots) {
+-        std::string note = s.current ? "The save here now." : !s.same_game ? "Made with other game files (another version): not used."
+-                                                                           : "Select to use this save instead.";
++        std::string note = T(s.current ? "The save here now." : !s.same_game ? "Made with other game files (another version): not used."
++                                                                             : "Select to use this save instead.");
+         std::function<void()> use;
+         if (!s.current && s.same_game)
+             use = [s] {
+-                confirm("Use the save from " + s.device + " (" + when(s.saved) + ")? It replaces the one here, which is "
+-                        "backed up first, and the game restarts.",
++                confirm(F("Use the save from %s (%s)? It replaces the one here, which is backed up first, and the game restarts.",
++                          s.device.c_str(), when(s.saved).c_str()),
+                         [s] {
+                             cloud_fetch(s.key);
+                             cloud_restart = true;
+                         });
+             };
+-        const std::string name = s.device + (s.mine ? " (this device)" : "");
++        const std::string name = s.device + (s.mine ? T(" (this device)") : "");
+         if (use) r.push_back({name, when(s.saved), note, nullptr, use});
+-        else info(r, name, when(s.saved) + (s.current ? "  ·  in use" : "  ·  another version"));
++        else r.push_back({name, when(s.saved) + T(s.current ? "  ·  in use" : "  ·  another version"), "", nullptr, nullptr, INFO});  // (a name: as it is)
+     }
+     if (v.slots.empty() && v.listed) para(r, "No device has uploaded a save of this game yet.");
+     sec(r, "");
+@@ -209,9 +213,7 @@ bool restart_pending() { return g_settings.msaa != msaa_at_launch || g_settings.
+ 
+ std::string clock_text(const char *fmt) {
+     time_t t = time(nullptr) + (time_t)g_settings.clock_offset;
+-    char b[96];
+-    strftime(b, sizeof b, fmt, localtime(&t));
+-    return b;
++    return lang::time_text(fmt, t);
+ }
+ // moves one field of the 3DS date (tm_year, tm_mon, ...) and keeps the rest
+ void shift_clock(int tm::*field, int dir) {
+@@ -226,7 +228,7 @@ void shift_clock(int tm::*field, int dir) {
+ Rows rows(Page p) {
+     Rows r;
+     Settings &s = g_settings;
+-    static const std::string next_start = " Applies from the next start.";
++    const std::string next_start = T(" Applies from the next start.");
+     switch (p) {
+     case NONE: break;
+     case MAIN:  // the list on the left
+@@ -260,13 +262,13 @@ Rows rows(Page p) {
+             std::vector<std::string> names;
+             for (const auto &l : profile::languages()) names.push_back(l.first);
+             const std::string shown = std::find(names.begin(), names.end(), s.game_language) != names.end() ? s.game_language : names[0];
+-            val(r, "Language", shown, "The language of the game's text." + next_start, [&s, names](int d) {
++            val(r, "Language", shown, T("The language of the game's text.") + next_start, [&s, names](int d) {
+                 if (std::find(names.begin(), names.end(), s.game_language) == names.end()) s.game_language = names[0];
+                 cycle(s.game_language, names, d);
+             });
+         }
+         if (profile::uses_runtime("skipintro"))
+-            tog(r, "Skip intro", s.skip_intro, "Goes straight to the title screen when the game starts." + next_start,
++            tog(r, "Skip intro", s.skip_intro, T("Goes straight to the title screen when the game starts.") + next_start,
+                 [&s] { s.skip_intro = !s.skip_intro; });
+         if (profile::uses_runtime("swords"))
+             tog(r, "Restore swords", s.swords,
+@@ -293,8 +295,8 @@ Rows rows(Page p) {
+                 [&s] { s.autosave = !s.autosave; });
+         if (!profile::unsaved_marks().empty())
+             tog(r, "Forgive unsaved quits", s.forgive_unsaved,
+-                "After a crash or closing without saving, the game goes on from what it last wrote without scolding "
+-                "you." + next_start,
++                T("After a crash or closing without saving, the game goes on from what it last wrote without scolding "
++                  "you.") + next_start,
+                 [&s] { s.forgive_unsaved = !s.forgive_unsaved; });
+         break;
+     }
+@@ -314,18 +316,18 @@ Rows rows(Page p) {
+                 [&s] { s.widescreen = !s.widescreen; });
+         if (profile::has_one_screen_rules()) {
+             tog(r, "Classic 3DS layout", s.classic_layout,
+-                "Both screens as on the 3DS, with the menus and the HUD where the 3DS had them, instead of one "
+-                "screen." + next_start,
++                T("Both screens as on the 3DS, with the menus and the HUD where the 3DS had them, instead of one "
++                  "screen.") + next_start,
+                 [&s] {
+                     s.classic_layout = !s.classic_layout;
+                     // (after a classic start: one screen again, from the next start)
+                     if (!s.classic_layout && profile::classic()) s.layout = 1;
+                 });
+-            if (s.classic_layout != profile::classic()) r.back().value += " (from the next start)";
++            if (s.classic_layout != profile::classic()) r.back().value += T(" (from the next start)");
+         }
+         sec(r, "Sharpness");
+         if (!cur) para(r, "The software renderer ignores these settings.");
+-        val(r, "Resolution", s.scale ? std::to_string(s.scale) + "×" : "Auto (" + std::to_string(cur) + "×)",
++        val(r, "Resolution", s.scale ? std::to_string(s.scale) + "×" : F("Auto (%d×)", cur),
+             "How sharp the 3D picture is drawn. Auto picks it from the size of the window; a higher number is sharper "
+             "but needs a faster graphics card.",
+             [&s](int d) {
+@@ -335,11 +337,11 @@ Rows rows(Page p) {
+                 frontend_set_scale_mode(s.scale);
+             });
+         val(r, "Smooth edges", s.msaa > 1 ? std::to_string(s.msaa) + "×" : "Off",
+-            std::string("Smooths the jagged edges of the 3D picture (anti-aliasing).") +
+-                (s.msaa != msaa_at_launch ? " Applies after a restart." : " A change applies after a restart."),
++            std::string(T("Smooths the jagged edges of the 3D picture (anti-aliasing).")) +
++                T(s.msaa != msaa_at_launch ? " Applies after a restart." : " A change applies after a restart."),
+             [&s](int d) { cycle(s.msaa, {1, 2, 4, 8}, d); });
+         if (texpack::present())
+-            val(r, "Texture pack", !s.texture_pack ? "Off" : texpack::count() ? "On  ·  " + std::to_string(texpack::count()) + " textures" : "On (no textures found)",
++            val(r, "Texture pack", !s.texture_pack ? "Off" : texpack::count() ? F("On  ·  %d textures", (int)texpack::count()) : "On (no textures found)",
+                 "The sharp replacement pictures from the textures folder. F4 switches it while playing; switching it "
+                 "on reads the folder again.",
+                 [&s](int) {
+@@ -385,9 +387,9 @@ Rows rows(Page p) {
+         {  // which buttons the game's prompts show; the confirming face button goes with them
+             static const std::vector<std::string> names = {"Auto", "Xbox", "PlayStation", "Nintendo", "Keyboard"};
+             val(r, "Button prompts", names[std::clamp(s.pad_prompts, 0, 4)],
+-                std::string(s.pad_prompts == 0 ? "Auto follows the gamepad or keyboard in use. " : "") +
+-                    "The buttons follow the prompts: on Xbox and PlayStation the bottom button confirms, on Nintendo "
+-                    "the right one.",
++                std::string(s.pad_prompts == 0 ? T("Auto follows the gamepad or keyboard in use. ") : "") +
++                    T("The buttons follow the prompts: on Xbox and PlayStation the bottom button confirms, on Nintendo "
++                      "the right one."),
+                 [&s](int d) {
+                     cycle(s.pad_prompts, {0, 1, 2, 3, 4}, d);
+                     frontend_pad_prompts_changed();
+@@ -419,8 +421,8 @@ Rows rows(Page p) {
+                 "F5 saves to it where the game could save by itself, F6 picks the next slot, F9 loads it.",
+                 [](int) { quicksave::next_slot(); });
+             if (quicksave::slot_used(n))
+-                go(r, "Load quick save " + std::to_string(n) + "…", "Goes back to that quick save. The current save is backed up first.", [n] {
+-                    confirm("Load quick save " + std::to_string(n) + " and restart the game? The current save is backed up first.",
++                go(r, F("Load quick save %d…", n), "Goes back to that quick save. The current save is backed up first.", [n] {
++                    confirm(F("Load quick save %d and restart the game? The current save is backed up first.", n),
+                             [n] { quicksave::load(n); });
+                 });
+         }
+@@ -449,7 +451,7 @@ Rows rows(Page p) {
+         auto bs = save_backups();
+         if (bs.empty()) para(r, "No backups yet.");
+         for (auto &b : bs) {
+-            Row x{b.name, std::to_string((b.bytes + 1023) / 1024) + " KB", "Select to restore or delete this backup.", nullptr, [b] {
++            Row x{b.name, std::to_string((b.bytes + 1023) / 1024) + T(" KB"), T("Select to restore or delete this backup."), nullptr, [b] {
+                       picked = b;
+                       push(BACKUP);
+                   }};
+@@ -459,7 +461,7 @@ Rows rows(Page p) {
+         break;
+     }
+     case BACKUP:
+-        info(r, picked.name, std::to_string((picked.bytes + 1023) / 1024) + " KB");
++        r.push_back({picked.name, std::to_string((picked.bytes + 1023) / 1024) + T(" KB"), "", nullptr, nullptr, INFO});  // (a name: as it is)
+         go(r, "Restore this backup…", "The current save is backed up first, then the game restarts.", [] {
+             confirm("Replace the current save with this backup and restart the game? The current save is backed up first.", [] {
+                 if (save_restore(picked)) frontend_restart();
+@@ -484,9 +486,9 @@ Rows rows(Page p) {
+                 continue;
+             }
+             const bool ready = profile::cheat_ready(i);
+-            r.push_back({c.label, ready ? "" : "Not now", c.note, nullptr, [i, label = c.label] {
++            r.push_back({T(c.label), ready ? "" : T("Not now"), T(c.note), nullptr, [i, label = T(c.label)] {
+                              if (!profile::cheat_ready(i)) say("Not available here; try again in the field");
+-                             else say(profile::cheat_use(i) ? label + ": done" : label + ": failed");
++                             else say(label + T(profile::cheat_use(i) ? ": done" : ": failed"));
+                          }});
+         }
+         sec(r, "3DS clock");
+@@ -496,10 +498,10 @@ Rows rows(Page p) {
+         // come round again. Never back: a game may take a clock going backwards badly.
+         {
+             const long days = std::lround((double)o / 86400);
+-            const std::string ahead = days == 0 ? "" : std::string(days > 0 ? "+" : "") + std::to_string(days) + (std::abs(days) == 1 ? " day" : " days");
+-            r.push_back({"Skip ahead one day", ahead,
+-                         "For once-a-day things. Games look at the date as they load the save: save in the game, then "
+-                         "Restart game and Continue. The clock stays ahead from then on.",
++            const std::string ahead = days == 0 ? "" : std::string(days > 0 ? "+" : "") + std::to_string(days) + T(std::abs(days) == 1 ? " day" : " days");
++            r.push_back({T("Skip ahead one day"), ahead,
++                         T("For once-a-day things. Games look at the date as they load the save: save in the game, then "
++                           "Restart game and Continue. The clock stays ahead from then on."),
+                          nullptr, [&s] {
+                              s.clock_offset += 86400;
+                              say("The 3DS clock is a day ahead: save, then restart the game");
+@@ -519,9 +521,9 @@ Rows rows(Page p) {
+     }
+     case ADVANCED: {
+         sec(r, "Picture");
+-        val(r, "Texture filtering", s.aniso > 1 ? std::to_string(s.aniso) + "× anisotropic" : "Standard",
+-            std::string("How sharp the ground and walls stay in the distance.") +
+-                (s.aniso != aniso_at_launch ? " Applies after a restart." : " A change applies after a restart."),
++        val(r, "Texture filtering", s.aniso > 1 ? F("%d× anisotropic", s.aniso) : "Standard",
++            std::string(T("How sharp the ground and walls stay in the distance.")) +
++                T(s.aniso != aniso_at_launch ? " Applies after a restart." : " A change applies after a restart."),
+             [&s](int d) { cycle(s.aniso, {1, 2, 4, 8, 16}, d); });
+         if (gpu::texture_filter_count() > 1)
+             val(r, "Upscale textures", gpu::texture_filter_name(s.tex_filter),
+@@ -532,7 +534,7 @@ Rows rows(Page p) {
+                 });
+         sec(r, "Two screens");
+         val(r, "Screen layout",
+-            frontend_classic_layout() >= 0 ? std::string("Automatic: ") + frontend_layout_name(frontend_classic_layout())
++            frontend_classic_layout() >= 0 ? T("Automatic: ") + std::string(T(frontend_layout_name(frontend_classic_layout())))
+                                            : std::string(frontend_layout_name(s.layout)),
+             s.split            ? "Where the two screens go. Used when the screens share one window."
+             : touch::enabled() ? "Where the two screens go. Touch controls go in the room the screens leave."
+@@ -619,17 +621,17 @@ const char *title(Page p) {
+     switch (p) {
+     case NONE:
+     case MAIN: return "";
+-    case GAME: return "Game";
+-    case PICTURE: return "Picture";
+-    case SOUND: return "Sound & controls";
+-    case SAVES: return "Saves";
+-    case BACKUPS: return "Backups";
+-    case BACKUP: return "Backup";
+-    case CLOUD: return "Cloud saves";
+-    case CHEATS: return profile::cheats().empty() ? "Clock" : "Cheats";
+-    case ADVANCED: return "Advanced";
+-    case CONFIRM: return "Are you sure?";
+-    case KEYS: return "Keys while playing";
++    case GAME: return T("Game");
++    case PICTURE: return T("Picture");
++    case SOUND: return T("Sound & controls");
++    case SAVES: return T("Saves");
++    case BACKUPS: return T("Backups");
++    case BACKUP: return T("Backup");
++    case CLOUD: return T("Cloud saves");
++    case CHEATS: return T(profile::cheats().empty() ? "Clock" : "Cheats");
++    case ADVANCED: return T("Advanced");
++    case CONFIRM: return T("Are you sure?");
++    case KEYS: return T("Keys while playing");
+     }
+     return "";
+ }
+@@ -698,9 +700,13 @@ const std::vector<std::string> &wrapped(const std::string &s, float px, bool bol
+     return cache[s + key] = lines;
+ }
+ 
+-std::string upper(std::string s) {  // (ASCII letters; the group titles)
+-    for (char &c : s)
++std::string upper(std::string s) {  // (the group titles: ASCII letters, and the accented ones à..þ of UTF-8's C3 row)
++    for (size_t i = 0; i < s.size(); i++) {
++        char &c = s[i];
++        const unsigned char u = (unsigned char)c;
+         if (c >= 'a' && c <= 'z') c -= 32;
++        else if (u >= 0xA0 && u <= 0xBE && u != 0xB7 && i > 0 && (unsigned char)s[i - 1] == 0xC3) c = (char)(u - 0x20);
++    }
+     return s;
+ }
+ 
+@@ -984,7 +990,7 @@ void kb_draw() {
+     fill(x, y, w, h, {22, 25, 34, 240});
+     fill(x, y, w, 3 * k, accent);
+     float cy = y + pad;
+-    const std::string hint = !kb.hint.empty() ? kb.hint : kb.numpad ? "Enter a number" : "Enter text";
++    const std::string hint = !kb.hint.empty() ? kb.hint : T(kb.numpad ? "Enter a number" : "Enter text");
+     put(text(hint, 15 * k, grey), x + pad, cy);
+     if (kb.max_len) {
+         const Text &c = text(std::to_string(utf16_len(kb_text)) + " / " + std::to_string(kb.max_len), 13 * k, grey);
+@@ -1030,9 +1036,9 @@ void kb_draw() {
+         put(kt, rc.x + 10 * k, rc.y + (bh - kt.h) / 2);
+         put(lt, rc.x + 20 * k + kt.w, rc.y + (bh - lt.h) / 2);
+     };
+-    if (kb.can_cancel) button("Esc", kb.cancel.empty() ? "Cancel" : kb.cancel, x + pad, false, true, kb_cancel_rc);
++    if (kb.can_cancel) button(T("Esc"), kb.cancel.empty() ? T("Cancel") : kb.cancel, x + pad, false, true, kb_cancel_rc);
+     else kb_cancel_rc = {};
+-    button("Return", kb.ok.empty() ? "OK" : kb.ok, x + w - pad, true, kb_valid(), kb_ok_rc);
++    button(T("Return"), kb.ok.empty() ? "OK" : kb.ok, x + w - pad, true, kb_valid(), kb_ok_rc);
+ }
+ 
+ }  // namespace
+@@ -1160,10 +1166,10 @@ std::string pad_label(SDL_GamepadButton b) {
+         case SDL_GAMEPAD_BUTTON_LABEL_B: return "B";
+         case SDL_GAMEPAD_BUTTON_LABEL_X: return "X";
+         case SDL_GAMEPAD_BUTTON_LABEL_Y: return "Y";
+-        case SDL_GAMEPAD_BUTTON_LABEL_CROSS: return "Cross";
+-        case SDL_GAMEPAD_BUTTON_LABEL_CIRCLE: return "Circle";
+-        case SDL_GAMEPAD_BUTTON_LABEL_SQUARE: return "Square";
+-        case SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE: return "Triangle";
++        case SDL_GAMEPAD_BUTTON_LABEL_CROSS: return T("Cross");
++        case SDL_GAMEPAD_BUTTON_LABEL_CIRCLE: return T("Circle");
++        case SDL_GAMEPAD_BUTTON_LABEL_SQUARE: return T("Square");
++        case SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE: return T("Triangle");
+         default: break;
+         }
+     return b == SDL_GAMEPAD_BUTTON_SOUTH ? "A" : b == SDL_GAMEPAD_BUTTON_EAST ? "B" : b == SDL_GAMEPAD_BUTTON_WEST ? "X" : "Y";
+@@ -1207,7 +1213,7 @@ void draw_menu() {
+     const Rows m = rows(MAIN);
+     const int msel = stack.front().sel;
+     {
+-        put(text("PAUSED", 13 * k, accent, true), l.px + 24 * k, l.py + 22 * k);
++        put(text(T("PAUSED"), 13 * k, accent, true), l.px + 24 * k, l.py + 22 * k);
+         const SDL_Rect clip{(int)l.px, (int)l.py, (int)(l.lw - 12 * k), (int)l.ph};
+         SDL_SetRenderClipRect(ren, &clip);  // (a long game name stays in the column)
+         put(text(g_game.name, 11 * k, dim), l.px + 24 * k, l.py + 42 * k);
+@@ -1232,6 +1238,7 @@ void draw_menu() {
+                 rrect(l.px + 12 * k, y + 1 * k, 4 * k, h - 2 * k, 2 * k, accent);
+             }
+             const Text &t = text(m[i].label, 16 * k, i == msel ? white : soft, i == msel);
++            if (lang::logging() && l.px + 30 * k + t.w > clip.x + clip.w) lang::clipped("the list of pages", m[i].label);
+             put(t, l.px + 30 * k, y + (h - t.h) / 2);
+             y += h;
+         }
+@@ -1245,9 +1252,10 @@ void draw_menu() {
+     const int sel = lv ? lv->sel : -1;
+     if (p != NONE) {
+         const Text &tt = text(title(p), 24 * k, white, true);
++        if (lang::logging() && tt.w > l.w) lang::clipped("a page's title", title(p));
+         put(tt, l.x, l.py + 20 * k);
+         if (touch::enabled()) {  // (the whole title line is the button)
+-            const Text &t = text(stack.size() > 1 ? "‹ Back" : "Close", 17 * k, accent, true);
++            const Text &t = text(T(stack.size() > 1 ? "‹ Back" : "Close"), 17 * k, accent, true);
+             put(t, l.x + l.w - t.w, l.py + 20 * k + (tt.h - t.h) / 2);
+         }
+     }
+@@ -1284,6 +1292,7 @@ void draw_menu() {
+         if (row.kind == SECTION) {
+             if (row.label.empty()) continue;
+             const Text &t = text(b.label[0], b.label_px, dim, true);
++            if (lang::logging() && t.w > l.w) lang::clipped("a group's title", b.label[0]);
+             const float ty = y + b.h - 8 * k - t.h;
+             put(t, l.x, ty);
+             fill(l.x + t.w + 10 * k, std::round(ty + t.h / 2.0f), l.w - t.w - 10 * k, std::max(1.0f, std::round(k * 0.75f)), {255, 255, 255, 26});
+@@ -1314,6 +1323,7 @@ void draw_menu() {
+         auto value_at = [&](float mid) {  // the value, and what goes with it, centred on that line
+             if (!b.value.empty()) {
+                 const Text &vt = text(b.value, b.value_px, vc, false);
++                if (lang::logging() && vr - vt.w < l.x) lang::clipped("a row's value", b.value);
+                 put(vt, vr - vt.w, mid - vt.h / 2.0f);
+                 row_hits[i].vx0 = vr - vt.w;
+                 row_hits[i].vx1 = vr;
+@@ -1332,6 +1342,7 @@ void draw_menu() {
+         };
+         for (const auto &line : b.label) {
+             const Text &lt = text(line, b.label_px, row.kind == INFO || !can ? soft : white, false);
++            if (lang::logging() && lt.w > l.w) lang::clipped("a row's name", line);
+             put(lt, l.x, cy + (lh - lt.h) / 2);
+             if (!b.value_below && &line == &b.label.front()) value_at(cy + lh / 2);
+             cy += lh;
+@@ -1356,9 +1367,11 @@ void draw_menu() {
+         if (!note.empty()) {
+             const auto &lines = wrapped(note, 12 * k, false, l.w);
+             const float lh = 16 * k, n = std::min<size_t>(lines.size(), 3);
++            if (lang::logging() && lines.size() > 3) lang::clipped("the note, more than 3 lines", note);
+             float cy = l.help_y + (l.help_h - n * lh) / 2;
+             for (size_t i = 0; i < (size_t)n; i++) {
+                 const Text &t = text(i == 2 && lines.size() > 3 ? lines[i] + " …" : lines[i], 12 * k, grey);
++                if (lang::logging() && t.w > l.w + 12 * k) lang::clipped("the note's line", lines[i]);
+                 put(t, l.x, cy + (lh - t.h) / 2);
+                 cy += lh;
+             }
+@@ -1372,13 +1385,15 @@ void draw_menu() {
+         static const bool force_pad = getenv("RECOMP_MENU_PAD") != nullptr;  // (tests: a gamepad's hints without one)
+         const bool padk = pad_hints || force_pad;
+         float x = l.x - 12 * k;
+-        x = keycap(x, l.foot_y, "", 1, "Choose", k);
+-        x = keycap(x, l.foot_y, "", 2, "Change", k);
+-        x = keycap(x, l.foot_y, padk ? pad_label(pad_confirm_button()) : "Enter", 0, "Select", k);
+-        keycap(x, l.foot_y, padk ? pad_label(pad_back_button()) : "Esc", 0, list_focus ? "Resume" : "Back", k);
++        x = keycap(x, l.foot_y, "", 1, T("Choose"), k);
++        x = keycap(x, l.foot_y, "", 2, T("Change"), k);
++        x = keycap(x, l.foot_y, padk ? pad_label(pad_confirm_button()) : T("Enter"), 0, T("Select"), k);
++        x = keycap(x, l.foot_y, padk ? pad_label(pad_back_button()) : T("Esc"), 0, T(list_focus ? "Resume" : "Back"), k);
++        if (lang::logging() && x - 20 * k > l.px + l.pw - 16 * k) lang::clipped("the keys along the bottom", T(list_focus ? "Resume" : "Back"));
+     }
+     if (SDL_GetTicks() < toast_until) {
+         const Text &tt = text(toast, 15 * k, white, true);
++        if (lang::logging() && tt.w > l.w) lang::clipped("a notice", toast);
+         const float ty = l.bottom - tt.h - 14 * k, tx = std::max(l.x, l.x + (l.w - tt.w) / 2);
+         rrect(tx - 14 * k, ty - 6 * k, tt.w + 28 * k, tt.h + 12 * k, 6 * k, {40, 120, 70, 240});
+         put(tt, tx, ty);
+@@ -1549,7 +1564,7 @@ void draw() {
+     if (!frontend_typing()) typing_since = 0;
+     else if (!typing_since) typing_since = SDL_GetTicks();
+     if (typing_since && SDL_GetTicks() - typing_since < 5000 && !kb_open && !open_) {
+-        const Text &t = text("Type with your keyboard   ·   Return confirms", 14 * l.ok, white, true);
++        const Text &t = text(T("Type with your keyboard   ·   Return confirms"), 14 * l.ok, white, true);
+         int ow, oh;
+         SDL_GetCurrentRenderOutputSize(ren, &ow, &oh);
+         fill((ow - t.w) / 2 - 14 * l.ok, 12 * l.ok, t.w + 28 * l.ok, t.h + 12 * l.ok, {20, 22, 30, 215});
+@@ -1561,6 +1576,7 @@ void draw() {
+             const Text &t = text(notice_text, 15 * l.ok, white, true);
+             int ow, oh;
+             SDL_GetCurrentRenderOutputSize(ren, &ow, &oh);
++            if (lang::logging() && t.w + 28 * l.ok > ow) lang::clipped("a notice along the top", notice_text);
+             fill((ow - t.w) / 2 - 14 * l.ok, 12 * l.ok, t.w + 28 * l.ok, t.h + 12 * l.ok, {20, 22, 30, 215});
+             put(t, (ow - t.w) / 2, 18 * l.ok);
+         }
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index c577238..9b9fc54 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -65,6 +65,12 @@
+ //       now). "toggle": an On/Off entry instead, its numbers written every frame while it is on and the condition
+ //       holds (off at each launch). "playcoins": the console's Play Coins (the shared gamecoin.dat) set to the
+ //       number. "note": a line under the entry. A bad line leaves its whole entry out (logged).
++//   text16 <value> <units> "<text>" from "<other>" ["<other>"]... [when <condition>]
++//       A short UTF-16 text in guest memory, <units> units long and zero padded, that starts at the value's place
++//       (a u16 value: its first letter): while the condition holds and the text there is exactly one of the others,
++//       it is written as <text>. E.g. a default name the game stored in the save in the language it ran in then
++//       ("Team A"), shown in the language it runs in now; a name the player typed is none of them and stays.
++//       The texts are UTF-8 in the profile, at most <units> units each.
+ //   scale <function> <register> <offset> <count> <percent> [when <condition>]
+ //       As a thread dispatches to <function> (an indirect call, such as a virtual method), the <count> floats at
+ //       <register> (r0 to r12) + <offset> are multiplied by <percent> / 100, while the condition holds: e.g. the
+@@ -347,6 +353,7 @@
+ // RECOMP_PROFILE=<file> loads another profile; RECOMP_PROFILE_TRACE=<n> logs every value and the focus every
+ // n frames (for writing profiles); the line "trace <n>" in a profile does the same.
+ #include "profile.h"
++#include "lang.h"
+ #include "gpu/texpack.h"
+ 
+ #include <algorithm>
+@@ -423,6 +430,7 @@ bool in_box(s64 v, s64 lo, s64 hi) {
+ }
+ struct Cond { std::vector<Term> terms; bool state = false; };
+ struct SetRule { int value; s64 n; int cond; };
++struct Text16Rule { int value; u32 units; std::vector<u16> to; std::vector<std::vector<u16>> from; int cond; };
+ struct ScaleRule { u32 fn; int reg; u32 off; u32 count; float factor; int cond; };
+ struct HideRule { u64 hash; int cond; };
+ struct FocusRule { Focus f; int cond; int after = 0; int held = 0; };  // (after: frames the condition must hold)
+@@ -464,6 +472,7 @@ bool gate_armed = true, gate_start = false;  // (start: held last frame)
+ std::map<std::string, std::pair<int, int>> keys;  // a character (UTF-8) or a named key -> bottom-screen pixel
+ std::vector<UnsavedMark> marks;
+ std::vector<SetRule> set_rules;
++std::vector<Text16Rule> text16_rules;
+ // "cheat": the entries, and what each writes (value -1: the Play Coins)
+ struct CheatWrite { int cheat; int value; s64 n; int from; int cond; };
+ std::vector<Cheat> cheat_list;
+@@ -1304,6 +1313,54 @@ bool parse_line(const std::string &line, std::string &err) {
+         set_rules.push_back({v, n, c});
+         return true;
+     }
++    if (d == "text16") {  // "text16 <value> <units> "<text>" from "<other>"... [when <condition>]"
++        // a quoted UTF-8 text as UTF-16 units, zero padded to n (false: not quoted, not UTF-8, empty or too long)
++        auto units16 = [](const std::string &q, size_t n, std::vector<u16> &out) {
++            out.clear();
++            if (q.size() < 3 || q.front() != '"' || q.back() != '"') return false;
++            for (size_t i = 1; i + 1 < q.size();) {
++                const unsigned char b = (unsigned char)q[i];
++                const int more = b < 0x80 ? 0 : (b & 0xE0) == 0xC0 ? 1 : (b & 0xF0) == 0xE0 ? 2 : -1;  // (the BMP)
++                if (more < 0 || i + more >= q.size() - 1) return false;
++                u32 c = more == 0 ? b : more == 1 ? b & 0x1F : b & 0x0F;
++                for (int k = 1; k <= more; k++) {
++                    if (((unsigned char)q[i + k] & 0xC0) != 0x80) return false;
++                    c = c << 6 | ((unsigned char)q[i + k] & 0x3F);
++                }
++                if (!c || (c >= 0xD800 && c <= 0xDFFF)) return false;
++                out.push_back((u16)c);
++                i += more + 1;
++            }
++            if (out.empty() || out.size() > n) return false;
++            out.resize(n, 0);
++            return true;
++        };
++        Text16Rule r;
++        s64 n = 0;
++        const char *usage = "expected 'text16 <u16 value> <units 1-64> \"<text>\" from \"<other>\"... [when <condition>]'";
++        if (t.size() < 6 || (r.value = value_index(t[1])) < 0 || values[r.value].type != 'h' || !num(t[2], n) || n < 1 ||
++            n > 64 || !units16(t[3], (size_t)n, r.to) || t[4] != "from") {
++            err = usage;
++            return false;
++        }
++        r.units = (u32)n;
++        size_t i = 5;
++        for (; i < t.size() && t[i] != "when"; i++) {
++            std::vector<u16> f;
++            if (!units16(t[i], (size_t)n, f)) {
++                err = usage;
++                return false;
++            }
++            if (f != r.to) r.from.push_back(f);
++        }
++        if (r.from.empty()) {
++            err = usage;
++            return false;
++        }
++        if ((r.cond = when(t, i, err)) == -2) return false;
++        text16_rules.push_back(r);
++        return true;
++    }
+     if (d == "cheat") {
+         if (t.size() < 4 || t[1].size() < 3 || t[1].front() != '"' || t[1].back() != '"') {
+             err = "expected 'cheat \"<label>\" ...'";
+@@ -3084,6 +3141,19 @@ void update() {
+         if (!v.ok || v.v == r.n || !cond(r.cond)) continue;
+         write_value(v, r.n);
+     }
++    for (const Text16Rule &r : text16_rules) {  // "text16": one of the other texts there is written as the rule's
++        const Value &v = values[r.value];
++        if (!v.ok || !cond(r.cond) || !kernel::guest_readable(v.at, r.units * 2)) continue;
++        u16 now[64];
++        memcpy(now, g_mem + v.at, r.units * 2);
++        for (const auto &f : r.from)
++            if (!memcmp(now, f.data(), r.units * 2)) {
++                memcpy(g_mem + v.at, r.to.data(), r.units * 2);
++                static int logged;
++                if (logged++ < 32) LOG("[profile] text16: %s at %08x rewritten\n", v.name.c_str(), v.at);
++                break;
++            }
++    }
+     for (const CheatWrite &w : cheat_writes)  // ("cheat ... toggle": written every frame while on)
+         if (cheat_list[w.cheat].toggle && cheat_list[w.cheat].on && w.value >= 0 && values[w.value].ok && cond(w.cond)) {
+             s64 n = w.n;
+@@ -3339,6 +3409,7 @@ std::vector<std::string> runtime_used(const std::string &prefix) {
+ const std::vector<std::pair<std::string, int>> &languages() { return lang_opts; }
+ void set_language(const std::string &name) {
+     lang_chosen = name;
++    lang::refresh();  // (the menu's own words follow the game's language)
+     if (lang_fn) LOG("[profile] language: the setting is '%s': %d\n", name.c_str(), language_number());
+ }
+ std::string language_romfs_suffix() {
+diff --git a/runtime/quicksave.cpp b/runtime/quicksave.cpp
+index 527cafb..4b54149 100644
+--- a/runtime/quicksave.cpp
++++ b/runtime/quicksave.cpp
+@@ -42,6 +42,7 @@
+ #include <SDL3/SDL.h>
+ 
+ #include "cloud.h"
++#include "lang.h"
+ #include "menu.h"
+ #include "profile.h"
+ #include "rt.h"
+@@ -330,11 +331,11 @@ void finish_save() {
+     if (!ok) {
+         fs::remove_all(tmp, ec);
+         LOG("[quicksave] slot %d not saved: %s\n", n, why.c_str());
+-        menu::notice("Quick save failed", 4000);
++        menu::notice(lang::tr("Quick save failed"), 4000);
+         return;
+     }
+     LOG("[quicksave] slot %d saved%s\n", n, s.ok ? " (with the player's spot)" : "");
+-    menu::notice("Quick save " + std::to_string(n) + " saved");
++    menu::notice(lang::fmt("Quick save %d saved", n));
+ }
+ 
+ void prune_backups() {
+@@ -348,13 +349,13 @@ void prune_backups() {
+ void do_load(int n) {
+     // (not while a save is being written: the game's own, an autosave's; a request it only holds is no matter)
+     if (state == ASKED || (auto_asked && auto_wrote) || (any_wrote && game_frames - any_write < kQuiet)) {
+-        menu::notice(state == ASKED ? "A quick save is being made: try again in a moment"
+-                                    : "The game is saving: try again in a moment", 3000);
++        menu::notice(lang::tr(state == ASKED ? "A quick save is being made: try again in a moment"
++                                             : "The game is saving: try again in a moment"), 3000);
+         LOG("[quicksave] load refused: a save is pending\n");
+         return;
+     }
+     if (!slot_used(n)) {
+-        menu::notice("Quick save " + std::to_string(n) + " is empty");
++        menu::notice(lang::fmt("Quick save %d is empty", n));
+         LOG("[quicksave] slot %d is empty\n", n);
+         return;
+     }
+@@ -370,7 +371,7 @@ void do_load(int n) {
+         save_unlock();
+         fs::remove_all(tmp, ec);
+         LOG("[quicksave] slot %d not loaded: %s\n", n, why.c_str());
+-        menu::notice("Quick load failed: " + why, 5000);
++        menu::notice(lang::tr("Quick load failed: ") + why, 5000);
+         return;
+     }
+     prune_backups();
+@@ -423,11 +424,11 @@ void load_key() {
+         return;
+     }
+     if (!slot_used(cur_slot)) {
+-        menu::notice("Quick save " + std::to_string(cur_slot) + " is empty");
++        menu::notice(lang::fmt("Quick save %d is empty", (int)cur_slot));
+         return;
+     }
+     f9_at = now;
+-    menu::notice("Press F9 again to load quick save " + std::to_string(cur_slot), (int)kConfirmMs);
++    menu::notice(lang::fmt("Press F9 again to load quick save %d", (int)cur_slot), (int)kConfirmMs);
+ }
+ 
+ void next_slot() {
+@@ -435,7 +436,7 @@ void next_slot() {
+     cur_slot = cur_slot % kSlots + 1;
+     f9_at = 0;
+     store_slot();
+-    menu::notice("Quick save slot " + std::to_string(cur_slot) + ": " + slot_summary(cur_slot));
++    menu::notice(lang::fmt("Quick save slot %d: %s", (int)cur_slot, slot_summary(cur_slot).c_str()));
+ }
+ 
+ bool slot_used(int n) {
+@@ -444,14 +445,12 @@ bool slot_used(int n) {
+ }
+ 
+ std::string slot_summary(int n) {
+-    if (!slot_used(n)) return "empty";
++    if (!slot_used(n)) return lang::tr("empty");
+     std::error_code ec;
+     const auto t = fs::last_write_time(slot_dir(n) / kComplete, ec);
+-    if (ec) return "saved";
++    if (ec) return lang::tr("saved");
+     const time_t when = std::chrono::system_clock::to_time_t(std::chrono::file_clock::to_sys(t));
+-    char b[64];
+-    strftime(b, sizeof b, "saved %d %b %H:%M", localtime(&when));
+-    return b;
++    return lang::time_text("saved %d %b %H:%M", when);
+ }
+ 
+ void save_written(const std::string &path) {
+@@ -583,7 +582,7 @@ void withdraw_update(const profile::QuickSave &q) {
+             if (state == ASKED && !wrote) {
+                 state = IDLE;
+                 ask = false;
+-                menu::notice("Quick save not made: something started first (F5 again once you can move)", 4000);
++                menu::notice(lang::tr("Quick save not made: something started first (F5 again once you can move)"), 4000);
+                 LOG("[quicksave] control was lost before the game saved: the quick save is withdrawn\n");
+                 told = true;
+             }
+@@ -624,11 +623,11 @@ void update(bool game_ran) {
+     if (const int n = want_load.exchange(0)) do_load(n);
+     if (want_save.exchange(false)) {
+         if (state == ASKED) {
+-            menu::notice("Saving…");
++            menu::notice(lang::tr("Saving…"));
+         } else if (withdrawing) {  // (the game's thread has yet to answer a withdrawal: it would be taken for this one)
+-            menu::notice("Can't save yet: try again in a moment");
++            menu::notice(lang::tr("Can't save yet: try again in a moment"));
+         } else if (!profile::cond(q.cond)) {
+-            menu::notice("Can't save here");
++            menu::notice(lang::tr("Can't save here"));
+             LOG("[quicksave] refused: not in the field with control\n");
+         } else {
+             state = ASKED;
+@@ -641,7 +640,7 @@ void update(bool game_ran) {
+             }
+             made = false;
+             ask = true;
+-            menu::notice("Saving…", 60000);
++            menu::notice(lang::tr("Saving…"), 60000);
+         }
+     }
+     if (game_ran && autosave_configured()) autosave_update(q, now);
+@@ -653,12 +652,12 @@ void update(bool game_ran) {
+         } else if (wrote && now - asked_at >= kMaxSaving) {
+             state = IDLE;
+             ask = false;
+-            menu::notice("Quick save failed: the game kept saving (try again where it is calm)", 4000);
++            menu::notice(lang::tr("Quick save failed: the game kept saving (try again where it is calm)"), 4000);
+             LOG("[quicksave] the game kept writing its save: the slot is left as it was\n");
+         } else if (!wrote && now - asked_at >= kGiveUp) {
+             state = IDLE;
+             ask = false;
+-            menu::notice("The game did not save (try again where it is calm)", 4000);
++            menu::notice(lang::tr("The game did not save (try again where it is calm)"), 4000);
+             LOG("[quicksave] the game did not save\n");
+         }
+     }
+@@ -673,7 +672,7 @@ void update(bool game_ran) {
+     if (!game_ran) return;
+     control_since = profile::cond(q.cond) ? control_since + 1 : 0;
+     if (control_since == kSettle) {
+-        menu::notice("Quick save " + std::to_string(loaded_slot) + " loaded");
++        menu::notice(lang::fmt("Quick save %d loaded", (int)loaded_slot));
+         if (restore.ok) restore_now = true;
+         else restoring = false;
+     }
+diff --git a/runtime/settings.cpp b/runtime/settings.cpp
+index 1c03d23..cfbc7c9 100644
+--- a/runtime/settings.cpp
++++ b/runtime/settings.cpp
+@@ -12,6 +12,7 @@
+ 
+ #include "cloud.h"
+ #include "kernel.h"
++#include "lang.h"
+ #include "profile.h"
+ 
+ namespace fs = std::filesystem;
+@@ -131,16 +132,15 @@ bool save_exists() {
+ std::string save_summary() {
+     const fs::path p = kernel::save_root() + "/savedata";
+     std::error_code ec;
+-    if (!save_exists()) return "No save yet";
++    if (!save_exists()) return lang::tr("No save yet");
+     time_t newest = 0;
+     for (auto it = fs::recursive_directory_iterator(p, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
+         struct stat st;
+         if (it->is_regular_file(ec) && stat(it->path().string().c_str(), &st) == 0) newest = std::max(newest, st.st_mtime);
+     }
+     u64 bytes = dir_bytes(p) + dir_bytes(kernel::save_root() + "/extdata");
+-    char when[64] = "";
+-    if (newest) strftime(when, sizeof when, ", last written %d %b %H:%M", localtime(&newest));
+-    return std::to_string((bytes + 1023) / 1024) + " KB" + when;
++    const std::string when = newest ? lang::time_text(", last written %d %b %H:%M", newest) : std::string();
++    return std::to_string((bytes + 1023) / 1024) + lang::tr(" KB") + when;
+ }
+ 
+ std::vector<SaveBackup> save_backups() {

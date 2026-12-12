@@ -367,6 +367,53 @@ uitop 0x3fd2e4 btl_order_st_name01_tb.bl keep hide when teamkey == 1 and bhud ==
 # the game's text language, as its start-up stored it (the "language" rule at the end): 1 English, 5 German, 6 Spanish,
 # 7 French, 8 Italian. Rules for longer words in a language use it.
 value lang = u8 0x6fe9bc
+# The teams' names (Team Edit, Team Members, the Colosseum): the game writes its default names into the save the first
+# time Team Edit opens, from the message file of the language it runs in then ("Team A" in English and German,
+# "Équipe A" French, "Equipo A" Spanish, "Squad. A" Italian; the function at 0x3e38b4, the ids at 0x6fe0f8), and
+# never again, so a save made in English kept "Team A" in French. A name that is exactly another language's default
+# for that team is written as this language's (8 UTF-16 units each, 16 bytes apart, in the loaded character save:
+# [[[0x6fc1d0] + 0xc30] + 4] + 0x24, as the game's own name getter at 0x59129c reads them). A name the
+# player typed (the rename keyboard) is none of the defaults and stays.
+value tname0 = u16 0x6fc1d0 > 0xc30 > 4 > 0x24
+value tname1 = u16 0x6fc1d0 > 0xc30 > 4 > 0x34
+value tname2 = u16 0x6fc1d0 > 0xc30 > 4 > 0x44
+value tname3 = u16 0x6fc1d0 > 0xc30 > 4 > 0x54
+value tname4 = u16 0x6fc1d0 > 0xc30 > 4 > 0x64
+value tname5 = u16 0x6fc1d0 > 0xc30 > 4 > 0x74
+value tname6 = u16 0x6fc1d0 > 0xc30 > 4 > 0x84
+value tname7 = u16 0x6fc1d0 > 0xc30 > 4 > 0x94
+text16 tname0 8 "Team A" from "Équipe A" "Equipo A" "Squad. A" when lang == 1 or lang == 5
+text16 tname0 8 "Équipe A" from "Team A" "Equipo A" "Squad. A" when lang == 7
+text16 tname0 8 "Equipo A" from "Team A" "Équipe A" "Squad. A" when lang == 6
+text16 tname0 8 "Squad. A" from "Team A" "Équipe A" "Equipo A" when lang == 8
+text16 tname1 8 "Team B" from "Équipe B" "Equipo B" "Squad. B" when lang == 1 or lang == 5
+text16 tname1 8 "Équipe B" from "Team B" "Equipo B" "Squad. B" when lang == 7
+text16 tname1 8 "Equipo B" from "Team B" "Équipe B" "Squad. B" when lang == 6
+text16 tname1 8 "Squad. B" from "Team B" "Équipe B" "Equipo B" when lang == 8
+text16 tname2 8 "Team C" from "Équipe C" "Equipo C" "Squad. C" when lang == 1 or lang == 5
+text16 tname2 8 "Équipe C" from "Team C" "Equipo C" "Squad. C" when lang == 7
+text16 tname2 8 "Equipo C" from "Team C" "Équipe C" "Squad. C" when lang == 6
+text16 tname2 8 "Squad. C" from "Team C" "Équipe C" "Equipo C" when lang == 8
+text16 tname3 8 "Team D" from "Équipe D" "Equipo D" "Squad. D" when lang == 1 or lang == 5
+text16 tname3 8 "Équipe D" from "Team D" "Equipo D" "Squad. D" when lang == 7
+text16 tname3 8 "Equipo D" from "Team D" "Équipe D" "Squad. D" when lang == 6
+text16 tname3 8 "Squad. D" from "Team D" "Équipe D" "Equipo D" when lang == 8
+text16 tname4 8 "Team E" from "Équipe E" "Equipo E" "Squad. E" when lang == 1 or lang == 5
+text16 tname4 8 "Équipe E" from "Team E" "Equipo E" "Squad. E" when lang == 7
+text16 tname4 8 "Equipo E" from "Team E" "Équipe E" "Squad. E" when lang == 6
+text16 tname4 8 "Squad. E" from "Team E" "Équipe E" "Equipo E" when lang == 8
+text16 tname5 8 "Team F" from "Équipe F" "Equipo F" "Squad. F" when lang == 1 or lang == 5
+text16 tname5 8 "Équipe F" from "Team F" "Equipo F" "Squad. F" when lang == 7
+text16 tname5 8 "Equipo F" from "Team F" "Équipe F" "Squad. F" when lang == 6
+text16 tname5 8 "Squad. F" from "Team F" "Équipe F" "Equipo F" when lang == 8
+text16 tname6 8 "Team G" from "Équipe G" "Equipo G" "Squad. G" when lang == 1 or lang == 5
+text16 tname6 8 "Équipe G" from "Team G" "Equipo G" "Squad. G" when lang == 7
+text16 tname6 8 "Equipo G" from "Team G" "Équipe G" "Squad. G" when lang == 6
+text16 tname6 8 "Squad. G" from "Team G" "Équipe G" "Equipo G" when lang == 8
+text16 tname7 8 "Team H" from "Équipe H" "Equipo H" "Squad. H" when lang == 1 or lang == 5
+text16 tname7 8 "Équipe H" from "Team H" "Equipo H" "Squad. H" when lang == 7
+text16 tname7 8 "Equipo H" from "Team H" "Équipe H" "Squad. H" when lang == 6
+text16 tname7 8 "Squad. H" from "Team H" "Équipe H" "Equipo H" when lang == 8
 #
 # Title Main Menu: drawn on the top screen, at the right of the logo, over the title's own sky. The game's layout is
 # 400x240 with its root at the centre; its four buttons (Adventure Mode, Multiplayer Mode, Photo Fusions,
