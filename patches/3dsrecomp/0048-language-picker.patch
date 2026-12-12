@@ -1,0 +1,500 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index da55be2..2d3b880 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -157,6 +157,19 @@ static void pad_changed() {
+     profile::set_runtime("padkind", keys || (!pad && !forced) ? 0 : kind == "playstation" ? 2 : kind == "xbox" ? 1 : 3);
+     if (forced) set_gamepad_flag(keys ? 0 : 1);
+ }
++// a gamepad connected (the first one is used) or the one in use gone
++static void pad_added_or_removed(const SDL_Event &ev) {
++    if (ev.type == SDL_EVENT_GAMEPAD_ADDED && !pad) pad = SDL_OpenGamepad(ev.gdevice.which), pad_changed();
++    if (ev.type == SDL_EVENT_GAMEPAD_REMOVED && pad && SDL_GetGamepadID(pad) == ev.gdevice.which) {
++        SDL_CloseGamepad(pad);  // another one still connected takes over; else back to the touch controls
++        int n = 0;
++        SDL_JoystickID *ids = SDL_GetGamepads(&n);
++        pad = n > 0 ? SDL_OpenGamepad(ids[0]) : nullptr;
++        SDL_free(ids);
++        if (!pad) touch::gamepad(false);
++        pad_changed();
++    }
++}
+ void frontend_pad_prompts_changed() {
+     pad_changed();
+     if (pad_kind_forced().empty()) set_gamepad_flag(pad ? 1 : 0);  // (Auto: detection takes over again)
+@@ -448,6 +461,7 @@ static bool SDLCALL app_events(void *, SDL_Event *ev) {
+ static void det_vblank();
+ static void hid_tick();
+ 
++static void pick_language();
+ void frontend_init() {
+     if (kernel::deterministic()) {
+         // the same pictures every run: GPU work done before the game hears it is (transfers, shaders), at a fixed
+@@ -523,9 +537,11 @@ void frontend_init() {
+     touch::init(window, renderer);
+     touch::set_bottom_screen_mapper(bottom_at);
+     touch::set_pip_hooks(pip_finger_at, pip_finger_gesture);
+-    if (g_settings.split) frontend_set_split(true);
+     profile::load();
++    pick_language();  // (a first start: the language is chosen before the game reads it, so it starts in it)
++    if (classic_auto) classic_pick();  // (the window may have changed shape meanwhile)
+     profile::set_language(g_settings.game_language);  // (read as the game sets its language: the setting at launch)
++    if (g_settings.split) frontend_set_split(true);  // (after the picker, which has the main window only)
+     // a game whose profile says which screen matters starts on one screen ("Top screen only"), until the player
+     // picks a layout
+     if (!g_settings.layout_saved && !TARGET_OS_IOS && profile::has_focus_rules()) {
+@@ -733,6 +749,127 @@ static void write_ppm(const char *path, const u32 *px, int w, int h) {
+     fclose(f);
+ }
+ 
++// The language picker (menu.h), before the game starts: on a start with two or more languages to offer (the
++// profile's "language" rule, the ones whose files are there) and none chosen yet. The choice is saved and the game
++// then starts in it (the setting's "game_language"; the menu's Language row changes it later). Scripted runs
++// (RECOMP_DETERMINISTIC, RECOMP_INPUT, RECOMP_LIVE, RECOMP_FRAMES, RECOMP_SHOT, RECOMP_WINSHOT, RECOMP_QUICKLOAD,
++// RECOMP_CALL_AT: tests, which nobody answers) leave it out. The highlight starts on the system's language only
++// when there is no save yet (a player who has played already keeps the game's default under the cursor).
++// RECOMP_PICKER=0: never; 1: in scripted runs too; 2: even with a language chosen (RECOMP_GAME_LANGUAGE also skips
++// it below 2). Tests: RECOMP_PICKER_INPUT=<frame>:<what>,... (a key's name such as Down or Return, pad:<button>
++// such as pad:dpdown or pad:a, hover:<row> / click:<row> with the mouse) and RECOMP_PICKER_SHOT=<frame>,...
++// (picker_<frame>.ppm in the working folder).
++static void pick_language() {
++    const char *e = getenv("RECOMP_PICKER");
++    const int force = e && *e ? atoi(e) : -1;
++    if (force == 0) return;
++    const char *gl = getenv("RECOMP_GAME_LANGUAGE");
++    if (force < 2 && (!g_settings.game_language.empty() || (gl && *gl))) return;
++    if (force < 1) {
++        if (kernel::deterministic()) return;
++        for (const char *v : {"RECOMP_INPUT", "RECOMP_LIVE", "RECOMP_FRAMES", "RECOMP_SHOT", "RECOMP_WINSHOT", "RECOMP_QUICKLOAD", "RECOMP_CALL_AT"})
++            if (getenv(v)) return;
++    }
++    if (!menu::language_picker_begin(!save_exists())) return;  // (save_exists: a save of the game is there)
++    std::vector<std::pair<int, std::string>> script;
++    if (const char *s = getenv("RECOMP_PICKER_INPUT")) {
++        std::string all = s;
++        for (size_t i = 0; i < all.size();) {
++            size_t j = all.find(',', i);
++            if (j == std::string::npos) j = all.size();
++            const std::string item = all.substr(i, j - i);
++            if (const size_t c = item.find(':'); c != std::string::npos) script.push_back({atoi(item.c_str()), item.substr(c + 1)});
++            i = j + 1;
++        }
++    }
++    const char *shots = getenv("RECOMP_PICKER_SHOT");
++    const SDL_WindowID wid = SDL_GetWindowID(window);
++    for (int f = 1;; f++) {
++        for (const auto &[at, what] : script) {
++            if (at != f) continue;
++            SDL_Event e{};
++            if (what.compare(0, 4, "pad:") == 0) {
++                e.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
++                e.gbutton.button = (Uint8)SDL_GetGamepadButtonFromString(what.c_str() + 4);
++                e.gbutton.down = true;
++                SDL_PushEvent(&e);
++                e.type = SDL_EVENT_GAMEPAD_BUTTON_UP;  // (a press: down, then up)
++                e.gbutton.down = false;
++                SDL_PushEvent(&e);
++            } else if (what.compare(0, 6, "hover:") == 0 || what.compare(0, 6, "click:") == 0) {
++                float x, y;
++                if (!menu::language_picker_row(atoi(what.c_str() + 6), &x, &y)) continue;
++                const float d = SDL_GetWindowPixelDensity(window);
++                e.type = SDL_EVENT_MOUSE_MOTION;
++                e.motion.windowID = wid;
++                e.motion.x = x / d;
++                e.motion.y = y / d;
++                SDL_PushEvent(&e);
++                if (what[0] == 'c') {
++                    SDL_Event b{};
++                    b.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
++                    b.button.windowID = wid;
++                    b.button.button = SDL_BUTTON_LEFT;
++                    b.button.down = true;
++                    b.button.clicks = 1;
++                    b.button.x = x / d;
++                    b.button.y = y / d;
++                    SDL_PushEvent(&b);
++                    b.type = SDL_EVENT_MOUSE_BUTTON_UP;
++                    b.button.down = false;
++                    SDL_PushEvent(&b);
++                }
++            } else if (const SDL_Scancode sc = SDL_GetScancodeFromName(what.c_str()); sc != SDL_SCANCODE_UNKNOWN) {
++                e.type = SDL_EVENT_KEY_DOWN;
++                e.key.windowID = wid;
++                e.key.scancode = sc;
++                e.key.down = true;
++                SDL_PushEvent(&e);
++                e.type = SDL_EVENT_KEY_UP;
++                e.key.down = false;
++                SDL_PushEvent(&e);
++            }
++        }
++        SDL_Event ev;
++        while (SDL_PollEvent(&ev)) {
++            if (ev.type == SDL_EVENT_QUIT || ev.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) frontend_quit();
++            if (ev.type == SDL_EVENT_WINDOW_MOVED || ev.type == SDL_EVENT_WINDOW_RESIZED)
++                store_geometry(SDL_GetWindowFromID(ev.window.windowID));
++            pad_added_or_removed(ev);
++            menu::language_picker_event(ev);
++        }
++        const std::string chosen = menu::language_picker_chosen();
++        if (!chosen.empty()) {
++            g_settings.game_language = chosen;
++            settings_save();
++            if (menu::is_open()) menu::toggle();  // (iOS: opened as the app left the screen meanwhile)
++            return;
++        }
++        if (in_background) {  // (iOS: no GPU work while the app is not on screen)
++            SDL_Delay(50);
++            continue;
++        }
++        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
++        SDL_RenderClear(renderer);
++        menu::language_picker_draw();
++        if (shots && (std::string(",") + shots + ",").find("," + std::to_string(f) + ",") != std::string::npos) {
++            if (SDL_Surface *s = SDL_RenderReadPixels(renderer, nullptr)) {
++                if (SDL_Surface *c = SDL_ConvertSurface(s, SDL_PIXELFORMAT_ABGR8888)) {
++                    std::vector<u32> px((size_t)c->w * c->h);
++                    for (int y = 0; y < c->h; y++) memcpy(&px[(size_t)y * c->w], (u8 *)c->pixels + (size_t)y * c->pitch, c->w * 4);
++                    char name[64];
++                    snprintf(name, sizeof name, "picker_%06d.ppm", f);
++                    write_ppm(name, px.data(), c->w, c->h);
++                    SDL_DestroySurface(c);
++                }
++                SDL_DestroySurface(s);
++            }
++        }
++        SDL_RenderPresent(renderer);
++        SDL_Delay(15);
++    }
++}
++
+ // Single points' colours of a screen's picture for profiles: "bottom_px_<x>_<y>" (320x240 coordinates) and
+ // "top_px_<x>_<y>" (400x240), as 0xRRGGBB, or 0x1000000 where the picture is transparent there
+ static void sample_points(int screen, const u32 *img, int w, int h, int pitch) {
+@@ -2480,16 +2617,7 @@ void frontend_run() {
+                 if ((sc < SDL_SCANCODE_F1 && sc != SDL_SCANCODE_TAB) || (sc >= SDL_SCANCODE_KP_DIVIDE && sc <= SDL_SCANCODE_KP_PERIOD))
+                     continue;  // a character (its text comes as SDL_EVENT_TEXT_INPUT), not a shortcut
+             }
+-            if (ev.type == SDL_EVENT_GAMEPAD_ADDED && !pad) pad = SDL_OpenGamepad(ev.gdevice.which), pad_changed();
+-            if (ev.type == SDL_EVENT_GAMEPAD_REMOVED && pad && SDL_GetGamepadID(pad) == ev.gdevice.which) {
+-                SDL_CloseGamepad(pad);  // another one still connected takes over; else back to the touch controls
+-                int n = 0;
+-                SDL_JoystickID *ids = SDL_GetGamepads(&n);
+-                pad = n > 0 ? SDL_OpenGamepad(ids[0]) : nullptr;
+-                SDL_free(ids);
+-                if (!pad) touch::gamepad(false);
+-                pad_changed();
+-            }
++            pad_added_or_removed(ev);
+             // Select + Start: the menu, for gamepads whose Home button the system keeps (iOS)
+             if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && pad && !menu::is_open() &&
+                 ((ev.gbutton.button == SDL_GAMEPAD_BUTTON_START && SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_BACK)) ||
+diff --git a/runtime/lang.cpp b/runtime/lang.cpp
+index b57c6a3..4c61c7f 100644
+--- a/runtime/lang.cpp
++++ b/runtime/lang.cpp
+@@ -640,6 +640,13 @@ const Entry kTable[] = {
+     {"Enter", "Entrée", "Enter", "Invio", "Intro"},
+     {"‹ Back", "‹ Retour", "‹ Zurück", "‹ Indietro", "‹ Atrás"},
+     {"Close", "Fermer", "Schließen", "Chiudi", "Cerrar"},
++    // ---- the language picker before the game starts
++    {"Choose a language", "Choisissez une langue", "Sprache wählen", "Scegli una lingua", "Elige un idioma"},
++    {"You can change it later in the menu (Esc): Game, Language.",
++     "Vous pourrez la changer plus tard dans le menu (Échap) : Jeu, Langue.",
++     "Sie lässt sich später im Menü (Esc) ändern: Spiel, Sprache.",
++     "Potrai cambiarla più tardi nel menu (Esc): Gioco, Lingua.",
++     "Puedes cambiarlo más tarde en el menú (Esc): Juego, Idioma."},
+     {"Cross", "Croix", "Kreuz", "Croce", "Cruz"},
+     {"Circle", "Rond", "Kreis", "Cerchio", "Círculo"},
+     {"Square", "Carré", "Quadrat", "Quadrato", "Cuadrado"},
+diff --git a/runtime/menu.cpp b/runtime/menu.cpp
+index 2f69680..e4f1694 100644
+--- a/runtime/menu.cpp
++++ b/runtime/menu.cpp
+@@ -1585,4 +1585,241 @@ void draw() {
+     SDL_SetRenderLogicalPresentation(ren, lw, lh, mode);
+ }
+ 
++// ---- the language picker (menu.h): before the game starts, a panel in the middle of the window with the game's
++// languages, each in its own words; the rest of the panel's words follow the highlighted one
++namespace {
++struct PickOpt {
++    std::string name, native, code;  // the profile's name, the name in its own language, its ISO 639-1 code
++};
++std::vector<PickOpt> pick_opts;
++int pick_sel = 0, pick_pressed = -1;
++std::string pick_chosen;
++bool pick_pad = false, pick_stick = false;
++int pick_key = -1, pick_button = -1;  // the confirming key / button held down (it chooses as it comes up)
++std::vector<RowHit> pick_hits;  // each row's top and height (window pixels), from the last draw
++float pick_x0 = 0, pick_x1 = 0;  // the rows' left and right edges
++
++// (the "language" rules' names: English, as the profile writes them)
++PickOpt pick_opt(const std::string &name) {
++    static const char *const known[][3] = {
++        {"English", "English", "en"},   {"French", "Français", "fr"},       {"German", "Deutsch", "de"},
++        {"Italian", "Italiano", "it"},  {"Spanish", "Español", "es"},       {"Dutch", "Nederlands", "nl"},
++        {"Portuguese", "Português", "pt"},
++    };
++    for (const auto &k : known)
++        if (name == k[0]) return {name, k[1], k[2]};
++    return {name, name, ""};
++}
++void pick_show(int i) {  // (the panel's own words in the highlighted language)
++    if (i == pick_sel) return;
++    pick_sel = i;
++    profile::set_language(pick_opts[i].name);
++}
++int pick_row_at(float x, float y) {
++    if (x < pick_x0 || x >= pick_x1) return -1;
++    for (int i = 0; i < (int)pick_hits.size(); i++)
++        if (y >= pick_hits[i].y && y < pick_hits[i].y + pick_hits[i].h) return i;
++    return -1;
++}
++}  // namespace
++
++int language_picker_begin(bool system_first) {
++    pick_opts.clear();
++    pick_chosen.clear();
++    pick_hits.clear();
++    pick_pressed = pick_key = pick_button = -1;
++    for (const auto &l : profile::languages()) pick_opts.push_back(pick_opt(l.first));
++    if (pick_opts.size() < 2) {
++        pick_opts.clear();
++        return 0;
++    }
++    // the game's default first, the others in the order of their own names
++    std::sort(pick_opts.begin() + 1, pick_opts.end(), [](const PickOpt &a, const PickOpt &b) { return a.native < b.native; });
++    // the highlight starts on the system's language when the game has it and system_first (RECOMP_PICKER_LOCALE=<code>
++    // wins: tests), else on the default
++    int start = 0;
++    std::vector<std::string> want;
++    if (const char *e = getenv("RECOMP_PICKER_LOCALE")) {
++        want.push_back(e);
++    } else if (system_first) {
++        int n = 0;
++        if (SDL_Locale **loc = SDL_GetPreferredLocales(&n)) {
++            for (int i = 0; i < n && loc[i]; i++)
++                if (loc[i]->language) want.push_back(loc[i]->language);
++            SDL_free(loc);
++        }
++    }
++    for (size_t w = 0, found = 0; w < want.size() && !found; w++)
++        for (int i = 0; i < (int)pick_opts.size(); i++)
++            if (!pick_opts[i].code.empty() && pick_opts[i].code == want[w]) {
++                start = i;
++                found = 1;
++                break;
++            }
++    pick_sel = -1;
++    pick_show(start);
++    pick_pad = getenv("RECOMP_MENU_PAD") != nullptr;
++    LOG("[menu] language picker: %zu languages, starts on %s\n", pick_opts.size(), pick_opts[start].name.c_str());
++    return (int)pick_opts.size();
++}
++
++std::string language_picker_chosen() { return pick_chosen; }
++
++bool language_picker_row(int i, float *x, float *y) {
++    if (i < 0 || i >= (int)pick_hits.size()) return false;
++    *x = (pick_x0 + pick_x1) / 2;
++    *y = pick_hits[i].y + pick_hits[i].h / 2;
++    return true;
++}
++
++void language_picker_event(const SDL_Event &ev) {
++    if (pick_opts.empty() || !pick_chosen.empty()) return;
++    const int n = (int)pick_opts.size();
++    auto step = [&](int d) { pick_show((pick_sel + d + n) % n); };
++    auto choose = [&] {
++        pick_chosen = pick_opts[pick_sel].name;
++        LOG("[menu] language picker: chose %s\n", pick_chosen.c_str());
++    };
++    switch (ev.type) {
++    case SDL_EVENT_KEY_DOWN:
++        pick_pad = false;
++        switch (ev.key.scancode) {
++        case SDL_SCANCODE_UP: step(-1); break;
++        case SDL_SCANCODE_DOWN: step(1); break;
++        case SDL_SCANCODE_RETURN:
++        case SDL_SCANCODE_KP_ENTER:
++        case SDL_SCANCODE_SPACE:
++        case SDL_SCANCODE_X:  // (chosen as the key comes up: a held key would go on into the game)
++            if (!ev.key.repeat) pick_key = ev.key.scancode;
++            break;
++        default: break;
++        }
++        break;
++    case SDL_EVENT_KEY_UP:
++        if ((int)ev.key.scancode == pick_key) choose();
++        pick_key = -1;
++        break;
++    case SDL_EVENT_GAMEPAD_BUTTON_DOWN: {
++        pick_pad = true;
++        const int b = ev.gbutton.button;
++        if (b == SDL_GAMEPAD_BUTTON_DPAD_UP) step(-1);
++        else if (b == SDL_GAMEPAD_BUTTON_DPAD_DOWN) step(1);
++        else if (b == pad_confirm_button() || b == SDL_GAMEPAD_BUTTON_START) pick_button = b;  // (chosen as it comes up)
++        break;
++    }
++    case SDL_EVENT_GAMEPAD_BUTTON_UP:
++        if (ev.gbutton.button == pick_button) choose();
++        pick_button = -1;
++        break;
++    case SDL_EVENT_GAMEPAD_AXIS_MOTION:  // the left stick: one step per push
++        if (ev.gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY) {
++            const bool far = std::abs(ev.gaxis.value) > 20000;
++            if (far && !pick_stick) {
++                pick_pad = true;
++                step(ev.gaxis.value > 0 ? 1 : -1);
++            }
++            if (far) pick_stick = true;
++            else if (std::abs(ev.gaxis.value) < 8000) pick_stick = false;
++        }
++        break;
++    case SDL_EVENT_MOUSE_MOTION: {
++        const float d = SDL_GetWindowPixelDensity(win);
++        if (const int i = pick_row_at(ev.motion.x * d, ev.motion.y * d); i >= 0) pick_show(i);
++        break;
++    }
++    case SDL_EVENT_MOUSE_BUTTON_DOWN:
++        if (ev.button.button == SDL_BUTTON_LEFT) {
++            const float d = SDL_GetWindowPixelDensity(win);
++            pick_pressed = pick_row_at(ev.button.x * d, ev.button.y * d);
++            if (pick_pressed >= 0) pick_show(pick_pressed);
++        }
++        break;
++    case SDL_EVENT_MOUSE_BUTTON_UP:  // a click: down and up on the same row
++        if (ev.button.button == SDL_BUTTON_LEFT) {
++            const float d = SDL_GetWindowPixelDensity(win);
++            if (pick_pressed >= 0 && pick_row_at(ev.button.x * d, ev.button.y * d) == pick_pressed) {
++                pick_show(pick_pressed);
++                choose();
++            }
++            pick_pressed = -1;
++        }
++        break;
++    default: break;
++    }
++}
++
++void language_picker_draw() {
++    if (pick_opts.empty()) return;
++    int lw, lh;
++    SDL_RendererLogicalPresentation mode;
++    SDL_GetRenderLogicalPresentation(ren, &lw, &lh, &mode);
++    SDL_SetRenderLogicalPresentation(ren, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);
++    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
++    int ow, oh;
++    SDL_GetCurrentRenderOutputSize(ren, &ow, &oh);
++    const Layout l = layout();
++    const float k = l.k;
++    const SDL_Color white{255, 255, 255, 255}, soft{215, 220, 230, 255}, grey{165, 172, 186, 255}, dim{120, 128, 144, 255},
++        accent{255, 170, 40, 255};
++    const int n = (int)pick_opts.size();
++    // the panel: the Esc menu's colours, as wide as its page column and as tall as the rows need
++    const float row_h = 42 * k, head = 96 * k, note_h = 46 * k, foot = 52 * k;
++    const float pw = std::min((float)ow - 16 * k, 460 * k), ph = head + n * row_h + 16 * k + note_h + foot;
++    const float px = (ow - pw) / 2, py = std::max(8 * k, (oh - ph) / 2);
++    fill(0, 0, ow, oh, {6, 9, 18, 255});
++    vfade(0, 0, ow, oh, {24, 33, 60, 255}, 0.55f, 0);
++    rrect(px, py, pw, ph, 10 * k, {14, 20, 38, 246});
++    const float x = px + 36 * k, w = pw - 72 * k;
++    put(text(upper(T("Language")), 13 * k, accent, true), x, py + 22 * k);
++    const Text &tt = text(T("Choose a language"), 24 * k, white, true);
++    if (lang::logging() && tt.w > w) lang::clipped("the language picker's title", T("Choose a language"));
++    put(tt, x, py + 42 * k);
++    // the languages, each in its own words
++    pick_x0 = x - 12 * k;
++    pick_x1 = x + w + 12 * k;
++    pick_hits.assign(n, {});
++    float y = py + head;
++    for (int i = 0; i < n; i++) {
++        pick_hits[i] = {y, row_h, 0, 0};
++        const bool on = i == pick_sel;
++        if (on) {
++            rrect(x - 12 * k, y, w + 24 * k, row_h - 2 * k, 6 * k, {255, 255, 255, 30});
++            rrect(x - 12 * k, y, 4 * k, row_h - 2 * k, 2 * k, accent);
++        }
++        const Text &t = text(pick_opts[i].native, 17 * k, on ? white : soft, on);
++        put(t, x + 4 * k, y + (row_h - 2 * k - t.h) / 2);
++        if (!pick_opts[i].code.empty()) {  // (the language's code, small, at the right)
++            std::string c = pick_opts[i].code;
++            for (char &ch : c) ch = (char)toupper((unsigned char)ch);
++            const Text &ct = text(c, 11 * k, on ? accent : dim, true);
++            put(ct, x + w - ct.w, y + (row_h - 2 * k - ct.h) / 2);
++        }
++        y += row_h;
++    }
++    // where to change it later
++    y += 16 * k;
++    rrect(x - 12 * k, y, w + 24 * k, note_h, 6 * k, {255, 255, 255, 14});
++    {
++        const std::string note = T("You can change it later in the menu (Esc): Game, Language.");
++        const auto &lines = wrapped(note, 12 * k, false, w);
++        const float lh2 = 16 * k, m = std::min<size_t>(lines.size(), 2);
++        if (lang::logging() && lines.size() > 2) lang::clipped("the language picker's note", note);
++        float cy = y + (note_h - m * lh2) / 2;
++        for (size_t i = 0; i < (size_t)m; i++) {
++            const Text &t = text(lines[i], 12 * k, grey);
++            put(t, x, cy + (lh2 - t.h) / 2);
++            cy += lh2;
++        }
++    }
++    // the keys, for the keyboard or the gamepad in use
++    if (!touch::enabled()) {
++        const float fy = py + ph - 26 * k;
++        float kx = x - 12 * k;
++        kx = keycap(kx, fy, "", 1, T("Choose"), k);
++        kx = keycap(kx, fy, pick_pad ? pad_label(pad_confirm_button()) : T("Enter"), 0, T("Select"), k);
++        if (lang::logging() && kx - 20 * k > px + pw) lang::clipped("the language picker's keys", T("Select"));
++    }
++    SDL_SetRenderLogicalPresentation(ren, lw, lh, mode);
++}
++
+ }  // namespace menu
+diff --git a/runtime/menu.h b/runtime/menu.h
+index a87d0b2..408ae0b 100644
+--- a/runtime/menu.h
++++ b/runtime/menu.h
+@@ -16,6 +16,14 @@ void update();                           // once per host frame: gamepad stick n
+ void draw();                             // after the game screens, before SDL_RenderPresent
+ void set_fps(float fps);                 // the game's frame rate, for the counter
+ void notice(const std::string &s, int ms = 2500);  // a short line along the top of the window (any thread)
++// The language picker, before the game starts (frontend.cpp): the game's languages (the profile's "language" rule,
++// only those whose files are there), each in its own words, the panel's other words in the highlighted one's.
++int language_picker_begin(bool system_first);  // how many languages it offers (0: under two, nothing to pick);
++                                               // system_first: the highlight starts on the system's language
++void language_picker_event(const SDL_Event &ev);
++void language_picker_draw();
++std::string language_picker_chosen();          // the chosen language's name ("": not yet)
++bool language_picker_row(int i, float *x, float *y);  // the middle of a row, window pixels (scripted clicks, tests)
+ }  // namespace menu
+ 
+ // frontend.cpp: what the menu changes
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index 9b9fc54..6574e25 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -48,7 +48,8 @@
+ //       whose profile reads it).
+ //   language <function> r<n> <name>=<number>[/<suffix>] [<name>=<number>[/<suffix>]]...
+ //       The game's own text language, chosen in the menu's "Language" row (from the next start; the first name is
+-//       the default): as a thread calls <function> (a direct call listed in games/<game>/dispatched.txt, or an
++//       the default), or on the first start in the picker shown before the game (with two or more languages, while
++//       none is chosen: frontend.cpp pick_language): as a thread calls <function> (a direct call listed in games/<game>/dispatched.txt, or an
+ //       indirect one), register r<n> is given the chosen name's number. RECOMP_GAME_LANGUAGE=<name or number> wins.
+ //       E.g. the function that stores the game's locale index once at start-up. With a suffix, that language's
+ //       update RomFS is romfs_update_<suffix>.bin (its files: e.g. made from another region's release), and the
+diff --git a/runtime/settings.cpp b/runtime/settings.cpp
+index cfbc7c9..e4ff991 100644
+--- a/runtime/settings.cpp
++++ b/runtime/settings.cpp
+@@ -25,6 +25,7 @@ void settings_load() {
+     std::ifstream f(settings_path());
+     std::map<std::string, std::string> kv;
+     for (std::string line; std::getline(f, line);) {
++        if (!line.empty() && line.back() == '\r') line.pop_back();  // (a file saved by a Windows editor)
+         size_t eq = line.find('=');
+         if (eq != std::string::npos && line[0] != '#') kv[line.substr(0, eq)] = line.substr(eq + 1);
+     }
