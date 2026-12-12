@@ -21,10 +21,19 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
   name (Graphics is now Picture, "Internal resolution" is "Resolution", "Anti-aliasing" is "Smooth edges").
 - **Classic 3DS layout** (Esc menu, Picture): both screens as the 3DS shows them, with the menus and HUD where
   the 3DS had them, for players who prefer the original. Off by default; it applies from the next start.
+- **New in-game menu** (Esc). One panel with the sections on the left (Game, Picture, Sound & controls, Saves,
+  Cheats, Advanced) and their settings beside them, switches for On/Off, one short explanation for the row you are
+  on, and key hints that follow keyboard or controller. Every setting is still there; some moved or got a plainer
+  name (Graphics is now Picture, "Internal resolution" is "Resolution", "Anti-aliasing" is "Smooth edges").
+- **Classic 3DS layout** (Esc menu, Picture): both screens as the 3DS shows them, with the menus and HUD where the
+  3DS had them, for players who prefer the original. Off by default; it applies from the next start.
 - Sort Refine (a list's Sort page) and the QR Code page are on one screen too.
 - New players can get through the first start with Enter; the builder lists the keyboard keys.
 - Autosave no longer saves over a shop or quiz list that opens right as it saves.
 - Profile page: no hint line alone on a black screen as it opens.
+- Saves made inside a Timespace Rift load on one screen.
+- Enter skips the opening movie, and the Press Enter sign no longer flickers over it.
+- The Training List's Back label no longer lingers after the list closes.
 - Saves made inside a Timespace Rift load on one screen.
 - Enter skips the opening movie, and the Press Enter sign no longer flickers over it.
 - The Training List's Back label no longer lingers after the list closes.
