@@ -1,0 +1,492 @@
+diff --git a/runtime/gpu/pica.h b/runtime/gpu/pica.h
+index 4dab865..a00f6d4 100644
+--- a/runtime/gpu/pica.h
++++ b/runtime/gpu/pica.h
+@@ -445,9 +445,17 @@ struct GpuVsJob {
+     u32 vids_off;        // first vertex id in MBatch::vids
+     VsParamsG p;
+     // frame generation (RECOMP_FRAMEGEN): what the draw reads (program, vertex arrays and index list in guest memory,
+-    // vertex count), to find the same draw in the next frame; and whether it is drawn without a depth test (2D)
+-    u64 fg_key = 0;
++    // vertex count), to find the same draw in the next frame; and whether it is drawn without a depth test (2D).
++    // fg_key2 (2D draws): what it is drawn with instead of where its vertices are in guest memory (interfaces write
++    // them anew every frame): program, vertex layout and count, textures, combiner and blending, target.
++    // fg_ref (2D draws): where its first vertex is drawn (clip x, y, w), to tell steady movement from a jump.
++    // fg_move (2D draws of a recorded frame): how far fg_ref is from its partner's in the frame before (NDC, a jump
++    // that was left as drawn too; -1: not known: no partner, one of another shape, or no matching done for that frame).
++    u64 fg_key = 0, fg_key2 = 0;
+     bool fg_2d = false;
++    float fg_ref[3] = {};
++    float fg_move = -1;
++    const DrawState *fg_ds = nullptr;  // (in a recorded frame: its copy of the draw state; null: nothing drawn)
+ };
+ constexpr u32 MIDX_CPU = 0x80000000u;  // index flag: MBatch::cverts, else the compute kernels' output
+ struct MSeg {
+diff --git a/runtime/gpu/vertex.cpp b/runtime/gpu/vertex.cpp
+index 7a40b1b..6bf4999 100644
+--- a/runtime/gpu/vertex.cpp
++++ b/runtime/gpu/vertex.cpp
+@@ -656,6 +656,43 @@ bool gpu_draw(const Loader &L, const ShaderProgram *prog, u32 entry, u32 outmask
+         mix(regs[R::TOPOLOGY]);
+         job.fg_key = k;
+         job.fg_2d = !cur_ds->depth_test;
++        job.fg_ds = cur_ds;
++        if (job.fg_2d) {
++            const DrawState &ds = *cur_ds;
++            k = (u64)(uintptr_t)kernel * 0x9e3779b97f4a7c15ull ^ entry;
++            mix(L.num);
++            for (u32 i = 0; i < L.num && i < 16; i++)
++                mix((u64)L.a[i].stride << 16 ^ (u64)L.a[i].fmt << 8 ^ L.a[i].elems ^ (L.a[i].is_default ? 0x80 : 0));
++            mix((u64)n << 8 | ((regs[R::TOPOLOGY] >> 8) & 3) << 1 | (indexed ? 1 : 0));
++            mix((u64)ds.rt.color_addr << 32 | ds.rt.w << 16 | ds.rt.h);
++            for (u32 t = 0; t < 3; t++) {
++                const TexUnitState &tu = ds.tex[t];
++                if (!ds.need_tex[t] || tu.null_tex) continue;
++                mix((u64)(tu.surf ? tu.surf_addr : tu.face[0] ? tu.face[0]->addr : 0) << 8 | (tu.surf ? 0x80 : 0) | (tu.face[0] ? tu.face[0]->fmt : tu.surf_fmt) << 2 | t);
++                mix((u64)tu.w << 32 | tu.h << 8 | tu.wrap_s << 4 | tu.wrap_t);
++            }
++            for (u32 t = 0; t < 6; t++) {
++                const TevStageState &tv = ds.tev[t];
++                u64 a, b;  // (sources, modifiers, operations and scales: its first 16 bytes)
++                memcpy(&a, &tv, 8);
++                memcpy(&b, (const u8 *)&tv + 8, 8);
++                mix(a);
++                mix(b);
++            }
++            mix((u64)ds.blend << 56 | (u64)ds.eq_rgb << 48 | (u64)ds.eq_a << 40 | (u64)ds.sf_rgb << 32 | ds.df_rgb << 24 | ds.sf_a << 16 | ds.df_a << 8 | ds.logic_op);
++            mix((u64)ds.alpha_test << 40 | (u64)ds.alpha_func << 32 | ds.stencil);
++            mix(ds.color_mask);
++            job.fg_key2 = k;
++            ShaderUnit &u = unit_for(0);
++            V4 in[16], buf[16];
++            OutVertex ov;
++            load_vertex(L, mb.vids[vids_off], in);
++            load_inputs(u, R::VS, in);
++            shader_run(prog, u, g.vs, entry);
++            gather_outputs(u, outmask, buf);
++            map_vertex(m, buf, ov);
++            job.fg_ref[0] = ov.pos[0], job.fg_ref[1] = ov.pos[1], job.fg_ref[2] = ov.pos[3];
++        }
+     }
+     P.out_base = mb.gpu_verts;
+     P.first = 0;
+diff --git a/runtime/gpu/vk_framegen.inc b/runtime/gpu/vk_framegen.inc
+index a83d5a3..e6b6d4e 100644
+--- a/runtime/gpu/vk_framegen.inc
++++ b/runtime/gpu/vk_framegen.inc
+@@ -19,15 +19,30 @@
+ //   RECOMP_FRAMEGEN_CUT=<share>   more of the screen's vertices than this moving that far: a camera cut, nothing is
+ //                                 interpolated (default 0.25)
+ //   RECOMP_FRAMEGEN_MINMATCH=<r>  fewer of the frame's 3D vertices found in the previous frame: no interpolation (0.5)
+-//   RECOMP_FRAMEGEN_UI=1          interpolate draws without a depth test too (2D, interfaces; default: as drawn)
++//   RECOMP_FRAMEGEN_2D=0          only the positions of 3D draws are interpolated, as before: 2D draws (no depth
++//                                 test: interfaces, fades) as drawn, no vertex colours, no texture scroll
++//   RECOMP_FRAMEGEN_SCROLL=<step> the largest texture scroll per frame that is interpolated (0.025 of the texture)
+ //   RECOMP_FRAMEGEN_DUMP=<dir>    write the real top screen (real_<vblank>.ppm) and the generated one (fg_<vblank>.ppm)
+ //   RECOMP_FRAMEGEN_FROM / _TO    only for frames whose VBlank count is in this range
+ //   RECOMP_FRAMEGEN_STRIDE=2      (tests) interpolate between the frame two frames back and this one, skipping the one
+ //                                 in between, which is then the reference picture of the in-between one
+ namespace {
+ // Before the lerp: how many vertices on (or near) the screen there are (cnt[1]), and how many of them move further
+-// than the clamp between the two frames, in all (cnt[0]) and per draw (cnt[2 + the pair's draw]).
+-// p.x: pairs, p.z: the clamp (NDC, float bits)
++// than the clamp between the two frames, in all (cnt[0]) and per draw. Each draw of the pairs has 12 words from
++// cnt[2 + 12 * draw] on:
++//   0     its vertices moving further than the clamp. For a 2D draw (jb's top bit): those moving further than the
++//         draw's own limit (word 5), with other texture coordinates than in the previous frame (another letter,
++//         another picture of a sheet: never mixed) or not a number; a 2D draw's pairs are not counted in cnt[0] and
++//         cnt[1] (the camera cut test is the 3D scene's).
++//   1-3   (3D) per texture coordinate set: its vertices whose coordinates did not all change by the same small step
++//         (a scrolling texture changes them all alike; anything else stays as drawn)
++//   4     (written by the CPU) the draw's first pair
++//   5     (written by the CPU) 2D: the furthest any of its vertices may move (NDC, float bits; fg_match's steady
++//         movement rule, for every vertex and not only the first). 3D: which sets may scroll: bit 2 * set + axis: every texture reading that set repeats
++//         or mirrors along that axis (a sheet of pictures or letters does not); bit 8 + 2 * set + axis: it repeats, so
++//         a step may be whole turns away from a small one (the game winding its offset back)
++//   6-11  (3D) that step per set (u, v; float bits), whole turns taken off, written by the draw's first pair
++// p.x: pairs, p.z: the clamp (NDC, float bits), p.w: the largest scroll step (float bits)
+ static const char *const kVkFgStatGLSL = R"(
+ layout(std430, set = 0, binding = 0) readonly buffer GB { float gv[]; };
+ layout(std430, set = 0, binding = 1) readonly buffer PR { uvec2 pr[]; };
+@@ -37,8 +52,38 @@ void main() {
+     const uint i = gl_GlobalInvocationID.y * 256u + gl_GlobalInvocationID.x;
+     if (gl_GlobalInvocationID.x >= 256u || i >= p.x) return;
+     const uint d = pr[i].x * 24u, s = pr[i].y * 24u;
++    const uint dr = 2u + (jb[i] & 0x7fffffffu) * 12u;
+     const vec4 b = vec4(gv[d], gv[d + 1u], gv[d + 2u], gv[d + 3u]);
+     const vec4 a = vec4(gv[s], gv[s + 1u], gv[s + 2u], gv[s + 3u]);
++    if ((jb[i] >> 31) != 0u) {
++        bool same = a.w > 0.0 && b.w > 0.0;
++        for (uint c = 12u; c < 17u; c++) same = same && gv[d + c] == gv[s + c];  // (tc0, tc1, tc0's w)
++        same = same && gv[d + 22u] == gv[s + 22u] && gv[d + 23u] == gv[s + 23u];  // (tc2)
++        if (same) {
++            const vec2 m = abs(a.xy / a.w - b.xy / b.w);
++            const float lim = min(uintBitsToFloat(p.z), uintBitsToFloat(cnt[dr + 5u]));
++            same = m.x <= lim && m.y <= lim;  // (false for a NaN too)
++        }
++        if (!same) atomicAdd(cnt[dr], 1u);
++        return;
++    }
++    const uint f = cnt[dr + 4u], mask = cnt[dr + 5u];
++    const uint fd = pr[f].x * 24u, fs = pr[f].y * 24u;
++    for (uint k = 0u; k < 3u; k++) {
++        const uint o = k == 0u ? 12u : k == 1u ? 14u : 22u;
++        const vec2 dv = vec2(gv[d + o], gv[d + o + 1u]) - vec2(gv[s + o], gv[s + o + 1u]);
++        const vec2 d0 = vec2(gv[fd + o], gv[fd + o + 1u]) - vec2(gv[fs + o], gv[fs + o + 1u]);
++        const vec2 may = vec2((mask >> (2u * k)) & 1u, (mask >> (2u * k + 1u)) & 1u);
++        const vec2 turns = vec2((mask >> (8u + 2u * k)) & 1u, (mask >> (9u + 2u * k)) & 1u);
++        const vec2 fr = d0 - round(d0) * turns;
++        // (both false for a NaN; an axis that may not scroll: only when it did not change at all)
++        if (!(all(lessThanEqual(abs(dv - d0), vec2(1e-4))) && all(lessThanEqual(abs(fr), may * uintBitsToFloat(p.w)))))
++            atomicAdd(cnt[dr + 1u + k], 1u);
++        if (i == f) {
++            cnt[dr + 6u + 2u * k] = floatBitsToUint(fr.x);
++            cnt[dr + 7u + 2u * k] = floatBitsToUint(fr.y);
++        }
++    }
+     if (!(a.w > 0.0 && b.w > 0.0)) return;
+     const vec2 nb = b.xy / b.w;
+     if (abs(nb.x) > 1.5 || abs(nb.y) > 1.5) return;
+@@ -46,7 +91,7 @@ void main() {
+     const vec2 dd = abs(a.xy / a.w - nb);
+     if (dd.x > uintBitsToFloat(p.z) || dd.y > uintBitsToFloat(p.z)) {
+         atomicAdd(cnt[0], 1u);
+-        atomicAdd(cnt[2u + jb[i]], 1u);
++        atomicAdd(cnt[dr], 1u);
+     }
+ }
+ )";
+@@ -56,17 +101,36 @@ layout(std430, set = 0, binding = 1) readonly buffer PR { uvec2 pr[]; };
+ layout(std430, set = 0, binding = 2) readonly buffer ST { uint cnt[]; };
+ layout(std430, set = 0, binding = 3) readonly buffer JB { uint jb[]; };
+ // p.x: pairs, p.y: t (float bits), p.z: the largest movement interpolated (NDC, float bits), q.x: the share of
+-// vertices moving further above which nothing is interpolated (a camera cut; float bits)
++// vertices moving further above which nothing is interpolated (a camera cut; float bits), q.y: 1 = vertex colours
++// and texture scroll too. Mixed: the position; the vertex colour (fades); and of a 3D draw the texture coordinates
++// of a set that k_fg_stat found scrolling (the new ones, set back by what is left of the step).
+ void main() {
+     const uint i = gl_GlobalInvocationID.y * 256u + gl_GlobalInvocationID.x;
+     if (gl_GlobalInvocationID.x >= 256u || i >= p.x) return;
+     if (float(cnt[0]) > uintBitsToFloat(q.x) * float(cnt[1])) return;  // (a cut: the frame as it is)
+-    if (cnt[2u + jb[i]] != 0u) return;  // (a draw that jumps: whole as it is, never a part of it)
++    const uint dr = 2u + (jb[i] & 0x7fffffffu) * 12u;
++    if (cnt[dr] != 0u) return;  // (a draw that jumps: whole as it is, never a part of it)
+     const uint d = pr[i].x * 24u, s = pr[i].y * 24u;
++    const float t = uintBitsToFloat(p.y);
++    if (q.y != 0u) {
++        const vec4 ca = vec4(gv[s + 8u], gv[s + 9u], gv[s + 10u], gv[s + 11u]);
++        bool num = true;  // (no NaN or infinity among them: by their bits, whatever the compiler assumes)
++        for (uint c = 0u; c < 4u; c++) num = num && (floatBitsToUint(ca[c]) & 0x7f800000u) != 0x7f800000u;
++        if (num) {
++            for (uint c = 0u; c < 4u; c++) gv[d + 8u + c] = mix(ca[c], gv[d + 8u + c], t);
++        }
++        if ((jb[i] >> 31) == 0u)
++            for (uint k = 0u; k < 3u; k++) {
++                if (cnt[dr + 1u + k] != 0u) continue;
++                const uint o = k == 0u ? 12u : k == 1u ? 14u : 22u;
++                gv[d + o] -= (1.0 - t) * uintBitsToFloat(cnt[dr + 6u + 2u * k]);
++                gv[d + o + 1u] -= (1.0 - t) * uintBitsToFloat(cnt[dr + 7u + 2u * k]);
++            }
++    }
+     const vec4 b = vec4(gv[d], gv[d + 1u], gv[d + 2u], gv[d + 3u]);
+     const vec4 a = vec4(gv[s], gv[s + 1u], gv[s + 2u], gv[s + 3u]);
+     if (!(a.w * b.w > 0.0)) return;  // (one of them behind the eye, or not a number: as drawn)
+-    const vec4 r = mix(a, b, uintBitsToFloat(p.y));
++    const vec4 r = mix(a, b, t);
+     gv[d] = r.x;
+     gv[d + 1u] = r.y;
+     gv[d + 2u] = r.z;
+@@ -140,8 +204,9 @@ struct FgFrame {
+ };
+ 
+ struct FgConf {
+-    float t = 0.5f, clamp = 0.25f, min_match = 0.5f, cut = 0.25f;
+-    bool ui = false, replay = true;
++    float t = 0.5f, clamp = 0.25f, min_match = 0.5f, cut = 0.25f, scroll = 0.025f;
++    float jump_still = 0.03f;  // (NDC: 3.6 pixels of the screen's 240, 6 of its 400)
++    bool d2 = true, replay = true;
+     std::string dump;
+     u64 from = 0, to = ~0ull >> 1;  // (to + 2 must not wrap)
+     u32 stride = 1;
+@@ -151,7 +216,8 @@ struct FgConf {
+         clamp = f("RECOMP_FRAMEGEN_CLAMP", 0.25f);
+         min_match = f("RECOMP_FRAMEGEN_MINMATCH", 0.5f);
+         cut = f("RECOMP_FRAMEGEN_CUT", 0.25f);
+-        ui = f("RECOMP_FRAMEGEN_UI", 0) != 0;
++        d2 = f("RECOMP_FRAMEGEN_2D", 1) != 0;
++        scroll = d2 ? f("RECOMP_FRAMEGEN_SCROLL", 0.025f) : -1.0f;
+         replay = f("RECOMP_FRAMEGEN_REPLAY", 1) != 0;
+         if (const char *e = getenv("RECOMP_FRAMEGEN_DUMP")) dump = e;
+         if (const char *e = getenv("RECOMP_FRAMEGEN_FROM")) from = strtoull(e, nullptr, 10);
+@@ -181,7 +247,7 @@ struct {
+     u64 frames = 0, lerped = 0, low_match = 0, no_prev = 0, bad = 0;
+     double replay_ms = 0, record_ms = 0, xfer_ms = 0;
+     u64 verts = 0, matched = 0;
+-    u64 pairs = 0, jobs_moved = 0, jobs_matched = 0, cpu_verts = 0;
++    u64 pairs = 0, jobs_moved = 0, jobs_matched = 0, cpu_verts = 0, jobs_2d = 0;
+     u64 starts[3] = {}, xfer_snap = 0, surf_shadow = 0, surf_copy = 0;
+ } fg_st;
+ 
+@@ -265,6 +331,26 @@ FgFrame &fg_frame() {
+     return *fg_cur;
+ }
+ 
++// Which texture coordinate sets of a 3D draw may scroll, and along which axes (k_fg_stat's word 5).
++u32 fg_scroll_mask(const DrawState *ds) {
++    if (!ds || !ds->need_shade) return 0;
++    u32 may = 0, no = 0, turns = 0x3f;
++    for (u32 i = 0; i < 3; i++) {
++        const TexUnitState &t = ds->tex[i];
++        if (!ds->need_tex[i] || t.null_tex || t.coord > 2) continue;
++        const u32 ws[2] = {t.wrap_s, t.wrap_t};
++        for (u32 a = 0; a < 2; a++) {
++            const u32 bit = 1u << (2 * t.coord + a);
++            if (t.type != 0 || ws[a] < 2) no |= bit;  // (not a plain 2D texture, or clamped)
++            else may |= bit;
++            if (ws[a] != 2) turns &= ~bit;
++        }
++    }
++    if (ds->need_tex[3] && ds->proctex.coord <= 2) no |= 3u << (2 * ds->proctex.coord);
++    may &= ~no;
++    return may | (turns & may) << 8;
++}
++
+ // write an upright RGBA8 image (w x h) as a PPM
+ void fg_write_ppm(const std::string &path, const u8 *px, u32 w, u32 h) {
+     FILE *f = fopen(path.c_str(), "wb");
+@@ -287,27 +373,113 @@ struct FgMatch {
+     u32 job;           // in the flush being replayed
+     const FgFlush *pf;  // the previous frame's flush and job
+     u32 pjob;
++    bool d2;  // a 2D draw (no depth test): found by fg_key2
++    float lim;  // (2D) the furthest any of its vertices may move (NDC)
+ };
+ 
++// Whether two draws shade the same vertices from the same numbers (their output is then the same: nothing to mix).
++bool fg_same_inputs(const MBatch &a, const GpuVsJob &ja, const MBatch &b, const GpuVsJob &jb) {
++    const VsParamsG &p = ja.p, &q = jb.p;
++    if (memcmp(p.f, q.f, sizeof p.f) || memcmp(p.defaults, q.defaults, sizeof p.defaults) ||
++        memcmp(p.reg_attr, q.reg_attr, sizeof p.reg_attr) || memcmp(p.slot_src, q.slot_src, sizeof p.slot_src) ||
++        memcmp(p.iu, q.iu, sizeof p.iu) || p.b != q.b || p.nverts != q.nverts)
++        return false;
++    const u32 *va = &a.vids[ja.vids_off], *vb = &b.vids[jb.vids_off];
++    for (u32 i = 0; i < 16; i++) {
++        const VsAttrG &x = p.attr[i], &y = q.attr[i];
++        if (x.elems != y.elems || x.fmt != y.fmt || x.stride != y.stride) return false;
++        if (x.elems < 1 || x.elems > 4) continue;
++        const size_t n = (size_t)(x.fmt == 3 ? 4 : x.fmt == 2 ? 2 : 1) * x.elems;
++        for (u32 v = 0; v < p.nverts; v++) {
++            const s64 oa = (s64)x.offset + (s64)x.stride * va[v], ob = (s64)y.offset + (s64)y.stride * vb[v];
++            if (oa < 0 || ob < 0 || (u64)oa + n > a.vdata.size() || (u64)ob + n > b.vdata.size()) return false;
++            if (memcmp(&a.vdata[(size_t)oa], &b.vdata[(size_t)ob], n)) return false;
++        }
++    }
++    return true;
++}
++
+ using FgMatches = std::vector<std::vector<FgMatch>>;  // per flush of the frame replayed
+ 
+ // The draws of frame f found again in prev (none: no prev, or too few of them). Returns the vertices matched.
+-u64 fg_match(const FgFrame &f, const FgFrame *prev, FgMatches &matches) {
++//
++// 3D draws (depth-tested): a draw of this frame is the k-th with its key here, so the k-th with that key in the
++// previous frame (fg_key: where its vertices are in guest memory).
++// 2D draws (no depth test: interfaces, fades, effects drawn over the picture): their vertices are written anew every
++// frame, so they are found by what they are drawn with (fg_key2: program, vertex layout and count, textures, combiner,
++// blending, target), and only when both frames have the same number of draws with that key: one appearing or
++// leaving leaves all of its kind as they are drawn (never a guess at who is who). Such a group is paired in order.
++// Draws shading the same numbers in both frames are left out (nothing to mix; a still menu without 3D makes no
++// pictures). And only steady movement is interpolated (which also leaves a menu drawing its rows in another order
++// as drawn): a draw
++// whose first vertex moves further than a few pixels (jump_still) is left as drawn unless its partner was already
++// moving in the frame before, at no less than a third of that speed; and no vertex of the draw may move further than
++// that allows (k_fg_stat), or the whole draw is left as drawn. So a cursor going to the next row, or a panel put
++// somewhere else, is not shown halfway; a panel sliding in is, from its second moving frame on.
++u64 fg_match(FgFrame &f, const FgFrame *prev, FgMatches &matches) {
+     const FgConf &cf = fg_conf();
+-    // matching: a draw of this frame is the k-th with its key here, so the k-th with that key in the previous frame
+     matches.assign(f.flushes.size(), {});
+-    u64 verts3d = 0, matched = 0;
++    u64 verts3d = 0, matched = 0, matched2 = 0;
+     if (prev) {
+-        std::unordered_map<u64, std::vector<std::pair<const FgFlush *, u32>>> pm;
++        using Ref = std::pair<const FgFlush *, u32>;
++        std::unordered_map<u64, std::vector<Ref>> pm, pm2, cm2;
+         for (const auto &pf : prev->flushes)
+-            for (u32 j = 0; j < pf->mb.jobs.size(); j++) pm[pf->mb.jobs[j].fg_key].emplace_back(pf.get(), j);
++            for (u32 j = 0; j < pf->mb.jobs.size(); j++) {
++                const GpuVsJob &pjb = pf->mb.jobs[j];
++                pm[pjb.fg_key].emplace_back(pf.get(), j);
++                if (pjb.fg_2d && cf.d2) pm2[pjb.fg_key2].emplace_back(pf.get(), j);
++            }
++        // 2D: each draw's partner in the previous frame (none: {null, 0}), per flush and draw
++        std::vector<std::vector<Ref>> pair2(f.flushes.size());
++        if (cf.d2) {
++            std::unordered_map<const FgFlush *, size_t> fidx;
++            for (size_t fi = 0; fi < f.flushes.size(); fi++) {
++                const FgFlush &fl = *f.flushes[fi];
++                fidx[&fl] = fi;
++                pair2[fi].assign(fl.mb.jobs.size(), Ref{nullptr, 0});
++                for (u32 j = 0; j < fl.mb.jobs.size(); j++)
++                    if (fl.mb.jobs[j].fg_2d) cm2[fl.mb.jobs[j].fg_key2].emplace_back(&fl, j);
++            }
++            for (const auto &[key, cur] : cm2) {
++                auto it = pm2.find(key);
++                if (it == pm2.end() || it->second.size() != cur.size()) continue;
++                const std::vector<Ref> &old = it->second;
++                for (size_t a = 0; a < cur.size(); a++) pair2[fidx[cur[a].first]][cur[a].second] = old[a];
++            }
++        }
+         std::unordered_map<u64, u32> occ;
+         for (size_t fi = 0; fi < f.flushes.size(); fi++) {
+-            const FgFlush &fl = *f.flushes[fi];
++            FgFlush &fl = *f.flushes[fi];
+             for (u32 j = 0; j < fl.mb.jobs.size(); j++) {
+-                const GpuVsJob &jb = fl.mb.jobs[j];
++                GpuVsJob &jb = fl.mb.jobs[j];
+                 const u32 k = occ[jb.fg_key]++;
+-                if (jb.fg_2d && !cf.ui) continue;
++                if (jb.fg_2d) {
++                    if (!cf.d2 || !pair2[fi][j].first) continue;
++                    const auto [pf, pj] = pair2[fi][j];
++                    const GpuVsJob &pjb = pf->mb.jobs[pj];
++                    if (pjb.kernel != jb.kernel || pjb.p.nverts != jb.p.nverts) continue;
++                    // (the same vertices in the same order, wherever the draw starts in its buffer)
++                    const u32 *va = &fl.mb.vids[jb.vids_off], *vb = &pf->mb.vids[pjb.vids_off];
++                    bool same = true;
++                    for (u32 v = 1; v < jb.p.nverts && same; v++) same = va[v] - va[0] == vb[v] - vb[0];
++                    if (!same) continue;
++                    if (fg_same_inputs(fl.mb, jb, pf->mb, pjb)) {
++                        jb.fg_move = 0;
++                        continue;
++                    }
++                    const float *ra = jb.fg_ref, *rb = pjb.fg_ref;
++                    if (!(ra[2] > 0 && rb[2] > 0)) continue;
++                    const float mx = fabsf(ra[0] / ra[2] - rb[0] / rb[2]), my = fabsf(ra[1] / ra[2] - rb[1] / rb[2]);
++                    if (!(mx < 1e9f && my < 1e9f)) continue;  // (not a number)
++                    const float mv = std::max(mx, my);
++                    jb.fg_move = mv;
++                    const float lim = std::max(cf.jump_still, pjb.fg_move > 0 ? 3 * pjb.fg_move : 0.0f);
++                    if (mv > lim || mv > cf.clamp) continue;  // (a jump)
++                    matches[fi].push_back({j, pf, pj, true, lim});
++                    matched2 += jb.p.nverts;
++                    fg_st.jobs_2d++;
++                    continue;
++                }
+                 verts3d += jb.p.nverts;
+                 auto it = pm.find(jb.fg_key);
+                 if (it == pm.end() || k >= it->second.size()) continue;
+@@ -316,7 +488,7 @@ u64 fg_match(const FgFrame &f, const FgFrame *prev, FgMatches &matches) {
+                 if (pjb.kernel != jb.kernel || pjb.p.nverts != jb.p.nverts ||
+                     memcmp(&pf->mb.vids[pjb.vids_off], &fl.mb.vids[jb.vids_off], (size_t)jb.p.nverts * 4))
+                     continue;
+-                matches[fi].push_back({j, pf, pj});
++                matches[fi].push_back({j, pf, pj, false, 0});
+                 matched += jb.p.nverts;
+                 fg_st.jobs_matched++;
+                 if (memcmp(pjb.p.f, jb.p.f, sizeof jb.p.f) || pf->mb.vdata.size() != fl.mb.vdata.size()) fg_st.jobs_moved++;
+@@ -324,17 +496,19 @@ u64 fg_match(const FgFrame &f, const FgFrame *prev, FgMatches &matches) {
+         }
+         fg_st.verts += verts3d;
+         fg_st.matched += matched;
+-        if (verts3d && (double)matched < cf.min_match * (double)verts3d) {
++        if (verts3d && (double)matched < cf.min_match * (double)verts3d) {  // (another scene: nothing, 2D neither)
+             fg_st.low_match++;
+             for (auto &m : matches) m.clear();
+-            matched = 0;
+-        } else if (matched) {
++            for (auto &fl : f.flushes)  // (nor is the next frame's movement steady from here)
++                for (GpuVsJob &jb : fl->mb.jobs) jb.fg_move = -1;
++            matched = matched2 = 0;
++        } else if (matched + matched2) {
+             fg_st.lerped++;
+         }
+     } else {
+         fg_st.no_prev++;
+     }
+-    return matched;
++    return matched + matched2;
+ }
+ 
+ // Replays frame f into the shadow targets, its matched draws interpolated at t (t = 1: as recorded). Returns the top
+@@ -363,7 +537,8 @@ BufP fg_replay(FgFrame &f, const FgMatches &matches, float t, BufP out = nullptr
+         // vertices: the recorded batch, with the previous frame's matched draws appended (shaded into gbuf after it)
+         const MBatch *m = &fl.mb;
+         MBatch merged;
+-        std::vector<u32> pairs, pair_job;  // (pair_job: the pair's draw, counted among this flush's matches)
++        // (pair_job: the pair's draw, counted among this flush's matches; top bit: 2D. pair_first: each draw's first pair)
++        std::vector<u32> pairs, pair_job, pair_first;
+         if (t < 1.0f && !matches[fi].empty()) {
+             merged.vdata = fl.mb.vdata;
+             merged.vids = fl.mb.vids;
+@@ -387,10 +562,11 @@ BufP fg_replay(FgFrame &f, const FgMatches &matches, float t, BufP out = nullptr
+                 merged.gpu_verts += nv;
+                 const u32 cb0 = fl.mb.jobs[mt.job].p.out_base;
+                 const u32 draw = (u32)(&mt - matches[fi].data());
++                pair_first.push_back((u32)pairs.size() / 2);
+                 for (u32 i = 0; i < nv; i++) {
+                     pairs.push_back(cb0 + i);
+                     pairs.push_back(pj.p.out_base + i);
+-                    pair_job.push_back(draw);
++                    pair_job.push_back(draw | (mt.d2 ? 0x80000000u : 0u));
+                 }
+                 merged.jobs.push_back(pj);
+             }
+@@ -413,16 +589,22 @@ BufP fg_replay(FgFrame &f, const FgMatches &matches, float t, BufP out = nullptr
+                     const u32 n = (u32)pairs.size() / 2;
+                     const Slice ps = upload(pairs.data(), pairs.size() * 4);
+                     const Slice js = upload(pair_job.data(), pair_job.size() * 4);
+-                    const std::vector<u32> zeros(2 + matches[fi].size(), 0);
++                    std::vector<u32> zeros(2 + 12 * pair_first.size(), 0);  // (k_fg_stat's counters)
++                    for (size_t k = 0; k < pair_first.size(); k++) {
++                        zeros[2 + 12 * k + 4] = pair_first[k];
++                        if (!matches[fi][k].d2) zeros[2 + 12 * k + 5] = fg_scroll_mask(fl.mb.jobs[matches[fi][k].job].fg_ds);
++                        else memcpy(&zeros[2 + 12 * k + 5], &matches[fi][k].lim, 4);
++                    }
+                     const Slice st = upload(zeros.data(), zeros.size() * 4);
+                     VkCommandBuffer cb = rec();
+                     barrier(cb);
+                     u32 tb, cl;
+                     memcpy(&tb, &t, 4);
+                     memcpy(&cl, &cf.clamp, 4);
+-                    u32 cut;
++                    u32 cut, sc;
+                     memcpy(&cut, &cf.cut, 4);
+-                    const u32 prm[4] = {n, tb, cl, 0}, prq[4] = {cut, 0, 0, 0};
++                    memcpy(&sc, &cf.scroll, 4);
++                    const u32 prm[4] = {n, tb, cl, sc}, prq[4] = {cut, cf.d2 ? 1u : 0u, 0, 0};
+                     dispatch(cb, K_FGSTAT,
+                              {kb(0, *gbuf_dev, 0, gbytes), kb(1, ps, pairs.size() * 4), kb(2, st, zeros.size() * 4), kb(3, js, pair_job.size() * 4)},
+                              prm, prq, 256, (n + 255) / 256);
+@@ -463,6 +645,7 @@ BufP fg_replay(FgFrame &f, const FgMatches &matches, float t, BufP out = nullptr
+     return out;
+ }
+ 
++
+ void fg_finish_frame(GRT &src) {
+     const FgConf &cf = fg_conf();
+     FgFrame &f = *fg_cur;
+@@ -555,10 +738,10 @@ void fg_finish_frame(GRT &src) {
+             fg_st.replay_ms / std::max<u64>(1, fg_st.frames), fg_st.record_ms / std::max<u64>(1, fg_st.frames),
+             fg_st.xfer_ms / std::max<u64>(1, fg_st.frames), (unsigned long long)fg_st.shown);
+     if (dump)
+-        LOG("[fg]   jobs matched %llu (uniforms changed %llu), vertex pairs %llu, CPU-shaded vertices %llu; target starts: "
++        LOG("[fg]   jobs matched %llu (uniforms changed %llu), 2D draws interpolated %llu, vertex pairs %llu, CPU-shaded vertices %llu; target starts: "
+             "%llu cleared, %llu continued, %llu snapshots; top screen from a snapshot %llu; render-to-texture: %llu redrawn, "
+             "%llu as recorded\n",
+-            (unsigned long long)fg_st.jobs_matched, (unsigned long long)fg_st.jobs_moved, (unsigned long long)fg_st.pairs,
++            (unsigned long long)fg_st.jobs_matched, (unsigned long long)fg_st.jobs_moved, (unsigned long long)fg_st.jobs_2d, (unsigned long long)fg_st.pairs,
+             (unsigned long long)fg_st.cpu_verts, (unsigned long long)fg_st.starts[0], (unsigned long long)fg_st.starts[1],
+             (unsigned long long)fg_st.starts[2], (unsigned long long)fg_st.xfer_snap, (unsigned long long)fg_st.surf_shadow,
+             (unsigned long long)fg_st.surf_copy);
+@@ -626,6 +809,10 @@ void fg_record_flush(const RTConfig &rt, u32 H, GRT &col, GRT *dep, const LoadAc
+         }
+         sg.ds = it->second;
+     }
++    for (GpuVsJob &j : f.mb.jobs) {
++        auto it = sm.find(j.fg_ds);
++        j.fg_ds = it == sm.end() ? nullptr : it->second;
++    }
+     f.ub.assign(ub, ub + ubytes);
+     f.preps = preps;
+     for (u32 i = 0; i < f.preps.size(); i++) {
