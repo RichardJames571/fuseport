@@ -2,3 +2,5 @@
 0x3fa738  # the layout object builder ("uipatch", and placing a "uitop" layout's root)
 0x3fd2e4  # the layout loader ("uitop": which screen a layout is loaded for)
 0x104ff0  # the game start-up, its r1 the locale index (profile rule "language": the chosen text language)
+0x58a3e8  # may this character learn this move (r0 the character, r1 the move): profile "cheat ... returns" (Learn any Special Move); falls through to
+0x58a424  # may this character learn this move (r0 its move list, r1 the level, r2 the move): the same, as the other callers ask it

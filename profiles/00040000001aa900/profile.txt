@@ -1875,6 +1875,19 @@ value pcoins = u16 0x6fe560
 cheat "Play Coins: 300" playcoins 300
 cheat "Play Coins: 300" pcoins = 300 when world == 9
 cheat "Play Coins: 300" note "The console's Play Coins, spent at the Special Move Learning Machine, set to the most a 3DS holds."
+# Learn any Special Move: each character may learn only the moves of its own list (battle/pac/
+# chara_ex_skill_learn_param.bin: 16 per character, each from a level), and the player's own character after a battle
+# also not the moves its race's chara_ex_skill_unlearn_param_<race>.bin bans. All of it is asked of 0x58a424(list,
+# level, move) (1 = yes): r0 a character's list (built by 0x411220 / 0x41178c; +0x30 the character's id: 0 is the
+# player's own character, 0x30000 / 0x80000 / 0x200000 other players' ones). The Teachable Characters lists (Learning
+# Machine, Spec. Move List, after a battle) reach it by falling through from 0x58a3e8(character, move) (r0 the
+# character: its id, low 24 bits, at +4), so both are answered. Also asked: the after-battle moves (0x4c94b8, after the
+# race ban 0x58a630) and the lists of moves a character can set (0x505d6c, 0x5060ac). Both need games/dispatched.txt.
+# What is learnt stays in the save; with the cheat off it stays set.
+cheat "Learn any Special Move" returns 0x58a3e8 1 if r0 + 4 & 0xffffff == 0
+cheat "Learn any Special Move" returns 0x58a424 1 if r0 + 0x30 == 0
+cheat "Learn any Special Move" remember
+cheat "Learn any Special Move" note "Your own character can learn and set every Special Move, whatever its race or level."
 # (The page's "Skip ahead one day" is the runtime's own: the game looks at the date only as it loads the save
 # (0x40833c clears its once-a-day marks, e.g. the Adventure Bonus's bit 8 of the variable at +0xdb0, when the day
 # has changed), so a skipped day shows after saving and restarting with Continue.)

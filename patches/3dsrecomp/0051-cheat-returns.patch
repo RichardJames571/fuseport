@@ -1,0 +1,254 @@
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index 6574e25..ce79884 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -60,12 +60,20 @@
+ //   cheat "<label>" [toggle] <value> = <number> | <value> [when <condition>]
+ //   cheat "<label>" playcoins <number>
+ //   cheat "<label>" note "<text>"
++//   cheat "<label>" returns <function> <number> [if r<n> + <offset> [& <mask>] == <number>]
++//   cheat "<label>" remember
+ //       An entry of the menu's Cheats page; the lines with the same label make one entry. Chosen, it writes each
+ //       number (or the other value's number: e.g. an amount set to its cap) to its value's place in guest memory
+ //       once, if every line's value is there and its condition holds (else the page says it is not available
+ //       now). "toggle": an On/Off entry instead, its numbers written every frame while it is on and the condition
+ //       holds (off at each launch). "playcoins": the console's Play Coins (the shared gamecoin.dat) set to the
+-//       number. "note": a line under the entry. A bad line leaves its whole entry out (logged).
++//       number. "note": a line under the entry. "returns": an On/Off entry too; while it is on, a call to
++//       <function> (a direct call listed in games/<game>/dispatched.txt, or an indirect one) returns <number> in r0
++//       at once, without running it; with "if", only when the u32 at that register + offset (and the mask) is that number (e.g.
++//       the game's "may this character learn this move" check, answered yes for the player's own character only).
++//       Nothing is written to the game's memory or save: off, the game decides as before. "remember": the entry's
++//       On/Off is kept in settings.ini (cheats_on) from one launch to the next. A bad line leaves its whole entry
++//       out (logged), and so does a "returns" whose function cannot be hooked (all 24 dispatch hooks taken).
+ //   text16 <value> <units> "<text>" from "<other>" ["<other>"]... [when <condition>]
+ //       A short UTF-16 text in guest memory, <units> units long and zero padded, that starts at the value's place
+ //       (a u16 value: its first letter): while the condition holds and the text there is exactly one of the others,
+@@ -354,6 +362,7 @@
+ // RECOMP_PROFILE=<file> loads another profile; RECOMP_PROFILE_TRACE=<n> logs every value and the focus every
+ // n frames (for writing profiles); the line "trace <n>" in a profile does the same.
+ #include "profile.h"
++#include "settings.h"
+ #include "lang.h"
+ #include "gpu/texpack.h"
+ 
+@@ -478,6 +487,10 @@ std::vector<Text16Rule> text16_rules;
+ struct CheatWrite { int cheat; int value; s64 n; int from; int cond; };
+ std::vector<Cheat> cheat_list;
+ std::vector<CheatWrite> cheat_writes;
++// "cheat ... returns": while the entry is on, a call to fn returns ret at once (with reg >= 0: only when the u32 at
++// r<reg> + off, and mask, is eq). Fixed once the profile is loaded; the entry's on/off is read as the game calls fn.
++struct CheatReturn { int cheat; u32 fn, ret; int reg; u32 off, mask, eq; };
++std::vector<CheatReturn> cheat_returns;
+ std::set<std::string> cheat_bad;  // labels with a bad line: the whole entry is left out
+ // a bad "cheat" line: its entry goes, with what it writes (later entries move up one)
+ void drop_cheat(const std::string &label) {
+@@ -492,6 +505,13 @@ void drop_cheat(const std::string &label) {
+                     kept.push_back(w);
+                 }
+             cheat_writes = kept;
++            std::vector<CheatReturn> kept_r;
++            for (CheatReturn r : cheat_returns)
++                if (r.cheat != ci) {
++                    if (r.cheat > ci) r.cheat--;
++                    kept_r.push_back(r);
++                }
++            cheat_returns = kept_r;
+             break;
+         }
+ }
+@@ -1363,18 +1383,38 @@ bool parse_line(const std::string &line, std::string &err) {
+         return true;
+     }
+     if (d == "cheat") {
+-        if (t.size() < 4 || t[1].size() < 3 || t[1].front() != '"' || t[1].back() != '"') {
++        if (t.size() < 3 || t[1].size() < 3 || t[1].front() != '"' || t[1].back() != '"') {
+             err = "expected 'cheat \"<label>\" ...'";
+             return false;
+         }
+         const std::string label = t[1].substr(1, t[1].size() - 2);
+         // the line is read whole before the entry is touched: a bad one drops its entry (with any lines before it)
+         CheatWrite w{0, -1, 0, -1, -1};
++        CheatReturn cr{0, 0, 0, -1, 0, 0xffffffffu, 0};
+         std::string note;
+         const bool is_note = t[2] == "note";
+         const bool toggle = t[2] == "toggle";
++        const bool returns = t[2] == "returns", remember = t[2] == "remember";
+         bool ok = false;
+-        if (is_note) {
++        if (remember) {  // (labels are kept '|'-separated in settings.ini)
++            ok = t.size() == 3 && label.find('|') == std::string::npos;
++        } else if (returns) {  // returns <function> <number> [if r<n> + <offset> [& <mask>] == <number>]
++            s64 fn = 0, ret = 0, off = 0, mask = 0xffffffffLL, eq = 0;
++            const bool masked = t.size() == 13;
++            ok = (t.size() == 5 || t.size() == 11 || masked) && num(t[3], fn) && fn > 0 && fn <= 0xffffffffLL &&
++                 num(t[4], ret) && ret >= -0x80000000LL && ret <= 0xffffffffLL;
++            if (ok && t.size() > 5) {
++                const std::string &rg = t[6];
++                char *e = nullptr;
++                const long rn = rg.size() >= 2 && rg[0] == 'r' && isdigit((unsigned char)rg[1]) ? strtol(rg.c_str() + 1, &e, 10) : -1;
++                const size_t q = masked ? 11 : 9;  // (where "==" is)
++                ok = t[5] == "if" && rn >= 0 && rn <= 12 && e && *e == 0 && t[7] == "+" && num(t[8], off) && off >= 0 &&
++                     off <= 0xffff && (!masked || (t[9] == "&" && num(t[10], mask) && mask > 0 && mask <= 0xffffffffLL)) &&
++                     t[q] == "==" && num(t[q + 1], eq) && eq >= -0x80000000LL && eq <= 0xffffffffLL;
++                cr.reg = (int)rn;
++            }
++            cr.fn = (u32)fn & ~1u, cr.ret = (u32)ret, cr.off = (u32)off, cr.mask = (u32)mask, cr.eq = (u32)eq;
++        } else if (is_note) {
+             ok = t.size() == 4 && t[3].size() >= 2 && t[3].front() == '"' && t[3].back() == '"';
+             if (ok) note = t[3].substr(1, t[3].size() - 2);
+         } else if (t[2] == "playcoins") {
+@@ -1391,7 +1431,8 @@ bool parse_line(const std::string &line, std::string &err) {
+             drop_cheat(label);
+             if (!ok && err.empty())
+                 err = "expected 'cheat \"<label>\" [toggle] <value> = <number> | <value> [when <condition>]', "
+-                      "'cheat \"<label>\" playcoins <0-300>' or 'cheat \"<label>\" note \"<text>\"'";
++                      "'cheat \"<label>\" playcoins <0-300>', 'cheat \"<label>\" returns <function> <number> "
++                      "[if r<n> + <offset> [& <mask>] == <number>]', 'cheat \"<label>\" remember' or 'cheat \"<label>\" note \"<text>\"'";
+             return ok;  // (a later line of a dropped entry: nothing more to say)
+         }
+         int ci = 0;
+@@ -1401,6 +1442,16 @@ bool parse_line(const std::string &line, std::string &err) {
+             cheat_list[ci].note = note;
+             return true;
+         }
++        if (remember) {
++            cheat_list[ci].remember = true;
++            return true;
++        }
++        if (returns) {
++            cheat_list[ci].toggle = true;
++            cr.cheat = ci;
++            cheat_returns.push_back(cr);
++            return true;
++        }
+         if (toggle) cheat_list[ci].toggle = true;
+         w.cheat = ci;
+         cheat_writes.push_back(w);
+@@ -2799,6 +2850,30 @@ void ui_top_hook(CPU *c) {
+     }
+ }
+ 
++// (on a game thread, as it dispatches to a "cheat ... returns" function) an entry that is on, and whose "if" holds,
++// makes the call return its number at once
++static void cheat_return_hook(CPU *c) {
++    const u32 pc = c->pc & ~1u;
++    for (const CheatReturn &r : cheat_returns) {
++        if (r.fn != pc || !cheat_list[r.cheat].on) continue;
++        if (r.reg >= 0) {
++            const u32 at = c->r[r.reg] + r.off;
++            static const bool trace = getenv("RECOMP_CHEAT_TRACE") != nullptr;  // (debugging: what the "if" reads)
++            static std::atomic<int> traced;
++            if (trace && traced++ < 200)
++                LOG("[cheat] %08x: r%d+%x = %08x (lr=%08x)\n", pc, r.reg, r.off,
++                    kernel::guest_readable(at, 4) ? r32(at) : 0xdeadbeefu, c->r[14]);
++            if (at < r.off || !kernel::guest_readable(at, 4) || (r32(at) & r.mask) != r.eq) continue;
++        }
++        static std::atomic<int> logged;
++        if (logged++ < 8)
++            LOG("[cheat] %s: %08x returns %u at once (lr=%08x)\n", cheat_list[r.cheat].label.c_str(), pc, r.ret, c->r[14]);
++        c->r[0] = r.ret;
++        c->pc = c->r[14];
++        return;
++    }
++}
++
+ // Debugging (RECOMP_LOGCALL=<function>, made a dispatched call in the generated code): every call to it is logged
+ // with r0-r3, s0-s1, the first stack words and the text any of them points to (finding what a game function takes)
+ void logcall_hook(CPU *c) {
+@@ -3061,6 +3136,27 @@ bool load() {
+                 hooked.push_back(r.fn);
+                 rt_add_dispatch_hook(r.fn, ui_patch_hook);
+             }
++        // ("cheat ... returns": one hook per function; an entry whose function finds no free hook is left out)
++        std::vector<u32> cheat_hooked;
++        for (size_t i = 0; i < cheat_returns.size(); i++) {
++            const CheatReturn r = cheat_returns[i];
++            if (std::find(cheat_hooked.begin(), cheat_hooked.end(), r.fn) != cheat_hooked.end()) continue;
++            if (rt_try_add_dispatch_hook(r.fn, cheat_return_hook)) {
++                cheat_hooked.push_back(r.fn);
++                continue;
++            }
++            const std::string label = cheat_list[r.cheat].label;
++            LOG("[profile] cheat \"%s\" left out (no dispatch hook left for %08x)\n", label.c_str(), r.fn);
++            drop_cheat(label);
++            i = (size_t)-1;  // (the list changed: from the start again; hooked functions are skipped)
++        }
++        // remembered entries ("remember") that were on as the game last ran
++        for (Cheat &ch : cheat_list) {
++            if (!ch.remember) continue;
++            const std::string all = "|" + g_settings.cheats_on + "|";
++            ch.on = ch.toggle && all.find("|" + ch.label + "|") != std::string::npos;
++            if (ch.on) LOG("[profile] cheat \"%s\" is on (remembered)\n", ch.label.c_str());
++        }
+     }
+     is_loaded = true;
+     if (classic_on) LOG("[profile] Classic 3DS layout: %d one-screen rules left out\n", classic_left_out);
+@@ -3560,6 +3656,21 @@ bool cheat_use(int i) {
+     Cheat &ch = cheat_list[i];
+     if (ch.toggle) {  // (written by update() from now on, while its conditions hold)
+         ch.on = !ch.on;
++        LOG("[cheat] %s: %s\n", ch.label.c_str(), ch.on ? "on" : "off");
++        if (ch.remember) {  // (the remembered entries that are on, by label, in settings.ini)
++            std::string on;
++            for (const Cheat &o : cheat_list)
++                if (o.remember && o.on) on += (on.empty() ? "" : "|") + o.label;
++            // (labels this profile does not have as remembered entries, e.g. one left out this time, are kept)
++            std::istringstream was(g_settings.cheats_on);
++            for (std::string l; std::getline(was, l, '|');) {
++                bool mine = false;
++                for (const Cheat &o : cheat_list) mine |= o.remember && o.label == l;
++                if (!l.empty() && !mine) on += (on.empty() ? "" : "|") + l;
++            }
++            g_settings.cheats_on = on;
++            settings_save();
++        }
+         return true;
+     }
+     if (!cheat_ready(i)) return false;
+diff --git a/runtime/profile.h b/runtime/profile.h
+index f5ca1aa..91a4872 100644
+--- a/runtime/profile.h
++++ b/runtime/profile.h
+@@ -225,6 +225,7 @@ struct Cheat {
+     std::string label, note;
+     bool toggle = false;  // an On/Off entry (its numbers written every frame while on), else a one-off "give"
+     bool on = false;
++    bool remember = false;  // its on/off kept in settings.ini (cheats_on) between launches
+ };
+ const std::vector<Cheat> &cheats();
+ bool cheat_ready(int i);  // its values are there and their conditions hold
+diff --git a/runtime/settings.cpp b/runtime/settings.cpp
+index 49cac07..711f15a 100644
+--- a/runtime/settings.cpp
++++ b/runtime/settings.cpp
+@@ -58,6 +58,7 @@ void settings_load() {
+     num("swords", s.swords);
+     num("classic_layout", s.classic_layout);
+     if (auto it = kv.find("game_language"); it != kv.end()) s.game_language = it->second;
++    if (auto it = kv.find("cheats_on"); it != kv.end()) s.cheats_on = it->second;
+     num("clock_offset", s.clock_offset);
+     num("auto_backup", s.auto_backup);
+     num("forgive_unsaved", s.forgive_unsaved);
+@@ -111,7 +112,8 @@ void settings_save() {
+       << "\npip_size=" << s.pip_size << "\nauto_focus=" << s.auto_focus << "\nhud=" << s.hud
+       << "\ntex_filter=" << s.tex_filter << "\ntexture_pack=" << s.texture_pack << "\npack_ui=" << s.pack_ui << "\nfps60=" << s.fps60 << "\noutlines=" << s.outlines << "\nwidescreen=" << s.widescreen << "\nsmooth_motion=" << s.smooth << "\nitem_stacks=" << s.stack_items << "\naim_speed=" << s.aim_speed << "\nflight_speed=" << s.flight_speed << "\nskip_intro=" << s.skip_intro << "\nswords=" << s.swords << "\nclassic_layout=" << s.classic_layout
+       << "\nfree_camera=" << s.free_camera << "\ncamera_invert_y=" << s.camera_invert_y
+-      << "\npad_prompts=" << s.pad_prompts << "\ngame_language=" << s.game_language << "\n";
++      << "\npad_prompts=" << s.pad_prompts << "\ngame_language=" << s.game_language
++      << "\ncheats_on=" << s.cheats_on << "\n";
+ }
+ 
+ // ---- saves
+diff --git a/runtime/settings.h b/runtime/settings.h
+index 0e23dcf..e781302 100644
+--- a/runtime/settings.h
++++ b/runtime/settings.h
+@@ -30,6 +30,7 @@ struct Settings {
+     bool widescreen = false; // the top screen alone, 16:9 to 1.82:1 in a window at least 16:9 wide, with a wider 3D view
+     bool skip_intro = false; // the game's opening logos and movie skipped (games whose profile reads "skipintro")
+     std::string game_language;  // the game's text language, a name of its profile's "language" rule ("": the first)
++    std::string cheats_on;   // the profile's remembered cheats ("cheat ... remember") that are on: labels, '|' between
+     bool swords = true;      // a game's original version of what a release changed (games whose profile reads "swords")
+     int flight_speed = 100; // percent: how fast the player flies (games whose profile reads the "flight" flag: 0 = 100, 1 = 150, 2 = 200)
+     int aim_speed = 100;    // percent: aiming with the right stick and the mouse (games with an "aim" profile)
