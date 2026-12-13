@@ -1,0 +1,198 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index 1fc8268..f24197b 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -72,6 +72,33 @@ static void set_gamepad_flag(int v) { profile::set_runtime("gamepad", pad_last_u
+ // while a mouse button is held (a touch-screen press or drag, moving the corner screen)
+ static constexpr Uint32 kInjected = 0x52435049;  // in an injected event's common.reserved (SDL_PushEvent keeps it;
+                                                  // `which` cannot tell: Windows' real mouse is 0 too)
++// RECOMP_NOINPUT=1 (test runs): only scripted input (RECOMP_INPUT, RECOMP_LIVE and their injected events). No gamepad is
++// opened and the real keyboard and mouse are not read, so a test window never takes what someone presses in another
++// game window (SDL takes a pad's held buttons when it is opened, even in a window without focus).
++static bool host_input_off() {
++    static const bool off = getenv("RECOMP_NOINPUT") && atoi(getenv("RECOMP_NOINPUT")) != 0;
++    return off;
++}
++static const bool *keyboard_state() {
++    static const bool none[SDL_SCANCODE_COUNT] = {};
++    return host_input_off() ? none : SDL_GetKeyboardState(nullptr);
++}
++static SDL_MouseButtonFlags mouse_state(float *x, float *y) {
++    if (!host_input_off()) return SDL_GetMouseState(x, y);
++    if (x) *x = -1;
++    if (y) *y = -1;
++    return 0;
++}
++// (a real keyboard, mouse, touch, pen or gamepad event, which RECOMP_NOINPUT drops)
++static bool real_input_event(const SDL_Event &ev) {
++    if (ev.common.reserved == kInjected) return false;
++    const Uint32 t = ev.type;
++    return (t >= SDL_EVENT_KEY_DOWN && t < SDL_EVENT_MOUSE_MOTION) ||                 // keys, text, keymap
++           (t >= SDL_EVENT_MOUSE_MOTION && t < SDL_EVENT_JOYSTICK_AXIS_MOTION) ||     // mouse
++           (t >= SDL_EVENT_JOYSTICK_AXIS_MOTION && t < SDL_EVENT_FINGER_DOWN) ||      // joysticks, gamepads
++           (t >= SDL_EVENT_FINGER_DOWN && t < SDL_EVENT_CLIPBOARD_UPDATE) ||          // touch
++           (t >= SDL_EVENT_PEN_PROXIMITY_IN && t < SDL_EVENT_CAMERA_DEVICE_ADDED);    // pens
++}
+ static bool cursor_hidden;
+ static Uint64 cursor_used_at;  // SDL_GetTicks of the last real mouse use
+ static float cursor_travel;    // how far the mouse has moved since it was hidden
+@@ -83,7 +110,7 @@ static void cursor_show(bool show, const char *why) {
+     else SDL_HideCursor();
+     if (!kernel::deterministic()) LOG("frontend: mouse pointer %s (%s)\n", show ? "shown" : "hidden", why);
+ }
+-static bool cursor_button_held() { return SDL_GetMouseState(nullptr, nullptr) != 0; }
++static bool cursor_button_held() { return mouse_state(nullptr, nullptr) != 0; }
+ static void cursor_hide_for_keys() {
+     if (!cursor_hidden && SDL_GetTicks() - cursor_used_at >= 1000 && !cursor_button_held()) cursor_show(false, "keys");
+ }
+@@ -159,6 +186,7 @@ static void pad_changed() {
+ }
+ // a gamepad connected (the first one is used) or the one in use gone
+ static void pad_added_or_removed(const SDL_Event &ev) {
++    if (host_input_off()) return;
+     if (ev.type == SDL_EVENT_GAMEPAD_ADDED && !pad) pad = SDL_OpenGamepad(ev.gdevice.which), pad_changed();
+     if (ev.type == SDL_EVENT_GAMEPAD_REMOVED && pad && SDL_GetGamepadID(pad) == ev.gdevice.which) {
+         SDL_CloseGamepad(pad);  // another one still connected takes over; else back to the touch controls
+@@ -489,12 +517,47 @@ void frontend_init() {
+ #if TARGET_OS_IOS
+     SDL_AddEventWatch(app_events, nullptr);
+ #endif
++    // RECOMP_TEST_PAD=<button>[+<button>...] (tests; SDL's button names: rightshoulder, a, ...): a virtual gamepad holding
++    // those buttons from the start, like a real one held while the game starts; it is the pad used (not under
++    // RECOMP_NOINPUT, which must leave it closed)
++    SDL_JoystickID test_pad = 0;
++    if (const char *tp = getenv("RECOMP_TEST_PAD")) {
++        SDL_VirtualJoystickDesc d;
++        SDL_INIT_INTERFACE(&d);
++        d.type = SDL_JOYSTICK_TYPE_GAMEPAD;
++        d.naxes = SDL_GAMEPAD_AXIS_COUNT;
++        d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
++        d.name = "fuseport test pad";
++        test_pad = SDL_AttachVirtualJoystick(&d);
++        if (SDL_Joystick *j = test_pad ? SDL_OpenJoystick(test_pad) : nullptr) {  // (kept open: it holds the buttons)
++            const std::string all = tp;
++            for (size_t i = 0; i <= all.size();) {
++                size_t e = all.find('+', i);
++                if (e == std::string::npos) e = all.size();
++                const SDL_GamepadButton b = SDL_GetGamepadButtonFromString(all.substr(i, e - i).c_str());
++                if (b != SDL_GAMEPAD_BUTTON_INVALID) SDL_SetJoystickVirtualButton(j, b, true);
++                i = e + 1;
++            }
++            // (a virtual pad's axes start at 0, which for the triggers is half pressed: let them go)
++            SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, SDL_JOYSTICK_AXIS_MIN);
++            SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, SDL_JOYSTICK_AXIS_MIN);
++            SDL_UpdateJoysticks();
++            LOG("frontend: RECOMP_TEST_PAD: a virtual gamepad holding %s\n", tp);
++        } else {
++            LOG("frontend: RECOMP_TEST_PAD: no virtual gamepad (%s)\n", SDL_GetError());
++            test_pad = 0;
++        }
++    }
+     {  // a gamepad already connected (its "added" event may have gone to the game list of a multi-game app)
+         int n = 0;
+         SDL_JoystickID *ids = SDL_GetGamepads(&n);
+-        if (n > 0) pad = SDL_OpenGamepad(ids[0]);
++        if (n > 0 && !host_input_off()) pad = SDL_OpenGamepad(test_pad ? test_pad : ids[0]);
+         SDL_free(ids);
+         pad_changed();
++        if (host_input_off()) LOG("frontend: RECOMP_NOINPUT: scripted input only (%d gamepad(s) left closed, keyboard and mouse not read)\n", n);
++        else if (!pad) LOG("frontend: gamepad: none\n");
++        else if (const char *name = SDL_GetGamepadName(pad)) LOG("frontend: gamepad: %s\n", name);
++        else LOG("frontend: gamepad: (no name)\n");
+     }
+     if (const char *s = getenv("RECOMP_SCALE")) scale = atoi(s);
+     layout = std::clamp(g_settings.layout, 0, frontend_layout_count() - 1);
+@@ -797,6 +860,7 @@ static void pick_language() {
+         for (const auto &[at, what] : script) {
+             if (at != f) continue;
+             SDL_Event e{};
++            e.common.reserved = kInjected;  // (RECOMP_NOINPUT keeps it)
+             if (what.compare(0, 4, "pad:") == 0) {
+                 e.type = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+                 e.gbutton.button = (Uint8)SDL_GetGamepadButtonFromString(what.c_str() + 4);
+@@ -816,6 +880,7 @@ static void pick_language() {
+                 SDL_PushEvent(&e);
+                 if (what[0] == 'c') {
+                     SDL_Event b{};
++                    b.common.reserved = kInjected;
+                     b.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+                     b.button.windowID = wid;
+                     b.button.button = SDL_BUTTON_LEFT;
+@@ -841,6 +906,7 @@ static void pick_language() {
+         }
+         SDL_Event ev;
+         while (SDL_PollEvent(&ev)) {
++            if (host_input_off() && real_input_event(ev)) continue;
+             if (ev.type == SDL_EVENT_QUIT || ev.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) frontend_quit();
+             if (ev.type == SDL_EVENT_WINDOW_MOVED || ev.type == SDL_EVENT_WINDOW_RESIZED)
+                 store_geometry(SDL_GetWindowFromID(ev.window.windowID));
+@@ -1418,7 +1484,7 @@ static void place_screens() {
+     pip_grip = {r.x + (r.w - gw) / 2, below ? r.y + r.h : r.y - gh, gw, gh};
+     pip_handle = {left ? r.x - gh : r.x + r.w, below ? r.y + r.h : r.y - gh, gh, gh};
+     float mx, my, lx = -1, ly = -1;
+-    if (SDL_GetMouseFocus() == window && !cursor_hidden) {  // (a hidden pointer shows nothing)
++    if (SDL_GetMouseFocus() == window && !cursor_hidden && !host_input_off()) {  // (a hidden pointer shows nothing)
+         SDL_GetMouseState(&mx, &my);
+         SDL_RenderCoordinatesFromWindow(renderer, mx, my, &lx, &ly);
+     }
+@@ -2005,7 +2071,7 @@ static void parse_script() {
+ std::atomic<u32> g_live_host;
+ static u32 host_input(float &rsx, float &rsy) {
+     using namespace onescreen;
+-    const bool *k = SDL_GetKeyboardState(nullptr);
++    const bool *k = keyboard_state();
+     static const bool none[SDL_SCANCODE_COUNT] = {};
+     const bool *kb = typing ? none : k;
+     u32 h = g_live_host;
+@@ -2067,7 +2133,7 @@ static void update_aim(float &rsx, float &rsy) {
+     aim_mx = aim_my = 0;
+     const float k = kMouseAim * g_settings.aim_speed / 100;
+     aiming = aim::update(rsx, rsy, mx * k, my * k) && !paused;
+-    const bool capture = aiming && SDL_GetKeyboardFocus() == window && !touch::enabled();
++    const bool capture = aiming && SDL_GetKeyboardFocus() == window && !touch::enabled() && !host_input_off();
+     if (capture != SDL_GetWindowRelativeMouseMode(window)) SDL_SetWindowRelativeMouseMode(window, capture);
+     if (aiming) rsx = rsy = 0;  // (the right stick aims: no pointer, no binds)
+ }
+@@ -2099,7 +2165,7 @@ static void poll_input(u32 &buttons, s16 &cx, s16 &cy, bool &touch, u16 &tx, u16
+ }
+ 
+ static void poll_input_devices(u32 &buttons, s16 &cx, s16 &cy, bool &touch, u16 &tx, u16 &ty) {
+-    const bool *k = SDL_GetKeyboardState(nullptr);
++    const bool *k = keyboard_state();
+     static const bool none[SDL_SCANCODE_COUNT] = {};
+     const bool *kb = typing ? none : k;  // keys type while the game's keyboard is up (the arrows still move)
+     buttons = 0;
+@@ -2139,7 +2205,7 @@ static void poll_input_devices(u32 &buttons, s16 &cx, s16 &cy, bool &touch, u16
+         const float len = std::sqrt(fx * fx + fy * fy);
+         if (len > 1) fx /= len, fy /= len;
+         fx *= ease, fy *= ease;
+-        const SDL_MouseButtonFlags b = SDL_GetMouseState(nullptr, nullptr);
++        const SDL_MouseButtonFlags b = mouse_state(nullptr, nullptr);
+         buttons &= ~BTN_L;  // (Q is a d-pad direction here)
+         if (b & SDL_BUTTON_LMASK) buttons |= BTN_L;
+         if (b & SDL_BUTTON_RMASK) buttons |= BTN_R;
+@@ -2204,7 +2270,7 @@ static void poll_input_devices(u32 &buttons, s16 &cx, s16 &cy, bool &touch, u16
+         }
+     // touch: mouse on the bottom screen
+     float mx, my;
+-    SDL_MouseButtonFlags mb = SDL_GetMouseState(&mx, &my);
++    SDL_MouseButtonFlags mb = mouse_state(&mx, &my);
+     touch = false;
+     for (auto &e : script)
+         if (e.tx >= 0 && frame_count >= e.frame && frame_count < e.frame + e.dur) {
+@@ -2563,6 +2629,7 @@ void frontend_run() {
+                 fe.tfinger.x = k.x / ww;
+                 fe.tfinger.y = k.y / wh;
+                 fe.tfinger.windowID = SDL_GetWindowID(window);
++                fe.common.reserved = kInjected;
+                 SDL_PushEvent(&fe);
+             } else if (k.frame == frame_count && k.mouse) {
+                 float wx, wy;
+@@ -2606,6 +2673,7 @@ void frontend_run() {
+             }
+         SDL_Event ev;
+         while (SDL_PollEvent(&ev)) {
++            if (host_input_off() && real_input_event(ev)) continue;
+             cursor_event(ev, aiming && SDL_GetWindowRelativeMouseMode(window));
+             if (ev.type == SDL_EVENT_QUIT) frontend_quit();
+             if (ev.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
