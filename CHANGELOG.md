@@ -2,7 +2,7 @@
 
 Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
-## Not released yet
+## 0.5.0
 
 - **More languages: French, German, Italian and Spanish** (optional). The builder has a new "Languages" page: add
   the European release's 2.2.0 update (.cia) from your own 3DS and it makes the four languages from it (about a
