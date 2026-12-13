@@ -1889,6 +1889,17 @@ cheat "Learn any Special Move" returns 0x58a3e8 1 if r0 + 4 & 0xffffff == 0
 cheat "Learn any Special Move" returns 0x58a424 1 if r0 + 0x30 == 0
 cheat "Learn any Special Move" remember
 cheat "Learn any Special Move" note "Your own character can learn and set every Special Move, whatever its race or level."
+# Fuse without requirements: an EX Fusion pair (battle/pac/ex_fusion_chara_no_param.bin, 76 bytes a pair: +4 / +8 the
+# two characters' ids, +0x10 the energy its first fusion costs, +0x1c up to six conditions of 8 bytes) may fuse only
+# when every condition holds: 1/2 a level of either, 3/4/11/12 story flags, 5/13 a bit of a character's record (e.g.
+# recruited), 6/7 an EX Fusion done before, 8/9 a character's own flag, 10 a count of characters. 0x591f6c(fusions,
+# condition, pair) answers each one (1 = met) for the fusion lists, the "Pick 2nd person" page (its requirement rows
+# then all show as met) and 0x591a20 (may these two fuse); answered yes. A pair's first-fusion energy cost stays
+# (0x58aef0, and 0x592a74 before the conditions), and a pair the game has no fusion for still cannot fuse.
+# Needs games/dispatched.txt.
+cheat "Fuse without requirements" returns 0x591f6c 1
+cheat "Fuse without requirements" remember
+cheat "Fuse without requirements" note "Any two characters with an EX Fusion can fuse: no level or story requirement. Energy is still needed."
 # (The page's "Skip ahead one day" is the runtime's own: the game looks at the date only as it loads the save
 # (0x40833c clears its once-a-day marks, e.g. the Adventure Bonus's bit 8 of the variable at +0xdb0, when the day
 # has changed), so a skipped day shows after saving and restarting with Continue.)
