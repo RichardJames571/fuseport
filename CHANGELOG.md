@@ -36,6 +36,13 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 - The Training List's Back label no longer lingers after the list closes.
 - Frame rate counter: with Smooth motion on it shows both numbers, the game's frames and the pictures shown a
   second (for example "60 fps  240 fg").
+- **Fast forward:** hold RB (R1, or ZR on a Nintendo pad) or Space and the game runs three times as fast, without
+  sound; let go and it is back to normal. How fast (200, 300 or 400%) or Off: Esc > Game > Fast forward.
+- **Language picker at the first start.** With the European languages added, the game asks once, before the title
+  screen, which language to play in (English, Deutsch, Español, Français, Italiano), and starts straight in it.
+  Keyboard, controller and mouse all work. Change it later in the in-game menu (Esc, Game, "Language").
+- **Learn any Special Move** (Esc > Cheats, off by default): your own character can learn and set every Special Move,
+  whatever its race or level. Moves you learn stay when you turn it off.
 
 ## 0.4.0
 
