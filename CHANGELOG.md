@@ -2,6 +2,13 @@
 
 Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
+## 0.5.1
+
+- **RecompLauncher:** the launcher was ignoring fuseport's setup file, so Easy Setup, the settings in the launcher and
+  save backups didn't come from fuseport. Fixed. The launcher now also checks that the files you pick are Dragon Ball
+  Fusions (USA) and its 2.2.0 update, and the Linux download carries the setup file too. Nothing in the game itself
+  changed.
+
 ## 0.5.0
 
 - **More languages: French, German, Italian and Spanish** (optional). The builder has a new "Languages" page: add
