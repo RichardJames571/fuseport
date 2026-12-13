@@ -1,0 +1,580 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index a050f20..1fc8268 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -2274,13 +2274,14 @@ constexpr milliseconds kGxIdlePoll{100};
+ static void gpu_thread() {
+     platform::set_thread_name("gx");
+     platform::set_thread_interactive();
++    bool soon = false;  // (write-backs the GPU is making land within a few milliseconds, GX commands or not)
+     for (;;) {
+         {
+             std::unique_lock<std::mutex> lk(gpu_m);
+-            gpu_cv.wait_for(lk, kGxIdlePoll, [] { return gpu_wake; });
++            gpu_cv.wait_for(lk, soon ? milliseconds(2) : kGxIdlePoll, [] { return gpu_wake; });
+             gpu_wake = false;
+         }
+-        kernel::gsp_process_gx();
++        soon = kernel::gsp_process_gx();
+     }
+ }
+ 
+diff --git a/runtime/gpu/gpu.cpp b/runtime/gpu/gpu.cpp
+index 84a5489..ebb3acc 100644
+--- a/runtime/gpu/gpu.cpp
++++ b/runtime/gpu/gpu.cpp
+@@ -657,6 +657,14 @@ void ensure_init() {
+     if (!inited) init();
+ }
+ 
++// (GX thread, nothing queued) lets write-backs the GPU has finished land in guest memory; true while some are still
++// on their way: they must not wait for the game's next GX command (prompt_writeback, vulkan.cpp)
++bool idle_poll() {
++    if (!inited || !g_hw) return false;
++    hw_poll();
++    return g_hw->late_pending && g_hw->late_pending();
++}
++
+ void process_command_list(u32 paddr, u32 size_bytes) {
+     ensure_init();
+     hw_poll();
+diff --git a/runtime/gpu/hwshared.cpp b/runtime/gpu/hwshared.cpp
+index e1f9878..faaa47d 100644
+--- a/runtime/gpu/hwshared.cpp
++++ b/runtime/gpu/hwshared.cpp
+@@ -181,6 +181,7 @@ LoadAction sync_target(TargetState &r) {
+     r.synced = true;
+     r.hash = hv;
+     r.gpu_newer = false;
++    r.mirror = false;
+     // a target filled with one value: bytes repeat every pixel
+     const u32 bpp = rt_bpp(r);
+     if (rt_bytes(r) > bpp && memcmp(p, p + bpp, rt_bytes(r) - bpp) == 0) {
+@@ -215,6 +216,7 @@ bool guest_kept(TargetState &r, const char *backend, std::vector<u8> *was) {
+     }
+     r.gpu_newer = false;
+     r.synced = false;
++    r.mirror = false;
+     return false;
+ }
+ 
+diff --git a/runtime/gpu/hwshared.h b/runtime/gpu/hwshared.h
+index 18c6599..1ea9ed8 100644
+--- a/runtime/gpu/hwshared.h
++++ b/runtime/gpu/hwshared.h
+@@ -72,6 +72,10 @@ struct TargetState {
+     u32 skipped = 0;         // draws left out since its last display transfer (pipelines still compiling)
+     bool clear_next = false; // set_clear_after_top_transfer: cleared to transparent before it is drawn into again,
+     bool own = false;        // ... and its GPU copy kept (guest memory ignored) until its own next display transfer
++    bool mirror = false;     // written back on time (a target in the game's heap memory): the GPU copy is the picture
++                             // guest memory holds, at the GPU's resolution, and is still what draws sample as long as
++                             // guest memory matches the hash
++    u64 drawn = 0;           // g_frame when the GPU copy last became newer than guest memory (logs: late write-backs)
+ };
+ template <class T> using TargetList = std::vector<std::unique_ptr<T>>;
+ 
+diff --git a/runtime/gpu/pica.h b/runtime/gpu/pica.h
+index a00f6d4..5edebaf 100644
+--- a/runtime/gpu/pica.h
++++ b/runtime/gpu/pica.h
+@@ -528,6 +528,8 @@ struct HwBackend {
+     void (*writeback_all)();
+     // finish deferred work whose GPU part completed (called at the start of GPU operations)
+     void (*poll)();
++    // (may be null) write-backs made on the GPU that have not landed in guest memory yet: poll again soon
++    bool (*late_pending)();
+     // GPU copies of guest images (render-to-texture without going through guest memory): a texture copy or a
+     // tiled-to-tiled display transfer from an image the GPU holds newer contents of, done on the GPU (true: taken
+     // care of); whether the GPU holds the w x h texture (formats 0-4) at addr, newer than guest memory (draws then
+diff --git a/runtime/gpu/vulkan.cpp b/runtime/gpu/vulkan.cpp
+index 55cbf89..3463332 100644
+--- a/runtime/gpu/vulkan.cpp
++++ b/runtime/gpu/vulkan.cpp
+@@ -845,8 +845,15 @@ VkBufferImageCopy buf_copy(VkDeviceSize off, u32 w, u32 h, VkImageAspectFlags as
+ 
+ // makes the GPU copy of a render target match guest memory (sync_target): the guest bytes decoded into it, or a clear
+ // of the render pass for one value
++struct PendingXfer;
++void drop_pending_color_wb(const GRT &r);
+ LoadAction sync_rt(GRT &r) {
++    const u64 was_hash = r.hash;
++    const bool was_synced = r.synced;
+     LoadAction la = sync_target(r);
++    // (guest memory is the game's new bytes: a write-back of the older picture, defer_color_writeback, must not
++    // land over them, and guest_kept would let it: the hash is of the new bytes now)
++    if (!was_synced || r.hash != was_hash) drop_pending_color_wb(r);
+     if (!la.upload) return la;
+     const u8 *p = pptr(r.addr);
+     const Slice raw = arena(rt_bytes(r));
+@@ -876,30 +883,75 @@ struct PendingXfer;
+ void drain_touching(u32 paddr, u32 size, const GRT *keep, const PendingXfer *skip);
+ 
+ 
++// A target in the game's main memory (FCRAM: its heaps; the screens' own targets are in VRAM) is in a heap block the
++// game frees and gives out again: on a 3DS the GPU has written such a block by the time its command list is done,
++// and the game keeps the block that long (Dragon Ball Fusions frees GPU memory two frames late for it). Written
++// back only when something next needs the bytes, seconds later at times, the picture lands in memory that is other
++// blocks by then. guest_kept and copy_hash_guarded leave the write out when the memory changed, but a heap writes
++// the same bytes again: the header of the free block after the last one given out (its size up to the heap's end,
++// its links) is what it wrote there the last time the heap ended at that address, and those bytes were in the
++// memory when the target was made. Such a write went over that header, and the heap's next free walked the
++// picture's pixels as block sizes for ever (the freeze on a battle's results screen, the main thread at 0x157160
++// with one card still "Loading": its new texture's block, not yet filled, was where the old picture's had been).
++// So these targets are written back when the command list that drew into them ends (vk_end_list), and the
++// destination of a copy the GPU makes when it is made: no write is left for later. GPU_LAZY_HEAP_WRITEBACK=1: as
++// before (tests).
++const bool lazy_heap_writeback = getenv("GPU_LAZY_HEAP_WRITEBACK") != nullptr;
++inline bool heap_memory(u32 paddr) { return paddr >= mem::FCRAM_PADDR; }
++// (not with eager write-back, the deterministic runs: every flush writes back there, and they keep their paths)
++inline bool prompt_writeback(const GRT &r) {
++    return !lazy_heap_writeback && !eager_writeback && heap_memory(r.addr) && !r.own;
++}
++
++// (the logs below: each target address once, 32 in all; every time with GPU_STATS)
++bool late_log_once(u32 addr, u32 kind) {
++    static std::vector<u64> seen;
++    if (eager_writeback) return false;  // (deterministic runs: every flush writes back, copies' destinations as before)
++    if (g_stats) return true;
++    const u64 key = (u64)kind << 32 | addr;
++    if (seen.size() >= 48 || std::find(seen.begin(), seen.end(), key) != seen.end()) return false;
++    seen.push_back(key);
++    return true;
++}
++// A write-back that lands, or is left out, frames after the target was drawn, in the game's heap memory: logged:
++// none should be left
++void note_late_write_back(const GRT &r, bool landed) {
++    if (!heap_memory(r.addr)) return;
++    const u64 frame = g_frame.load(std::memory_order_relaxed);
++    if (frame < r.drawn + 3) return;
++    if (late_log_once(r.addr, landed ? 0 : 1)) {
++        LOG("gpu vulkan: late write-back: %s target %08x (%ux%u) in the game's heap memory, drawn %llu frames ago, %s\n",
++            r.depth ? "depth" : "colour", r.addr, r.w, r.h, (unsigned long long)(frame - r.drawn),
++            landed ? "written to guest memory" : "left out (the game has written that memory since)");
++    }
++}
++
+ // A write-back's bytes land in guest memory (copy_hash_guarded: not if the game wrote it since `was`, the memory
+ // guest_kept checked). The game's threads run on while the GPU makes them: a target in a block of the game's heap
+-// that the game frees meanwhile, given out again, holds the heap's new block headers by then, and the GPU's bytes
+-// over one left the heap's next free walking it for ever (the freeze on a results screen, 0x157160).
++// that the game frees meanwhile, given out again, holds the heap's new block headers by then.
+ void land_write_back(GRT &r, const u8 *bytes, const std::vector<u8> &was) {
+     test_late_write_delay();
+     size_t game = 0;
+     const u64 h = copy_hash_guarded(pptr(r.addr), bytes, was.data(), rt_bytes(r), &game);
+     r.checked = g_frame.load(std::memory_order_relaxed);
+     r.gpu_newer = false;
++    note_late_write_back(r, !game);
+     if (game) {  // (the game's now: read from guest memory when next drawn into)
+         note_game_wrote("vulkan", r.depth ? "depth target" : "colour target", r.addr, rt_bytes(r), game);
+         r.synced = false;
++        r.mirror = false;
+         return;
+     }
+     r.hash = h;
+     r.synced = true;
++    r.mirror = false;
+ }
+ 
+ // write a colour target's GPU contents back to guest memory (box-filtered to 1x)
+ void write_back_color(GRT &r) {
+     drain_touching(r.addr, rt_bytes(r), nullptr, nullptr);  // (earlier write-backs of this memory land first)
+     thread_local std::vector<u8> was;
+-    if (!guest_kept(r, "vulkan", &was)) return;
++    if (!guest_kept(r, "vulkan", &was)) return note_late_write_back(r, false);
+     ensure_buffer(stage_color, rt_bytes(r));
+     VkCommandBuffer cb = new_cb();
+     barrier(cb);
+@@ -913,7 +965,7 @@ void write_back_color(GRT &r) {
+ void write_back_depth(GRT &r) {
+     drain_touching(r.addr, rt_bytes(r), nullptr, nullptr);
+     thread_local std::vector<u8> was;
+-    if (!guest_kept(r, "vulkan", &was)) return;
++    if (!guest_kept(r, "vulkan", &was)) return note_late_write_back(r, false);
+     const u32 W = r.w * S, H = r.h * S;
+     ensure_buffer(stage_depth, (size_t)W * H * 4, Mem::Device);
+     ensure_buffer(stage_stencil, (size_t)W * H, Mem::Device);
+@@ -1712,9 +1764,19 @@ struct PendingXfer {
+     // a depth target's write-back alone (defer_depth_writeback): no transfer output; the colour targets restored
+     // from its bytes on the GPU meanwhile take the hash of guest memory once it lands
+     bool depth_wb = false;
++    // a colour target's write-back alone (defer_color_writeback): no transfer output; queued: g_frame then
++    // and the command lists ended by then (the game's own clock: about six a frame; VBlanks go on while the GX
++    // thread is held up, and the game, waiting for it, frees nothing meanwhile)
++    bool color_wb = false;
++    u64 queued = 0, queued_list = 0;
+     std::vector<GRT *> restored;
+ };
+ std::deque<std::unique_ptr<PendingXfer>> pending;
++u64 lists_ended;  // (vk_end_list)
++void drop_pending_color_wb(const GRT &r) {
++    for (auto &op : pending)
++        if (op->color_wb && op->rt == &r) op->rt_writeback = false;
++}
+ std::vector<BufP> xbuf_free;     // GX thread only
+ std::vector<std::vector<u8>> owas_free;  // GX thread only (PendingXfer::owas, kept for the next ones)
+ std::vector<BufP> disp_free;     // under disp_mtx
+@@ -1738,7 +1800,8 @@ BufP take_buffer(std::vector<BufP> &fl, size_t n) {
+ void drop_displays(u32 paddr, u32 size, bool definite);
+ 
+ void finalize(PendingXfer &op) {
+-    wait_value(op.tl, op.depth_wb ? "depth write-back" : "display transfer", op.depth_wb ? op.rt->addr : op.out_paddr);
++    wait_value(op.tl, op.depth_wb ? "depth write-back" : op.color_wb ? "colour write-back" : "display transfer",
++               op.depth_wb || op.color_wb ? op.rt->addr : op.out_paddr);
+     GRT &r = *op.rt;
+     const u32 nb = rt_bytes(r);
+     thread_local std::vector<u8> was;
+@@ -1752,9 +1815,20 @@ void finalize(PendingXfer &op) {
+             note_game_wrote("vulkan", r.depth ? "depth target" : "colour target", r.addr, nb, game);
+             r.gpu_newer = false;
+             r.synced = false;
++            r.mirror = false;
+         } else {
+             r.hash = h;
++            if (op.color_wb) {  // (still what draws sample, gpu_valid, unless the GPU copy has changed since)
++                bool newer = r.gpu_newer;
++                for (const auto &o : pending)
++                    if (o.get() != &op && o->rt == &r && o->rt_writeback) newer = true;
++                r.mirror = !newer && prompt_writeback(r);
++            }
+         }
++        if (op.color_wb && r.checked >= op.queued + 3 && lists_ended >= op.queued_list + 12 && late_log_once(r.addr, 2))
++            LOG("gpu vulkan: late write-back: colour target %08x (%ux%u) in the game's heap memory landed %llu frames and "
++                "%llu command lists after it was made\n", r.addr, r.w, r.h, (unsigned long long)(r.checked - op.queued),
++                (unsigned long long)(lists_ended - op.queued_list));
+         for (GRT *g : op.restored)  // (made from these bytes before they were in guest memory)
+             if (game) g->synced = false;
+             else if (g->synced) g->hash = hash_mem(pptr(g->addr), rt_bytes(*g));
+@@ -1763,6 +1837,10 @@ void finalize(PendingXfer &op) {
+         retire([b = std::move(op.gbytes)] {});
+         return;
+     }
++    if (op.color_wb) {
++        xbuf_free.push_back(std::move(op.gbytes));
++        return;
++    }
+     op.obytes->invalidate();
+     // (the game was told the transfer was done when it was queued: what it wrote at the output since is its own)
+     test_late_write_delay();
+@@ -1859,6 +1937,8 @@ PendingXfer *defer_depth_writeback(GRT &r) {
+ void restore_from(GRT &c, PendingXfer &op) {
+     const u32 off = c.addr - op.rt->addr;
+     c.synced = true;
++    c.mirror = false;
++    drop_pending_color_wb(c);  // (of the picture this replaces)
+     c.hash = hash_mem(pptr(c.addr), rt_bytes(c));  // (guest memory before the write-back lands: finalize updates it)
+     c.checked = g_frame.load(std::memory_order_relaxed);
+     c.gpu_newer = false;
+@@ -1878,12 +1958,47 @@ inline u32 pix_to_cbuf(u32 pf) {
+ }
+ inline u32 grt_bpp(const GRT &r) { return pixel_bytes(cbuf_to_pixfmt(r.fmt)); }
+ 
+-bool gpu_valid(const GRT &r) {
++// A colour target in the game's heap memory (prompt_writeback) that the GPU changed: its write-back is made on the
++// GPU now and lands in guest memory when the GPU is done, a frame later at most (vk_poll, or as soon as something
++// needs that memory), without waiting for the GPU here: the game draws some of these every frame. Its GPU copy
++// stays the one draws sample (gpu_valid: while this is pending, then as the target's mirror).
++void defer_color_writeback(GRT &r) {
++    drop_pending_color_wb(r);  // (this one holds all an older one does)
++    auto op = std::make_unique<PendingXfer>();
++    op->color_wb = true;
++    op->queued = g_frame.load(std::memory_order_relaxed);
++    op->queued_list = lists_ended;
++    op->rt = &r;
++    op->in_paddr = r.addr;
++    op->gbytes = take_buffer(xbuf_free, rt_bytes(r));
++    VkCommandBuffer cb = new_cb();
++    barrier(cb);
++    encode_guest_color(cb, r, *op->gbytes);
++    op->tl = submit();
++    r.gpu_newer = false;
++    pending.push_back(std::move(op));
++}
++PendingXfer *defer_depth_writeback(GRT &r);
++void heap_write_back(GRT &r) {
++    if (!r.depth) return defer_color_writeback(r);
++    drain_touching(r.addr, rt_bytes(r), nullptr, nullptr);
++    if (guest_kept(r, "vulkan")) defer_depth_writeback(r);
++}
++
++bool gpu_valid(GRT &r) {
+     if (r.depth || !r.synced) return false;
+     if (r.gpu_newer) return true;
+     for (const auto &op : pending)
+         if (op->rt == &r && op->rt_writeback) return true;
+-    return false;
++    if (!r.mirror) return false;
++    // written back on time (prompt_writeback): its GPU copy is still the picture, as it was while the write-back
++    // was left for later, until the game writes that memory (guest memory hashed once a frame, as sync_target)
++    const u64 frame = g_frame.load(std::memory_order_relaxed);
++    if (r.checked != frame) {
++        if (hash_mem(pptr(r.addr), rt_bytes(r)) != r.hash) return r.mirror = r.synced = false;
++        r.checked = frame;
++    }
++    return true;
+ }
+ 
+ // clears an image now (outside a pass)
+@@ -1925,6 +2040,11 @@ void copy_image(const Img &src, const Img &dst, s32 sx, s32 sy, u32 w, u32 h, Vk
+ }
+ 
+ GRT *grow(GRT &old, u32 h) {
++    for (const auto &op : pending)
++        if (op->rt == &old && op->color_wb) {  // (defer_color_writeback's: landed first, they are a frame away at most)
++            drain_touching(old.addr, rt_bytes(old), nullptr, nullptr);
++            break;
++        }
+     for (const auto &op : pending)
+         if (op->rt == &old) return nullptr;
+     GRT &n = get_rt(old.addr, old.w, h, old.fmt, old.depth);
+@@ -1933,6 +2053,8 @@ GRT *grow(GRT &old, u32 h) {
+     copy_image(*old.tex, *n.tex, 0, 0, old.w * S, old.h * S,
+                old.depth ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_COLOR_BIT);
+     n.gpu_newer = old.gpu_newer;
++    n.drawn = old.drawn;
++    n.mirror = old.mirror;  // (what it adds is guest memory's)
+     n.ms_valid = false;
+     n.version++;
+     old.synced = false;
+@@ -1943,7 +2065,7 @@ GRT *grow(GRT &old, u32 h) {
+ GRT &target_for(u32 addr, u32 w, u32 h, u32 fmt, bool depth) {
+     GRT *t = find_view(rts, addr, w, fmt, depth, true);
+     if (t && t->h == h) return *t;
+-    if (t && t->h < h && t->gpu_newer)
++    if (t && t->h < h && (t->gpu_newer || (t->mirror && gpu_valid(*t))))
+         if (GRT *n = grow(*t, h)) return *n;
+     return get_rt(addr, w, h, fmt, depth);
+ }
+@@ -1951,7 +2073,7 @@ GRT &target_for(u32 addr, u32 w, u32 h, u32 fmt, bool depth) {
+ void drop_displays(u32 paddr, u32 size, bool definite);
+ 
+ bool claim(GRT *src, GRT *dst, u32 paddr, u32 size) {
+-    drain_touching(paddr, size);
++    drain_touching(paddr, size, dst, nullptr);  // (dst's own colour write-back: replaced by the one after this copy)
+     return claim_memory(rts, src, dst, paddr, size, [](GRT &r) {
+         if (r.depth) write_back_depth(r);
+         else write_back_color(r);
+@@ -1966,14 +2088,22 @@ GRT *dest_surface(u32 addr, u32 w, u32 h, u32 fmt, GRT *src, u32 bytes) {
+     if (!d) {
+         d = &get_rt(addr, w, h, fmt, false);
+         fill_from_guest(*d);
+-    } else if (d->h < h) {
+-        d = grow(*d, h);
++    } else {
++        // (written back as soon as the copy is made, heap_write_back: what the copy leaves alone must be what guest
++        // memory holds now, the game may have given the block to something else since this target was made)
++        if (prompt_writeback(*d) && !d->gpu_newer) {
++            d->checked = ~0ull;
++            fill_from_guest(*d);
++        }
++        if (d->h < h) d = grow(*d, h);
+     }
+     return d;
+ }
+ 
+ void gpu_wrote(GRT &d, u32 paddr, u32 size) {
++    if (!d.gpu_newer) d.drawn = g_frame.load(std::memory_order_relaxed);
+     d.gpu_newer = true;
++    d.mirror = false;
+     d.ms_valid = false;
+     d.version++;
+     texcache_invalidate(paddr, size);
+@@ -2322,6 +2452,7 @@ void vk_guest_written(u32 paddr, u32 size, bool definite);
+ void vk_guest_prewrite(u32 paddr, u32 size);
+ void vk_writeback_all();
+ void vk_poll();
++bool vk_late_pending();
+ bool vk_texture_copy(u32 in_paddr, u32 out_paddr, u32 size, u32 in_width, u32 in_gap, u32 out_width, u32 out_gap);
+ bool vk_gpu_transfer(u32 in_paddr, u32 out_paddr, u32 in_dims, u32 out_dims, u32 flags);
+ bool vk_surface_for(u32 addr, u32 w, u32 h, u32 fmt);
+@@ -2876,7 +3007,10 @@ void vk_flush(const RTConfig &rt, const MBatch &mb) {
+     const GRT *tall_c = find_view(rts, rt.color_addr, rt.w, rt.color_fmt, false, true);
+     const GRT *tall_d = has_dep ? find_view(rts, rt.depth_addr, rt.w, rt.depth_fmt, true, true) : nullptr;
+     const u32 hc = std::max(rt.h, tall_c ? tall_c->h : 0u), hd = has_dep ? std::max(rt.h, tall_d ? tall_d->h : 0u) : hc;
+-    const u32 H = hc == hd ? hc : rt.h;
++    // (in the game's heap memory: as tall as the game's now, the rows a taller one had are other blocks' by now and
++    // are neither hashed nor written back with it)
++    const bool heap_rt = !lazy_heap_writeback && !eager_writeback && heap_memory(rt.color_addr);
++    const u32 H = hc == hd && !heap_rt ? hc : rt.h;
+     GRT &col = target_for(rt.color_addr, rt.w, H, rt.color_fmt, false);
+     GRT *dep = has_dep ? &target_for(rt.depth_addr, rt.w, H, rt.depth_fmt, true) : nullptr;
+     // (a game that draws a frame into the target it just transferred to the screen does not wait for that transfer;
+@@ -2910,6 +3044,10 @@ void vk_flush(const RTConfig &rt, const MBatch &mb) {
+             vk_guest_read(t.surf_addr, t.w * t.h * pixel_bytes(cbuf_to_pixfmt(t.surf_fmt)));
+             surf_decoded[surf_key(t)] = texcache_get(t.surf_addr, t.w, t.h, t.surf_fmt, 1);
+         }
++    // (written back when this list ends, vk_end_list: the hash it is checked against must be of guest memory as it
++    // is now, not as it was earlier in this frame)
++    if (prompt_writeback(col) && !col.gpu_newer) col.checked = ~0ull;
++    if (dep && prompt_writeback(*dep) && !dep->gpu_newer) dep->checked = ~0ull;
+     LoadAction cla;
+     if (dsrc && std::find(dsrc->restored.begin(), dsrc->restored.end(), &col) == dsrc->restored.end()) {
+         restore_from(col, *dsrc);
+@@ -3074,9 +3212,17 @@ void vk_flush(const RTConfig &rt, const MBatch &mb) {
+     if (g_framegen) fg_record_flush(rt, H, col, dep, cla, dla, mb, preps, ub, uoff);
+     const PassOut po = encode_pass(rt, H, col, dep, cla, dla, preps, us, cbuf, ibuf, cbytes, ibytes, gbytes);
+     const bool wrote_color = po.wrote_color, wrote_depth = po.wrote_depth, restore_c = po.restore_c, restore_d = po.restore_d;
+-    if (wrote_color) col.gpu_newer = true;
++    const u64 frame_now = g_frame.load(std::memory_order_relaxed);
++    if (wrote_color) {
++        if (!col.gpu_newer) col.drawn = frame_now;
++        col.gpu_newer = true;
++        col.mirror = false;
++    }
+     col.version++;
+-    if (dep && wrote_depth) dep->gpu_newer = true;
++    if (dep && wrote_depth) {
++        if (!dep->gpu_newer) dep->drawn = frame_now;
++        dep->gpu_newer = true;
++    }
+     if (g_framegen) fg_after_flush(col, dep);
+     if (eager_writeback) {
+         if (col.gpu_newer) write_back_color(col);
+@@ -3118,6 +3264,28 @@ void vk_poll() {
+     }
+     const u64 done = completed_value();
+     while (!pending.empty() && pending.front()->tl <= done) drain(0);
++    {  // (prompt_writeback) one the GPU has not finished two frames on is waited for: the game frees such memory after
++       // two frames, and it must be in guest memory by then
++        const u64 frame = g_frame.load(std::memory_order_relaxed);
++        for (size_t i = pending.size(); i-- > 0;)
++            if (pending[i]->color_wb && pending[i]->rt_writeback &&
++                (frame >= pending[i]->queued + 2 || lists_ended >= pending[i]->queued_list + 6)) {
++                drain(i);
++                break;
++            }
++    }
++    {  // (prompt_writeback) a picture in the game's heap memory still only on the GPU long after it was drawn: logged
++        static double looked = t;
++        if (t - looked >= 1000) {
++            looked = t;
++            const u64 frame = g_frame.load(std::memory_order_relaxed);
++            for (auto &r : rts)
++                if (r->gpu_newer && heap_memory(r->addr) && !r->own && frame >= r->drawn + 8 && late_log_once(r->addr, 3)) {
++                    LOG("gpu vulkan: %s target %08x (%ux%u) in the game's heap memory: its picture is not in guest memory %llu frames "
++                        "after it was drawn\n", r->depth ? "depth" : "colour", r->addr, r->w, r->h, (unsigned long long)(frame - r->drawn));
++                }
++        }
++    }
+     {  // images vk_display_transfer made that the GPU finished: their buffers can be recycled when replaced
+         std::lock_guard<std::mutex> lk(disp_mtx);
+         for (auto &[addr, d] : displays.by_addr)
+@@ -3125,8 +3293,14 @@ void vk_poll() {
+     }
+ }
+ 
++bool vk_late_pending() { return active && !pending.empty(); }
++
+ void vk_end_list() {
+     if (!active) return;
++    // targets in the game's heap memory go back to it now (prompt_writeback, at land_write_back)
++    for (auto &r : rts)
++        if (r->gpu_newer && prompt_writeback(*r)) heap_write_back(*r);
++    lists_ended++;
+     submit();
+ }
+ 
+@@ -3147,7 +3321,9 @@ void vk_guest_prewrite(u32 paddr, u32 size) {
+             op->rt_writeback = false;
+     drain_touching(paddr, size);
+     for (auto &r : rts) {
+-        if (!r->gpu_newer || !overlaps(r->addr, rt_bytes(*r), paddr, size)) continue;
++        if (!overlaps(r->addr, rt_bytes(*r), paddr, size)) continue;
++        r->mirror = false;
++        if (!r->gpu_newer) continue;
+         if (r->addr >= paddr && r->addr + rt_bytes(*r) <= paddr + size) {
+             r->gpu_newer = false;
+         } else {
+@@ -3286,7 +3462,7 @@ bool vk_texture_copy(u32 in_paddr, u32 out_paddr, u32 size, u32 in_width, u32 in
+     GRT *src = nullptr;
+     u32 row = 0, bpp = 0;
+     for (auto &r : rts) {
+-        if (!gpu_valid(*r) || in_paddr < r->addr || in_paddr >= r->addr + rt_bytes(*r)) continue;
++        if (in_paddr < r->addr || in_paddr >= r->addr + rt_bytes(*r) || !gpu_valid(*r)) continue;
+         const u32 b = grt_bpp(*r), rw = r->w * 8 * b;
+         if ((in_paddr - r->addr) % rw) continue;
+         src = r.get();
+@@ -3307,6 +3483,7 @@ bool vk_texture_copy(u32 in_paddr, u32 out_paddr, u32 size, u32 in_width, u32 in
+     if (!d) return false;
+     copy_image(*src->tex, *d->tex, 0, (s32)(sy0 * S), cols * S, rows * S, VK_IMAGE_ASPECT_COLOR_BIT);
+     gpu_wrote(*d, out_paddr, bytes);
++    if (prompt_writeback(*d)) heap_write_back(*d);
+     return true;
+ }
+ 
+@@ -3322,7 +3499,7 @@ bool vk_gpu_transfer(u32 in_paddr, u32 out_paddr, u32 in_dims, u32 out_dims, u32
+     GRT *src = nullptr;
+     u32 sy0 = 0;
+     for (auto &r : rts) {
+-        if (r->w != in_w || r->fmt != sfmt || !gpu_valid(*r) || in_paddr < r->addr || in_paddr >= r->addr + rt_bytes(*r) ||
++        if (r->w != in_w || r->fmt != sfmt || in_paddr < r->addr || in_paddr >= r->addr + rt_bytes(*r) || !gpu_valid(*r) ||
+             (in_paddr - r->addr) % rw)
+             continue;
+         src = r.get();
+@@ -3344,6 +3521,7 @@ bool vk_gpu_transfer(u32 in_paddr, u32 out_paddr, u32 in_dims, u32 out_dims, u32
+     const u32 q[4] = {hs, vs, flags & 1, in_fmt == 1 || in_fmt == 2 ? 1u : 0u};
+     dispatch(cb, K_XFER, {ki(4, *src->tex), ki(5, *d->tex)}, p, q, out_w * S, out_h * S);
+     gpu_wrote(*d, out_paddr, bytes);
++    if (prompt_writeback(*d)) heap_write_back(*d);
+     return true;
+ }
+ 
+@@ -3711,6 +3889,7 @@ const HwBackend *vulkan_backend() {
+         .guest_prewrite = vk_guest_prewrite,
+         .writeback_all = vk_writeback_all,
+         .poll = vk_poll,
++        .late_pending = vk_late_pending,
+         .texture_copy = vk_texture_copy,
+         .gpu_transfer = vk_gpu_transfer,
+         .surface_for = vk_surface_for,
+diff --git a/runtime/gpu_iface.h b/runtime/gpu_iface.h
+index d2675b7..b520466 100644
+--- a/runtime/gpu_iface.h
++++ b/runtime/gpu_iface.h
+@@ -21,6 +21,9 @@ extern std::atomic<bool> wide_ok;  // the backend in use can do it (Vulkan)
+ extern std::atomic<bool> skip_post;  // the profile's "skippost" holds: full-screen self-filter passes are left out
+ void process_command_list(u32 paddr, u32 size_bytes);
+ void memory_fill(u32 start_paddr, u32 end_paddr, u32 value, u32 control);
++// (GX thread, nothing queued) write-backs the GPU has finished land in guest memory; true while some are still on
++// their way: call again in a few milliseconds
++bool idle_poll();
+ void display_transfer(u32 in_paddr, u32 out_paddr, u32 in_dims, u32 out_dims, u32 flags);
+ void invalidate_memory(u32 paddr, u32 size);
+ void vblank();  // (any thread) a new frame: see gpu/gpu.h
+diff --git a/runtime/services/gsp.cpp b/runtime/services/gsp.cpp
+index 659b24f..33e6f53 100644
+--- a/runtime/services/gsp.cpp
++++ b/runtime/services/gsp.cpp
+@@ -164,13 +164,16 @@ void gsp_frame_boundary() {
+ }
+ 
+ // (GPU thread) executes queued GX commands
+-void gsp_process_gx() {
++bool gsp_process_gx() {
+     for (;;) {
+         std::array<u32, 8> c;
+         u64 tq0 = 0;
+         {
+-            std::lock_guard<std::mutex> lk(gsp.qm);
+-            if (gsp.queue.empty()) return;
++            std::unique_lock<std::mutex> lk(gsp.qm);
++            if (gsp.queue.empty()) {
++                lk.unlock();
++                return gpu::idle_poll();
++            }
+             c = gsp.queue.front();
+             gsp.queue.pop_front();
+             tq0 = gsp.queue_t.front();
+diff --git a/runtime/services/services.h b/runtime/services/services.h
+index 046c952..bcfed49 100644
+--- a/runtime/services/services.h
++++ b/runtime/services/services.h
+@@ -37,7 +37,7 @@ struct FramebufferInfo {
+ FramebufferInfo gsp_framebuffer(int screen);  // what the LCD shows (any thread)
+ void gsp_request_dump();  // the GPU work of the next frame into dump_<frame>/ (for gpu_replay; any thread)
+ void gsp_vblank();                             // (host thread, lock not held) VBlank interrupts
+-void gsp_process_gx();                         // (GPU/host thread) run queued GX commands
++bool gsp_process_gx();                         // (GPU/host thread) run queued GX commands; true: call again soon
+ bool gsp_gx_pending();
+ struct GxStats {
+     u64 cmdlists, gpu_ns, transfers, copies, xfer_ns;
