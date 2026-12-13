@@ -45,6 +45,8 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
   whatever its race or level. Moves you learn stay when you turn it off.
 - **Fuse without requirements** (Esc > Cheats, off by default): any two characters that have an EX Fusion can fuse
   without its level or story requirements. Energy is still needed.
+- **Fixed a freeze on the battle results screen** (the game stopped with one character card still loading). It could
+  happen at random after any battle.
 
 ## 0.4.0
 
