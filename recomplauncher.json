@@ -7,21 +7,23 @@
     {
       "id": "game",
       "label": "Your dump of Dragon Ball Fusions, USA release (.3ds or .cci), decrypted (or with your own boot9.bin next to it).",
-      "formats": [{ "type": "file", "extensions": ["3ds", "cci", "cia"] }]
+      "formats": [{ "type": "file", "extensions": ["3ds", "cci", "cia"] }],
+      "check": { "ids": ["00040000001AA900"] }
     },
     {
       "id": "update",
       "label": "Its 2.2.0 update (.cia). Skip it if your game file already has the update in it.",
       "role": "update",
       "optional": true,
-      "formats": [{ "type": "file", "extensions": ["cia"] }]
+      "formats": [{ "type": "file", "extensions": ["cia"] }],
+      "check": { "ids": ["0004000E001AA900"] }
     }
   ],
   "start": {
-    "program": ["fuseport/fuseport.exe"]
+    "program": ["fuseport/fuseport.exe", "fuseport/fuseport.sh"]
   },
   "prepare": {
-    "program": ["builder/launcher_setup.bat"],
+    "program": ["builder/launcher_setup.bat", "builder/launcher_setup.sh"],
     "label": "Building the game from your copy (once; about 10 minutes)",
     "env": { "FUSEPORT_GAME": "{input:game}", "FUSEPORT_UPDATE": "{input:update}" },
     "done": ["{install}/fuseport/build/built.json"],
@@ -68,6 +70,7 @@
     { "id": "saves", "label": "Saves", "help": "Your save, settings and the game's log.", "open": "saves" }
   ],
   "system": {
-    "windows": { "version": "10", "graphics": { "vulkan": "1.1" } }
+    "windows": { "version": "10", "graphics": { "vulkan": "1.1" } },
+    "linux": { "glibc": "2.35", "graphics": { "vulkan": "1.1" } }
   }
 }

@@ -21,7 +21,7 @@ builds the game from their own dump.
 | Where things go | next to `FuseportBuilder.exe` | next to the AppImage (`FUSEPORT_HOME`); `~/.local/share/fuseport` if that folder cannot be written |
 | Start the game | `fuseport\fuseport.exe` | `fuseport/fuseport.sh` (or `fuseport.desktop`) |
 | Updates | `builder.py --self-update` replaces the release folder | the same; from an AppImage it replaces the AppImage file |
-| Launcher setup step | `builder\launcher_setup.bat` | `builder/launcher_setup.sh` (not in `recomplauncher.json` yet) |
+| Launcher setup step | `builder\launcher_setup.bat` | `builder/launcher_setup.sh` (`recomplauncher.json` at the AppImage root lists both) |
 
 Everything the build does on the player's PC is `builder/builder.py`, the same file on both systems: extract the dump
 (3dsrecomp's `extract.py`, which decrypts with the player's own boot9.bin; on Linux AES comes from the system's

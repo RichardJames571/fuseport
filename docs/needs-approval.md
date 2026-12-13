@@ -11,8 +11,7 @@ Things parked because they need the maintainer's say. Work continues on everythi
   (general but can smear). Which to pursue first is a goal-level choice.
 - **Linux release (see `docs/linux.md`).** Built and checked in a container only (in an Ubuntu 22.04 root,
   `scripts/jammy_root.sh`: glibc 2.35, Python and appimagetool pinned); before publishing it: a real-dump test on a
-  Linux PC and a Steam Deck, and whether `recomplauncher.json` should list a Linux setup (`builder/launcher_setup.sh`)
-  once the launcher's manifest format for several systems is known.
+  Linux PC and a Steam Deck (`recomplauncher.json` now lists the Linux game and setup step too).
 - **Build path in the app.** The runtime keeps its source folder's path (`RECOMP_SOURCE_DIR`) in the executable; the
   Linux release script replaces it with a neutral path, `scripts/build_release.sh` (Windows) does not yet, so the
   Windows `fuseport.exe` holds the path of the folder it was built in.
