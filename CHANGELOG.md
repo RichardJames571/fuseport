@@ -43,6 +43,8 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
   Keyboard, controller and mouse all work. Change it later in the in-game menu (Esc, Game, "Language").
 - **Learn any Special Move** (Esc > Cheats, off by default): your own character can learn and set every Special Move,
   whatever its race or level. Moves you learn stay when you turn it off.
+- **Fuse without requirements** (Esc > Cheats, off by default): any two characters that have an EX Fusion can fuse
+  without its level or story requirements. Energy is still needed.
 
 ## 0.4.0
 
