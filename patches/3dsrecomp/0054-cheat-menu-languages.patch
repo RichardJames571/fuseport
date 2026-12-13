@@ -1,0 +1,46 @@
+diff --git a/runtime/lang.cpp b/runtime/lang.cpp
+index d702169..30c0517 100644
+--- a/runtime/lang.cpp
++++ b/runtime/lang.cpp
+@@ -536,6 +536,25 @@ const Entry kTable[] = {
+      "3DS può contenere.",
+      "Las monedas de la consola, que se gastan en la máquina de aprendizaje de movimientos especiales, puestas al "
+      "máximo que admite una 3DS."},
++    {"Learn any Special Move", "Apprendre tout Coup spécial", "Jeden Spezial-Move lernen",
++     "Apprendi qualsiasi mossa speciale", "Aprender cualquier movimiento especial"},
++    {"Your own character can learn and set every Special Move, whatever its race or level.",
++     "Votre propre personnage peut apprendre et équiper tous les Coups spéciaux, quels que soient sa race et son "
++     "niveau.",
++     "Dein eigener Charakter kann jeden Spezial-Move lernen und ausrüsten, unabhängig von Spezies und Stufe.",
++     "Il personaggio che hai creato può imparare e impostare ogni mossa speciale, a prescindere da razza e livello.",
++     "Tu personaje puede aprender y equipar todos los movimientos especiales, sea cual sea su raza o nivel."},
++    {"Fuse without requirements", "Fusion sans conditions", "Fusion ohne Voraussetzungen", "Fusion senza requisiti",
++     "Fusión sin requisitos"},
++    {"Any two characters with an EX Fusion can fuse: no level or story requirement. Energy is still needed.",
++     "Deux personnages ayant une Fusion EX peuvent fusionner, sans condition de niveau ni d'avancée dans l'histoire. "
++     "L'Énergie reste nécessaire.",
++     "Jedes Charakterpaar mit EX-Fusion kann ohne Stufen- oder Story-Voraussetzung fusionieren. Energiekosten fallen "
++     "weiterhin an.",
++     "Ogni coppia di personaggi con una Fusion EX può fondersi senza requisiti di livello o di storia. L'energia serve "
++     "comunque.",
++     "Cualquier pareja de personajes con Fusión EX puede fusionarse sin requisitos de nivel ni de historia. Sigue "
++     "haciendo falta energía."},
+     // ---- Advanced
+     {"Texture filtering", "Filtrage des textures", "Texturfilterung", "Filtro delle texture", "Filtrado de texturas"},
+     {"%d× anisotropic", "%d× anisotrope", "%d× anisotrop", "%d× anisotropico", "%d× anisotrópico"},
+diff --git a/runtime/settings.cpp b/runtime/settings.cpp
+index 711f15a..94c1fc5 100644
+--- a/runtime/settings.cpp
++++ b/runtime/settings.cpp
+@@ -112,8 +112,9 @@ void settings_save() {
+       << "\npip_size=" << s.pip_size << "\nauto_focus=" << s.auto_focus << "\nhud=" << s.hud
+       << "\ntex_filter=" << s.tex_filter << "\ntexture_pack=" << s.texture_pack << "\npack_ui=" << s.pack_ui << "\nfps60=" << s.fps60 << "\noutlines=" << s.outlines << "\nwidescreen=" << s.widescreen << "\nsmooth_motion=" << s.smooth << "\nitem_stacks=" << s.stack_items << "\naim_speed=" << s.aim_speed << "\nflight_speed=" << s.flight_speed << "\nskip_intro=" << s.skip_intro << "\nswords=" << s.swords << "\nclassic_layout=" << s.classic_layout
+       << "\nfree_camera=" << s.free_camera << "\ncamera_invert_y=" << s.camera_invert_y
+-      << "\npad_prompts=" << s.pad_prompts << "\ngame_language=" << s.game_language
+-      << "\ncheats_on=" << s.cheats_on << "\n";
++      << "\npad_prompts=" << s.pad_prompts << "\ngame_language=" << s.game_language << "\n";
++    // (only while a remembered cheat is on: a settings file of a player who never used one stays as it was)
++    if (!s.cheats_on.empty()) f << "cheats_on=" << s.cheats_on << "\n";
+ }
+ 
+ // ---- saves
