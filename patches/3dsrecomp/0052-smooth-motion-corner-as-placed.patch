@@ -1,0 +1,59 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index a7fb185..a050f20 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -1710,7 +1710,18 @@ static int present(int gen = -1, SDL_Texture *top_over = nullptr) {
+     }
+     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+     SDL_RenderClear(renderer);
+-    if (gen < 0) place_screens();  // (an in-between picture: as the frame before it was placed; fades step per frame)
++    // (an in-between picture: as the frame before it was placed, fades step per frame; and with the corner picture
++    // the profile had then: the minimap's disc or the pieces, else the placed corner showed the plain bottom screen)
++    static profile::MapArea placed_mm;
++    static std::vector<profile::Piece> placed_pieces;
++    static bool placed_pieces_on, placed_pieces_recent;
++    if (gen < 0) {
++        place_screens();
++        placed_mm = profile::minimap();
++        placed_pieces_on = profile::pieces_on();
++        placed_pieces_recent = profile::pieces_recent();
++        if (placed_pieces_on) placed_pieces = profile::pieces();
++    }
+     const Placement &pl = placement;
+     const float f = present_factor();
+     gpu::set_key_black_bottom(onescreen::active());
+@@ -1728,13 +1739,13 @@ static int present(int gen = -1, SDL_Texture *top_over = nullptr) {
+         // (the full-screen map without one-screen play: over the top screen, the corner picture not drawn under it)
+         if (corner && onescreen::overlay_open() && !onescreen::active()) return;
+         // pieces just went: the corner would show the whole bottom screen until the layout catches up
+-        if (corner && screen == 1 && profile::pieces_recent() && !pip_hover) return;
+-        if (corner && screen == 1 && profile::pieces_on() && !pip_hover) {
++        if (corner && screen == 1 && placed_pieces_recent && !pip_hover) return;
++        if (corner && screen == 1 && placed_pieces_on && !pip_hover) {
+             // the profile's pieces of the bottom screen, over the top one
+             const SDL_FRect &tp = top53;
+             const float k = tp.w / 400.0f, tw = (float)t->w / 320.0f, th = (float)t->h / 240.0f;
+             set_filter(t, tp.w * f * 320 / 400, t->w);
+-            for (const profile::Piece &pc : profile::pieces()) {
++            for (const profile::Piece &pc : placed_pieces) {
+                 if (!pc.on) continue;
+                 const float dw = pc.dw * k, dh = dw * pc.sh / pc.sw;
+                 // (widescreen: a piece by an edge moves out with the game's own, see profile::wide_shift)
+@@ -1775,7 +1786,7 @@ static int present(int gen = -1, SDL_Texture *top_over = nullptr) {
+             }
+             return;
+         }
+-        if (const profile::MapArea &mm = profile::minimap(); corner && screen == 1 && mm.w > 0 && !pip_hover) {
++        if (const profile::MapArea &mm = placed_mm; corner && screen == 1 && mm.w > 0 && !pip_hover) {
+             // the profile's minimap: a disc of the bottom screen, as tall as the corner picture, at its outer side
+             const float rad = d.h / 2, cx = d.x + d.w - rad, cy = d.y + rad, ring = std::max(1.5f, rad * 0.035f);
+             const int kSeg = 72;
+@@ -1848,7 +1859,7 @@ static int present(int gen = -1, SDL_Texture *top_over = nullptr) {
+     const bool bottom_seen = window2 || (pl.bottom.w && (pl.pip != 1 || pl.alpha > 0.5f));
+     if (pl.top.w && pl.pip != 0 && (g_settings.hud == 2 || (g_settings.hud == 1 && !bottom_seen))) hud::draw(renderer, top53);
+     if (!menu::is_open()) {  // (pictures over the bottom screen only where it is drawn: not a faded or pieces-only corner)
+-        const bool hidden = pl.pip == 1 && (pl.alpha <= 0.5f || profile::pieces_on() || profile::pieces_recent());
++        const bool hidden = pl.pip == 1 && (pl.alpha <= 0.5f || placed_pieces_on || placed_pieces_recent);
+         hud::draw_images(renderer, top53, hidden ? SDL_FRect{} : pl.bottom);
+     }
+     onescreen::draw(renderer, t_bottom, f);
