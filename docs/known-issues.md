@@ -3,7 +3,7 @@
 Everything here is experimental. These are the known gaps of the current build; fixes land as they are made.
 If you run into something that isn't listed, please report it on the [Issues page](https://github.com/RichardJames571/fuseport/issues).
 
-## Fixed in the next version
+## Fixed in 0.5.2
 
 - The battle menu buttons (Melee / Ki Blasts / Special Move) could vanish for the rest of a fight after using the
   team key (L1 / LB / C) at a turn change.
