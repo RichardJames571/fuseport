@@ -2,6 +2,11 @@
 
 Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
+## Unreleased
+
+- **Fixed the battle menu buttons vanishing for the rest of a fight** after using the team key (L1 / LB / C) at a turn change.
+- **Closed the last rare case of the battle results-screen freeze.**
+
 ## 0.5.1
 
 - **RecompLauncher:** the launcher was ignoring fuseport's setup file, so Easy Setup, the settings in the launcher and
