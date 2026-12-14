@@ -289,7 +289,8 @@ value smove = runtime uitop5
 # mission banner with the Ultra Gauges and both teams' lists) are loaded for the top screen instead, then their parts
 # are moved so they frame the fight: the gauges and the banner small along the top, the radar in the
 # top right corner, your team in the bottom left corner and the other team in the bottom right, nothing in the middle.
-# They stand aside before the fight starts (phases 0-2), for special moves (7) and fusions (10-13), the results (20)
+# They stand aside before the fight starts (phases 0-2), for special moves (7), a Zenkai Attack's "Ki Strength" part
+# (16: its own bar, hit circles and timer run along the top and bottom) and fusions (10-13), the results (20)
 # and the pause menu (drawn by the game on the top screen, rules with its uitop rules). The radar (and the
 # team key's prompt under it) also stands aside during an attack's own scenes (14-15: the dash and the hit ring, 18: the
 # close-up, where the game puts the target's health bar in the top right corner).
@@ -336,9 +337,9 @@ uinode btl_map_b.bl Picture_map_back01 -409.5 252 2.4 2.45 when teamkey == 1
 # that the enemies' list fits under it)
 uinode btl_map_b.bl Picture_map 20.7 15.1 0.56 when teamkey == 1
 uinode btl_map_b.bl Null_icon 20.7 15.1 0.7 when teamkey == 1
-uitop 0x3fd2e4 btl_map_b.bl 372 14 0.42 hide when bobj >= 0x14000000 and bphase < 3 or bobj >= 0x14000000 and bphase == 14 or bobj >= 0x14000000 and bphase == 15 or bobj >= 0x14000000 and bphase == 18 or bobj >= 0x14000000 and bphase == 7 or bobj >= 0x14000000 and bphase == 10 or bobj >= 0x14000000 and bphase == 11 or bobj >= 0x14000000 and bphase == 12 or bobj >= 0x14000000 and bphase == 13 or bobj >= 0x14000000 and bphase == 20 or pmenu == 1 or bobj < 0x14000000 and amenu == 0 and smove == 0 and teamkey == 0
+uitop 0x3fd2e4 btl_map_b.bl 372 14 0.42 hide when bobj >= 0x14000000 and bphase < 3 or bobj >= 0x14000000 and bphase == 14 or bobj >= 0x14000000 and bphase == 16 or bobj >= 0x14000000 and bphase == 15 or bobj >= 0x14000000 and bphase == 18 or bobj >= 0x14000000 and bphase == 7 or bobj >= 0x14000000 and bphase == 10 or bobj >= 0x14000000 and bphase == 11 or bobj >= 0x14000000 and bphase == 12 or bobj >= 0x14000000 and bphase == 13 or bobj >= 0x14000000 and bphase == 20 or pmenu == 1 or bobj < 0x14000000 and amenu == 0 and smove == 0 and teamkey == 0
 uihide btl_map_b.bl Null_map_shadow   # the radar's corner shading: square, so it showed as a dark box beside the round radar
-uitop 0x3fd2e4 btl_order_b.bl 200 120 1 hide when bobj >= 0x14000000 and bphase < 3 or bobj >= 0x14000000 and bphase == 7 or bobj >= 0x14000000 and bphase == 10 or bobj >= 0x14000000 and bphase == 11 or bobj >= 0x14000000 and bphase == 12 or bobj >= 0x14000000 and bphase == 13 or bobj >= 0x14000000 and bphase == 20 or pmenu == 1 or bobj < 0x14000000 and amenu == 0 and smove == 0 and teamkey == 0
+uitop 0x3fd2e4 btl_order_b.bl 200 120 1 hide when bobj >= 0x14000000 and bphase < 3 or bobj >= 0x14000000 and bphase == 7 or bobj >= 0x14000000 and bphase == 16 or bobj >= 0x14000000 and bphase == 10 or bobj >= 0x14000000 and bphase == 11 or bobj >= 0x14000000 and bphase == 12 or bobj >= 0x14000000 and bphase == 13 or bobj >= 0x14000000 and bphase == 20 or pmenu == 1 or bobj < 0x14000000 and amenu == 0 and smove == 0 and teamkey == 0
 # both teams' lists: out of sight below the screen, shown big at the sides while the team key is held (C, or a
 # gamepad's left shoulder: LB / L1; ZL on Nintendo pads): five rows each from y 38 to 167, under the radar (made
 # smaller then) and above the turn-order bar's character bubbles (from y 170), their outer edges at x 20 and 380
