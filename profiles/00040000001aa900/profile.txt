@@ -46,6 +46,8 @@ value shop = runtime uitop32
 value shopl = runtime uitop35
 value gasha = runtime uitop38
 value gres = runtime uitop40
+# (the machine's help line, gasya_l2_b: up with the lists, but not hidden while a message is, as the lists are)
+value gasl = runtime uitop39
 value tedit = runtime uitop42
 value teditb = runtime uitop43
 value tsw = runtime uitop44
@@ -80,7 +82,8 @@ value rb02 = runtime uitop121   # RESULTS-NATIVE
 value rbat = u32 0x6fbcdc   # RESULTS-NATIVE
 focus top when world == 9 and tips == 1
 # the Special Move Learning Machine (rules with its uitop rules), also while its result is up
-focus top when world == 9 and gasha == 1 or world == 9 and gres == 1
+# (also while its lists stand aside for a message: the help line, "gasl", is up then)
+focus top when world == 9 and gasha == 1 or world == 9 and gasl == 1 or world == 9 and gres == 1
 # Team Edit and its Switch Chara. page (rules with their uitop rules)
 focus top when world == 9 and tedit == 1 or world == 9 and teditb == 1 or world == 9 and tsw == 1
 # the game's notices ("<name> has become your ally!", "You can now buy new clothing!", a Time Rift's story; rules at
@@ -175,6 +178,28 @@ focus top when world == 9 and wroom == 1 or world == 9 and wlocal == 1
 value sortr = runtime uitop132
 value qrb = runtime uitop133
 focus top when sortr == 1 or qrb == 1
+# The DLC page (dlc_t top, dlc_l2_b / dlc_b bottom: "dlcp"), the team cost limit page ("Team cost limit exceeded.":
+# team_limit_l2_b / team_limit_b, "tlim") and the multiplayer battle lobby pages (net_leaderselect "nlsel", wifi_request
+# "nreq", net_entry "nent", net_retry "nrtry", net_result "nres", net_ready "nrdy", net_stageselect "nstg",
+# net_top_wifi "nwifi", net_top_gp "ngp", net_top_gp_info "ngpi"; each its _l2_b and _b): drawn by the game on the top
+# screen (uitop rules at the end of the uitop rules, uitop134-159): the top screen alone, in the front end and in the
+# game world.
+value dlcp = runtime uitop135
+value dlcp2 = runtime uitop136
+value tlim = runtime uitop137
+value tlim2 = runtime uitop138
+value nlsel = runtime uitop140
+value nreq = runtime uitop142
+value nent = runtime uitop144
+value nrtry = runtime uitop146
+value nres = runtime uitop148
+value nrdy = runtime uitop150
+value nstg = runtime uitop152
+value nwifi = runtime uitop154
+value ngp = runtime uitop156
+value ngpi = runtime uitop158
+focus top when dlcp == 1 or dlcp2 == 1 or tlim == 1 or tlim2 == 1 or nlsel == 1 or nreq == 1 or nent == 1 or nrtry == 1 or nres == 1
+focus top when nrdy == 1 or nstg == 1 or nwifi == 1 or ngp == 1 or ngpi == 1
 # front end (menus, character creation): both screens side by side, so the character being made stays in view
 pip 50 side when mode == 1 and world != 9
 focus both when mode == 1 and world != 9
@@ -730,7 +755,7 @@ uinode charamake_cos_t.bl Null_model_char -25 0 when shop == 1 or shopl == 1
 # 227-381), y 63-191: "Spend Energy" y ~59-67, its rows y 71-92 and 94-115, "Spend Play Coins" y ~132-139, its rows
 # 137-158 and 159-181 (frames to 191), above Play Coins (191) and right of the energy bars (209).
 # Row text at 0.7.
-uitop 0x3fd2e4 gasya_b.bl 306.5 112 0.7 hide when gres == 1
+uitop 0x3fd2e4 gasya_b.bl 306.5 112 0.7 hide when gres == 1 or smsg == 1 or anote == 1
 uitop 0x3fd2e4 gasya_l2_b.bl 306.5 112 0.7 hide when gres == 1
 # the bottom screen's dragon window (3D models) and its heading's star burst are not drawn (the heading text itself
 # is hidden by the game here; only the help line shows)
@@ -752,9 +777,19 @@ image ui/back_label.png at 362.4 216.2 20 when gasha == 1 and smsg == 0 and sort
 # shown ("gres"); the game draws it where it always does.
 uitop 0x3fd2e4 gasya02_t.bl keep
 # (The machine's first-time talk -- "This is a super cool machine my mom built..." -- is msg_com02_left01_tb loaded
-# for the bottom screen: the existing rule 13 already brings it to the top screen, x 56-343, y 155-238, over the
-# lower rows and the energy list while it is up. A speaker on the right uses msg_com02_right01_tb, which no rule moves
-# yet: see the optional rule below.)
+# for the bottom screen: rule 13 brings it to the top screen. A speaker on the right uses msg_com02_right01_tb, which
+# no rule moves yet: see the optional rule below.)
+# In the machine the box no longer covers the energy rows: it goes above them, under the title, right of "Current
+# Energy", where the lists were (they stand aside while a message or a notice is up, rule above, as the dragon's
+# wishes do for its question; the help line too, below). Its bar (338x98 at -51,83 of PartRoot_0) at 0.7 (PartRoot_0
+# at 0.8235 of the box's 0.85): 237 wide, x 163-400, y 42-110, the speaker's name at ~31-39 (under the title, y 8-34),
+# above the Red Energy bar (from y 116) and right of the "Current Energy" heading (x 9-125). Its question ("Spend 1
+# Play Coins for every 1 Special Move learned?") has its Yes / No in the Save menu's list (msg_button_select02_b,
+# "smenu": two buttons, Yes from y ~103, against the box): its list (List_0, at 113,-36 of the list's 0.62) moved to
+# 113,-15: Yes and No (x ~270-390) under the box, over the empty right-hand column.
+uinode msg_com02_left01_tb.bl PartRoot_0 86.94 -127.17 0.8235 when gasl == 1
+uinode msg_button_select02_b.bl List_0 113 -15 when gasl == 1 and smenu == 1
+uinode gasya_l2_b.bl Null_0 -111.4 2000 when gasl == 1 and smsg == 1 or gasl == 1 and anote == 1
 # after a battle, the EXP screens (bottom) over the victory pose (top): header top left, the team's cards bottom right,
 # the reserve bar under them, Next / Skip top right. Told by the red star corner of the bottom screen, while the top
 # one is not the Results card (that one is laid out below).
@@ -864,6 +899,13 @@ image ui/back_label.png at 35 217.5 27.6 when loc == 1 and smsg == 0
 uitop 0x3fd2e4 location_t.bl keep
 uinode location_t.bl Null_0 -82 -8 0.6 when loc == 1
 uinode location_t.bl Part_eventlist_text_parts01 -82 77 0.6 when loc == 1
+# its black bar (Picture_0, the name's parent) across the whole screen as on the 3DS (x 1.68: 400 x 0.6 x 1.68 = 403,
+# centred at x 200: 136.7 right of the bar's centre 118 in its 0.6 units), y 191-203 as before: below the list (to
+# 161), above Back (206) and Confirm (216). At 240 wide it ended in mid-screen at x 238, which showed as a cut-off black
+# strip whenever the entry has no picture ("???", not yet found). The name keeps its size and its place under the
+# card (Text_0 x 1/1.68 = 0.595 of the wider bar; at -81.3: 0.6 x 1.68 x -81.3 = -82 from the bar's centre = x 118).
+uinode location_t.bl Picture_0 136.7 0 1.68 1 when loc == 1
+uinode location_t.bl Text_0 -81.3 -3 0.595 1 when loc == 1
 # Changing Room: one screen, laid out as the Clothing Shop (same top layout, same places). The top screen keeps its
 # own picture ("Changing Room" top left, "Rotate Chara." top right, the character in the middle on the blue backdrop);
 # the bottom screen's lists (the four parts, then the outfits, then the colours) go in the right half under "Rotate
@@ -953,6 +995,14 @@ uinode loading_tipslist_l2_b.bl Text_help_0 116.9 0 0.85
 uitop 0x3fd2e4 loading_t.bl keep
 uinode loading_t.bl Part_window_obi01 0 -52 0.7 when tips == 1
 uinode loading_t.bl Null_window 0 -52 0.7 when tips == 1
+# its dragon ball, "Tips" label and heading 59-60 units right (inside Null_window, so x 0.7 on screen): the ball
+# (54 wide) at screen x ~114-152, y ~14-52, clear of the page's "Tips List" title (x ~10-107, y ~10-31), which it
+# covered as "Tips Li_t" at its own place (x ~72-110); the label on the ball's right half as before, the heading
+# (190 wide box) from x ~175 to at most ~308 on the band's top line as before (its y and the ball's set by eye: the
+# game's own drawn y is a few units off the layout's), inside the window (~82-318), clear of the small ball (y ~84-110)
+uinode loading_t.bl Picture_dragonball01 -96 -51 when tips == 1
+uinode loading_t.bl Text_midasi01 -65 -59 when tips == 1
+uinode loading_t.bl Text_midasi02 60 -61 when tips == 1
 # Special Move learning (after a battle, page afb7f36d: learn03_t top, learn_l2_b + learn_b bottom): one screen, laid
 # out as the Spec. Move List. The top screen's Teachable Characters panel is already the left panel (learn03_t rules
 # there); the bottom screen's title ("Choose a Special Move to learn", x ~59-309, y ~10-24), description bar
@@ -1566,16 +1616,36 @@ uinode msg_com01_tb.bl Window_0 0 2000 when ngpart == 0
 # (x 376-394, y 185-199)
 uinode msg_com01_tb.bl Button_0 0 40 1.0833 when ngpart == 0
 uinode msg_com01_tb.bl Part_cursor02 284.6 80 when ngpart == 0
-# A recruit (the Allies card, zukan_t, up: "zres"): the card's name band (y 46-72), its panel (y 85 on) and the
-# character's model (x ~270-370, head from y ~30) leave a strip between the "Allies" title (x 0-75) and the model:
-# the two lines at 0.75 centred at 172,23 (x ~107-240, y 5-43), the star after the second line (x 238-262)
+# On the pages below the notice keeps its own window as a small card behind the text (as the new-game name notice
+# does), so that it reads over a busy page: Window_0 (a dark card, turned, yellow stripes along two sides; about 600 x
+# 560 across at full size, its middle under the text) scaled with Button_0's text, its Dragon Ball (kazari02) out of
+# sight. (The window cannot be squeezed into a flat box: its stripes cross it.)
+# Any page with the character card (zukan_t, up: "zres"): the card's name band (y 46-72), its panel (y 85 on) and the
+# character's model (x ~270-370, head from y ~30) leave a strip between the title (x 0-75) and the model: the two
+# lines at 0.75 centred at 172,23 (x ~107-240, y 5-43), the star after the second line (x 238-262), no card
 uinode msg_com01_tb.bl Button_0 -46.67 -155 1.25 when zres == 1 and ngpart == 0
 uinode msg_com01_tb.bl Part_cursor02 104 13 when zres == 1 and ngpart == 0
+# A recruit ("<name> has become your ally!": the Allies card, zukan_t, up with none of its other pages' layouts: the
+# Character List, Team Members, Team Edit, Switch Chara., the Fusion pages, Special Move learning / replacing /
+# Teachable Characters, the partner choice): the two lines at 0.75 centred at 130,157, over the card's panel (x 0-257,
+# y 85-230; the notice is up until A), the card at 0.34 (~ x 30-230, y 75-240), right of the screen's edge and left of
+# the character's model (x ~270-370); the star after the second line (x ~200-215)
+uinode msg_com01_tb.bl Button_0 -116.67 68.33 1.25 when zres == 1 and ngpart == 0 and charlist == 0 and team == 0 and tsw == 0 and tedit == 0 and teditb == 0 and fav == 0 and ffu == 0 and fund == 0 and sfu == 0 and repl == 0 and lsel == 0 and psel == 0 and learnl == 0 and learnb == 0
+uinode msg_com01_tb.bl Window_0 0 0 0.453 0.453 when zres == 1 and ngpart == 0 and charlist == 0 and team == 0 and tsw == 0 and tedit == 0 and teditb == 0 and fav == 0 and ffu == 0 and fund == 0 and sfu == 0 and repl == 0 and lsel == 0 and psel == 0 and learnl == 0 and learnb == 0
 # The Additional Clothing Shop (charamake_cos_t up): the right-hand column beside the player, where the shop's
-# lists go (x 239-389, y 43-139): the line at 0.6 centred at 322,95 (x ~247-396), the star under its right end
+# lists go: the line at 0.55 centred at 305,128 (x ~237-373), the star under its right end, the card at 0.28
+# (~ x 215-395, y 56-221: under the title, right of the player)
 value ccos = runtime uitop37
-uinode msg_com01_tb.bl Button_0 203.33 -35 1 when ccos == 1 and ngpart == 0
+uinode msg_com01_tb.bl Button_0 175 20 0.9167 when ccos == 1 and ngpart == 0
 uinode msg_com01_tb.bl Part_cursor02 116 26 when ccos == 1 and ngpart == 0
+uinode msg_com01_tb.bl Window_0 0 0 0.509 0.509 when ccos == 1 and ngpart == 0
+# The Special Move Learning Machine ("gasl": e.g. "Thanks to leveling up, you've unlocked a more powerful Special
+# Move!"): in place of its lists (they stand aside, see its rules), as its talk box, not over the energy rows: the lines at 0.55
+# centred at 305,118, the star under the last line's end, the card at 0.30 (~ x 215-400, right of the energy bars)
+uinode msg_com01_tb.bl Button_0 175 3.33 0.9167 when gasl == 1 and ngpart == 0
+uinode msg_com01_tb.bl Part_cursor02 100 40 when gasl == 1 and ngpart == 0
+uinode msg_com01_tb.bl Window_0 0 0 0.545 0.545 when gasl == 1 and ngpart == 0
+uinode msg_com01_tb.bl Picture_msg_com01_kazari02 -146 2000 when zres == 1 and ngpart == 0 and charlist == 0 and team == 0 and tsw == 0 and tedit == 0 and teditb == 0 and fav == 0 and ffu == 0 and fund == 0 and sfu == 0 and repl == 0 and lsel == 0 and psel == 0 and learnl == 0 and learnb == 0 or ccos == 1 and ngpart == 0 or gasl == 1 and ngpart == 0
 # Barrier unlocking (flying up to a sky barrier, or a Time Rift's: barrier_t's name band top left (x 0-216, y 14-40),
 # Energy Needed list left (to y ~170), Current Energy list bottom right (from x ~316, y ~145), the player in the
 # middle, x ~170-230, y ~110-220): one screen. The bottom screen's orb ("UNLOCK BARRIER!" or "NOT ENOUGH ENERGY", its
@@ -1657,6 +1727,101 @@ uitop 0x3fd2e4 narrow_b.bl 200 120 1
 uitop 0x3fd2e4 qrcode_b.bl 200 120 1
 uinode qrcode_b.bl Part_button_back01 0 -203
 image ui/back_label.png at 35 14.5 27.6 when qrb == 1 and smsg == 0
+# The DLC page, the team cost limit page and the multiplayer battle lobby pages (values dlcp ... ngpi, with the focus
+# rules): one screen, laid out as Sort Refine and the Multiplayer Room. Each page's bottom layouts on the top screen.
+# DLC: its list page full size in place of the top screen's notice window (dlc_t's window and text not drawn; its own
+# heading kept), as Sort Refine. Team cost limit: full size (not seen in a test: its page needs a multiplayer team).
+uitop 0x3fd2e4 dlc_t.bl keep
+uitop 0x3fd2e4 dlc_l2_b.bl 200 120 1
+uitop 0x3fd2e4 dlc_b.bl 200 120 1
+uitop 0x3fd2e4 team_limit_l2_b.bl 200 120 1
+uitop 0x3fd2e4 team_limit_b.bl 200 120 1
+uitop 0x3fd2e4 net_leaderselect_l2_b.bl 200 120 1
+uitop 0x3fd2e4 net_leaderselect_b.bl 200 120 1
+uitop 0x3fd2e4 wifi_request_l2_b.bl 200 120 1
+uitop 0x3fd2e4 wifi_request_b.bl 200 120 1
+uitop 0x3fd2e4 net_entry_l2_b.bl 200 120 1
+uitop 0x3fd2e4 net_entry_b.bl 200 120 1
+uitop 0x3fd2e4 net_retry_l2_b.bl 200 120 1
+uitop 0x3fd2e4 net_retry_b.bl 200 120 1
+uitop 0x3fd2e4 net_result_l2_b.bl 200 120 1
+uitop 0x3fd2e4 net_result_b.bl 200 120 1
+uitop 0x3fd2e4 net_ready_l2_b.bl 200 120 1
+uitop 0x3fd2e4 net_ready_b.bl 200 120 1
+uitop 0x3fd2e4 net_stageselect_l2_b.bl 200 120 1
+uitop 0x3fd2e4 net_stageselect_b.bl 200 120 1
+uitop 0x3fd2e4 net_top_wifi_l2_b.bl 200 120 1
+uitop 0x3fd2e4 net_top_wifi_b.bl 200 120 1
+uitop 0x3fd2e4 net_top_gp_l2_b.bl 200 120 1
+uitop 0x3fd2e4 net_top_gp_b.bl 200 120 1
+uitop 0x3fd2e4 net_top_gp_info_l2_b.bl 200 120 1
+uitop 0x3fd2e4 net_top_gp_info_b.bl 200 120 1
+uihide dlc_t.bl Null_window01 Null_window02
+# Select Opponent, Fight Requests, Rematch Menu, Results: as the Multiplayer Room. The player's card (Rematch and
+# Results show the other player's, profile_card02_t, instead) at 0.58 on the left (x 0-232, y 54-194), the page's
+# heading top left, its list (or Fight Requests' Stage Select row and OK) at 0.64 on the right (x ~240-390), the help
+# line along the bottom from x 68 (Results has none), Back bottom left with "Back" beside it (Rematch and Results have
+# no Back: Results has A Next bottom right).
+uinode profile_card01_t.bl Part_profile_card_parts01 -84 4 0.58 when nlsel == 1 or nreq == 1 or nrtry == 1 or nres == 1
+uinode profile_card01_t.bl Picture_black01 0 2000 when nlsel == 1 or nreq == 1 or nrtry == 1 or nres == 1
+uinode profile_card01_t.bl HorizontalBar_charaname 79 -60 0.9 when nlsel == 1 or nreq == 1 or nrtry == 1 or nres == 1
+uinode profile_card01_t.bl Window_status01_window01 -2 32 0.9 1 when nlsel == 1 or nreq == 1 or nrtry == 1 or nres == 1
+uinode profile_card01_t.bl Null_model 88.3 0 when nlsel == 1 or nreq == 1 or nrtry == 1 or nres == 1
+uinode profile_card02_t.bl PartRoot_0 -84 4 0.58 when nrtry == 1 or nres == 1
+uinode profile_card02_t.bl Picture_black01 0 2000 when nrtry == 1 or nres == 1
+uinode profile_card02_t.bl Null_model -88.3 0 when nrtry == 1 or nres == 1
+uihide net_leaderselect_l2_b.bl Picture_midasi_back02 Picture_midasi_back03
+uihide wifi_request_l2_b.bl Picture_midasi_back02 Picture_midasi_back03
+uihide net_retry_l2_b.bl Picture_midasi_back02 Picture_midasi_back03
+uihide net_result_l2_b.bl Picture_midasi_back02 Picture_midasi_back03
+uinode net_leaderselect_b.bl List_0 115 4 0.64
+uinode net_retry_b.bl List_0 115 4 0.64
+uinode wifi_request_b.bl Null_button 115 -20 0.64
+uinode wifi_request_b.bl Part_button_decide01 33.4 -50.4 0.64
+uinode net_result_b.bl HorizontalBar_obi02 115 -42 0.64
+uinode net_result_b.bl List_0 115 14 0.64
+# Online Multiplayer (net_top_wifi): the week's ranking (net_ranking_t, top) at 0.58 on the left as the card (its
+# screen-edge black frame not drawn: at that size a black box round it), the list at 0.64 on the right. Ziku-kan Quest
+# (net_top_gp): its list at 0.64 on the right of the map picture. Stage Select: the list at 0.64 on the left (x ~25-174,
+# y ~69-171), beside the stage's map; the page's line ("Opponent selecting stage now...") under the top screen's
+# heading. Battle Preparations (net_ready) and Details (net_top_gp_info): full size, as the game has them.
+uitop 0x3fd2e4 net_ranking_t.bl keep
+uitop 0x3fd2e4 midasi01_tb.bl keep only when world == 9 and bptr == 0
+uinode net_ranking_t.bl Null_2d -84 4 0.58 when nwifi == 1
+uinode net_ranking_t.bl Window_frame_black 0 2000 when nwifi == 1
+uinode net_top_wifi_b.bl List_0 115 4 0.64
+uinode net_top_gp_b.bl List_0 115 4 0.64
+uinode net_stageselect_b.bl List_0 -100 0 0.64
+uinode net_stageselect_l2_b.bl Part_midasi01 0 24
+uinode net_leaderselect_l2_b.bl HorizontalBar_help01_back01 92 100 0.8
+uinode net_leaderselect_l2_b.bl Picture_mokuteki01_icon02 -262 0
+uinode net_leaderselect_l2_b.bl Text_help01_body -81.5 -2
+uinode wifi_request_l2_b.bl HorizontalBar_help01_back01 92 100 0.8
+uinode wifi_request_l2_b.bl Picture_mokuteki01_icon02 -262 0
+uinode wifi_request_l2_b.bl Text_help01_body -81.5 -2
+uinode net_retry_l2_b.bl HorizontalBar_help01_back01 92 100 0.8
+uinode net_retry_l2_b.bl Picture_mokuteki01_icon02 -262 0
+uinode net_retry_l2_b.bl Text_help01_body -81.5 -2
+uinode net_top_wifi_l2_b.bl HorizontalBar_help01_back01 92 100 0.8
+uinode net_top_wifi_l2_b.bl Picture_mokuteki01_icon02 -262 0
+uinode net_top_wifi_l2_b.bl Text_help01_body -81.5 -2
+uinode net_top_gp_l2_b.bl HorizontalBar_help01_back01 92 100 0.8
+uinode net_top_gp_l2_b.bl Picture_mokuteki01_icon02 -262 0
+uinode net_top_gp_l2_b.bl Text_help01_body -81.5 -2
+image ui/back_label.png at 35 217.5 27.6 when dlcp2 == 1 and smsg == 0 or nlsel == 1 and smsg == 0 or nreq == 1 and smsg == 0 or nent == 1 and smsg == 0 or nrdy == 1 and smsg == 0 or nstg == 1 and smsg == 0 or nwifi == 1 and smsg == 0 or ngp == 1 and smsg == 0 or ngpi == 1 and smsg == 0
+# The town's EXP prize screen and its Results card (an Adventure Bonus or the Quiz: "rexpc", the team's EXP cards,
+# up): their heading (the red star corner's title, Part_midasi01: four texts in a row, Text_midaisi_0..3, each placed
+# from the one before) reads "EXPEearned" in English: the game's own message pieces are "E" (red), "XP", "E" (red)
+# and "earned" (its own fourth piece, a slip in the US text: the red E is then followed by a whole "earned", with no
+# space before it; the same with the game's own letters). The red second E is put out of sight (y 2000 under "XP") and
+# "earned" back on the line from it, a space after "XP" (36 on from the red E's place, measured): "EXP earned".
+# English only (the other languages' headings are their own); the prize screen's heading layout (midasi01_tb, on the
+# top screen) kept for that (a "keep" rule that no value names), the card's is zukan_t's own (kept above). Only while
+# the EXP cards are up, in town.
+uinode midasi01_tb.bl Text_midaisi_2 22 2000 when rexpc == 1 and lang == 1
+uinode midasi01_tb.bl Text_midaisi_3 36 -2000 when rexpc == 1 and lang == 1
+uinode zukan_t.bl Text_midaisi_2 22 2000 when rexpc == 1 and lang == 1
+uinode zukan_t.bl Text_midaisi_3 36 -2000 when rexpc == 1 and lang == 1
 # "Back" beside Sort Refine's Back (x 0-29, y 206-240, where it is), unless the list under it already has its own there
 # (lists whose own "Back" sits elsewhere, Training List, Gasha, Warp, Quiz, hide theirs while Sort Refine is up: "sortr == 0")
 image ui/back_label.png at 35 217.5 27.6 when sortr == 1 and smsg == 0 and charlist == 0 and evlist == 0 and smlist == 0 and team == 0 and tedit == 0 and teditb == 0 and lsel == 0 and psel == 0 and trinfo == 0 and learnb == 0 and repl == 0 and fav == 0 and ffu == 0 and fund == 0 and sfu == 0 and prof1 == 0 and prof2 == 0 and prof3 == 0 and mpmet == 0 and mptitle == 0 and mproom == 0 and mplocal == 0 and tsw == 0 and loc == 0 and shop == 0 and shopl == 0 and chg == 0 and chgl == 0 and chgc == 0 and tips == 0 and arena02 == 0 and atnm == 0 and abtl == 0 and wish == 0 and bar == 0 and wroom == 0 and wlocal == 0
@@ -1700,6 +1865,10 @@ uinode profile_card01_t.bl Null_model 88.3 0 when mproom == 1 or mplocal == 1 or
 uinode profile_card02_t.bl PartRoot_0 -84 4 0.58 when mpmet == 1
 uinode profile_card02_t.bl Picture_black01 0 2000 when mpmet == 1
 uinode profile_card02_t.bl Null_model -88.3 0 when mpmet == 1
+# Opponent Name (net_entry: the two teams' bands over the whole screen): the cards are not drawn under the bands (below the
+# Multiplayer Room's card rules: the last rule whose condition holds wins).
+uinode profile_card01_t.bl Part_profile_card_parts01 0 2000 when nent == 1
+uinode profile_card02_t.bl PartRoot_0 0 2000 when nent == 1
 uihide net_top_l2_b.bl Picture_midasi_back02 Picture_midasi_back03
 uihide net_top_local_l2_b.bl Picture_midasi_back02 Picture_midasi_back03
 uinode net_top_l2_b.bl HorizontalBar_help01_back01 92 100 0.8

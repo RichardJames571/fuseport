@@ -6,6 +6,10 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
 - **Fixed the battle menu buttons vanishing for the rest of a fight** after using the team key (L1 / LB / C) at a turn change.
 - **Closed the last rare case of the battle results-screen freeze.**
+- **Multiplayer lobby pages** and the team cost limit page now show on one screen.
+- **Notices** (new ally, new clothing, Learning Machine) now have a backing and are easy to read; "EXP earned" reads correctly.
+- **Learning Machine:** Trunks's dialogue no longer covers the energy list.
+- **Tips List** title and the **Dragon Ball History** name bar fixed.
 
 ## 0.5.1
 

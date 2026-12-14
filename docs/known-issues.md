@@ -1,22 +1,28 @@
 # Known issues
 
 Everything here is experimental. These are the known gaps of the current build; fixes land as they are made.
+If you run into something that isn't listed, please report it on the [Issues page](https://github.com/RichardJames571/fuseport/issues).
 
-## One screen
+## Fixed in the next version
 
-- The main menu, pause menu, battle results, Event List, Spec. Move List, Warp and Save menus, dialogue choices,
-  the field map and the battle HUD are on one screen. Character creation is still shown as a card over the
-  picture, and is being moved the same way.
-- The field minimap is a round view of the game's own map; areas not yet explored show as they do on the 3DS.
+- The battle menu buttons (Melee / Ki Blasts / Special Move) could vanish for the rest of a fight after using the
+  team key (L1 / LB / C) at a turn change.
+- A last rare case of the freeze on the battle results screen.
+- The multiplayer lobby and team cost limit pages flashed both screens; some notices were hard to read.
 
-## Graphics
+## Widescreen (experimental, off by default)
 
-- The sea could render near-black in some places. 0.1.2 draws the 3DS's procedural textures, a likely fix that
-  has not yet been checked there.
-- Smaller text drawn by the game a letter at a time is not yet redrawn sharp.
+- Windows wider than about 16:9 (ultrawide monitors) show black bars at the sides.
+- Full-screen pictures are stretched a little.
+- Switching widescreen on from the in-game menu can look stretched until the next screen change.
+
+## Smooth motion (experimental, off by default)
+
+- A button prompt can appear or disappear one frame early, and there can be one half-drawn frame when it steps down.
 
 ## Other
 
 - 60 fps is an experimental setting; some animations and timings may still run at the wrong pace.
-- No save states yet.
-- Only the USA version with update 2.2.0 is supported (the profile's addresses are for that program).
+- The game itself must be the USA version with update 2.2.0. French, German, Italian and Spanish come from the
+  European 2.2.0 update (see the builder's "Languages" page).
+- Linux and Steam Deck are barely tested, far less than Windows. Please report anything you find.
