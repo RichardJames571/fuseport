@@ -1,0 +1,37 @@
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index ce79884..00fb83e 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -671,9 +671,16 @@ static void text_hook(CPU *c) {
+             }
+             ++it;
+         }
++        // Every piece taken out while hidden goes back as its layout is shown again, as it was in the draw list before:
++        // whether it is visible at that moment (+0x1a4) is not asked. A piece not visible just then (a battle menu's
++        // buttons while the menu is away, the team key let go at a turn change) was crossed off and never put back,
++        // for as long as its layout lived (GitHub #8: the attack menu's buttons gone for the rest of a fight); the game
++        // does not set +0x1a4 again for such a piece, so waiting for it to become visible does not help either.
+         for (const u32 node : texts_on) {
+             const u32 d = drawable(node);
+-            if (d && texts_hid.erase(node) && g_mem[d + 0x1d] == 2 && (g_mem[node + 0x1a4] & 1)) {
++            if (!d) {
++                texts_hid.erase(node);  // (gone: nothing to put back, and not left behind as "already out")
++            } else if (texts_hid.erase(node) && g_mem[d + 0x1d] == 2) {
+                 const TextId &id = text_ids.at(node);
+                 calls.push_back({node, d, 0x10, flag, id.vt, id.root, bit, false, id.heap});
+             }
+@@ -686,7 +693,13 @@ static void text_hook(CPU *c) {
+             ReadScope rs;
+             std::lock_guard<std::mutex> lock(texts_m);
+             // (still wanted, and still what it was: a layout freed meanwhile was forgotten, its nodes with it)
+-            if (k.off ? !texts_off.count(k.node) || !text_ids.count(k.node) : texts_off.count(k.node) > 0) continue;
++            if (k.off ? !texts_off.count(k.node) || !text_ids.count(k.node) : texts_off.count(k.node) > 0) {
++                // (hidden again before it was put back: still out, so noted again, to go back on the next show)
++                if (!k.off && text_ids.count(k.node) && r32(k.node) == k.vt && node_drawable(k.node) == k.d &&
++                    !(k.heap && !heap_live(k.root)) && g_mem[k.d + 0x1d] == 2)
++                    texts_hid.insert(k.node);
++                continue;
++            }
+             if (r32(k.node) != k.vt || node_drawable(k.node) != k.d || (k.heap && !heap_live(k.root)) ||
+                 g_mem[k.d + 0x1d] != (k.off ? 1 : 2))
+                 continue;
