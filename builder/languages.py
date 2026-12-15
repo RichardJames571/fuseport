@@ -325,10 +325,20 @@ def write_cpk(usa, entries):
         need(not usa.header.get(k), 'the US archive has a %s table' % k)
     body = bytearray()
     rows = []
+    # (some USA archives' tables have more per-row columns than the ones set below, such as "ID": every column is
+    # filled, from the USA file's own row where it has one, else empty; a new file gets the next free ID)
+    orig = {key(r['DirName'], r['FileName']): r for r in usa.toc}
+    next_id = max([r['ID'] for r in usa.toc if isinstance(r.get('ID'), int)] + [-1]) + 1
     for d, n, data, ext in entries:
         off = len(body)
-        rows.append({'DirName': d, 'FileName': n, 'FileSize': len(data), 'ExtractSize': ext, 'FileOffset': off,
-                     'Info': 0, 'UserString': ''})
+        src = orig.get(key(d, n))
+        row = {cn: src[cn] if src is not None and cn in src else '' if typ == STR else b'' if typ == DATA else 0
+               for cn, st, typ, const in usa.tcols if st == ROW}
+        if 'ID' in row and src is None:
+            row['ID'], next_id = next_id, next_id + 1
+        row.update({'DirName': d, 'FileName': n, 'FileSize': len(data), 'ExtractSize': ext, 'FileOffset': off,
+                    'Info': 0, 'UserString': ''})
+        rows.append(row)
         body += data
         body += b'\0' * (-len(body) % align)
     toc_utf = utf_write(usa.tname, usa.tcols, rows)
