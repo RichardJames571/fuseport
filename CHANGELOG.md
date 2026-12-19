@@ -5,6 +5,7 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 ## Unreleased
 
 - The radar and battle bars no longer cover a Zenkai Attack.
+- Fullscreen: no more brief flash of an old picture on some NVIDIA cards.
 
 ## 0.5.2
 
