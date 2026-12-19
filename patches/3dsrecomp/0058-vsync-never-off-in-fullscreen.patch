@@ -1,0 +1,119 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index f24197b..4979138 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -338,6 +338,26 @@ static int vsync = 0;  // presents wait for the display's refresh (no tearing) a
+ static std::chrono::steady_clock::time_point vsync_held_until, vsync_on_since;
+ static std::chrono::seconds vsync_hold{2};
+ static bool window_hidden;
++// Each vsync change makes SDL's Vulkan renderer build its swapchain again, and so do fullscreen on or off, a new window
++// size and a move to another display; the first presents after that can be slow (84 ms seen here right after going
++// fullscreen). So presents in the half second after any of these are not judged. In fullscreen a slow present never
++// turns vsync off on Windows (elsewhere only one over 250 ms does): the rule above is for windows the compositor does
++// not show, and turning vsync off and on again in fullscreen rebuilt the swapchain every 30 s, which showed an old
++// picture for a refresh (player report 12-19, NVIDIA). A slow present that is the first one judged after vsync came
++// back on is taken as a one-off: the hold starts again at 2 s (when that happens twice in a row it doubles as
++// before). Every change is logged.
++static std::chrono::steady_clock::time_point vsync_settle_until;
++static bool vsync_judged, vsync_first_slow;
++static void vsync_settle() {
++    vsync_settle_until = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
++}
++static void set_vsync(int v, const char *why) {
++    vsync = v;
++    SDL_SetRenderVSync(renderer, v);
++    if (renderer2) SDL_SetRenderVSync(renderer2, v);
++    vsync_settle();
++    LOG("frontend: vsync %s (%s)\n", v ? "on" : "off", why);
++}
+ // for the [stats] lines: the UI thread's time getting the screens' images and presenting (average and max ms), and
+ // how many presents waited for vsync
+ struct UiTimes {
+@@ -347,20 +367,39 @@ struct UiTimes {
+ static void present_renderer(SDL_Renderer *r) {
+     const auto t0 = std::chrono::steady_clock::now();
+     SDL_RenderPresent(r);
++    // RECOMP_TEST_SLOW_PRESENT=<n> (tests): every n-th present takes 80 ms longer, as a slow one would
++    static const int slow_every = [] {
++        const char *s = getenv("RECOMP_TEST_SLOW_PRESENT");
++        return s ? atoi(s) : 0;
++    }();
++    static u64 presents;
++    if (slow_every > 0 && ++presents % slow_every == 0) SDL_Delay(80);
+     const auto took = std::chrono::steady_clock::now() - t0;
+     const double ms = std::chrono::duration<double, std::milli>(took).count();
+     ui_times.present += ms;
+     ui_times.present_max = std::max(ui_times.present_max, ms);
+     ui_times.vsynced += vsync != 0;
+-    if (vsync && took <= std::chrono::milliseconds(50) && t0 - vsync_on_since > std::chrono::seconds(10))
+-        vsync_hold = std::chrono::seconds(2);
+-    if (vsync && took > std::chrono::milliseconds(50)) {
+-        vsync_held_until = std::chrono::steady_clock::now() + vsync_hold;
+-        vsync_hold = std::min(vsync_hold * 2, std::chrono::seconds(30));
+-        vsync = 0;  // (the main loop sets it again once the hold is over)
+-        SDL_SetRenderVSync(renderer, 0);
+-        if (renderer2) SDL_SetRenderVSync(renderer2, 0);
++    if (!vsync || t0 < vsync_settle_until) return;  // (not judged: see vsync_settle_until)
++    // (fullscreen: either window, as vsync changes in both. Not on Windows, a fullscreen window on another workspace
++    // blocks like a hidden one: there only a present over 250 ms counts in fullscreen)
++    const bool fs = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) ||
++                    (window2 && (SDL_GetWindowFlags(window2) & SDL_WINDOW_FULLSCREEN));
++#ifdef _WIN32
++    if (fs) return;
++#endif
++    const bool first = !vsync_judged;
++    vsync_judged = true;
++    if (took <= std::chrono::milliseconds(fs ? 250 : 50)) {
++        if (t0 - vsync_on_since > std::chrono::seconds(10)) vsync_hold = std::chrono::seconds(2);
++        return;
+     }
++    if (first && !vsync_first_slow) vsync_hold = std::chrono::seconds(2);
++    vsync_first_slow = first;
++    vsync_held_until = std::chrono::steady_clock::now() + vsync_hold;
++    char why[80];
++    snprintf(why, sizeof why, "a present took %.0f ms; trying again in %d s", ms, (int)vsync_hold.count());
++    vsync_hold = std::min(vsync_hold * 2, std::chrono::seconds(30));
++    set_vsync(0, why);  // (the main loop sets it again once the hold is over)
+ }
+ // a screen's high-resolution texture in one renderer: a streaming one, or (renderers on the GPU's device) one wrapping
+ // a present image the backend copies the screen's images into
+@@ -650,6 +689,7 @@ void frontend_set_split(bool on) {
+         }
+         renderer2 = make_renderer(window2);
+         SDL_SetRenderVSync(renderer2, vsync);
++        vsync_settle();
+         SDL_SetRenderLogicalPresentation(renderer2, 320, 240, SDL_LOGICAL_PRESENTATION_LETTERBOX);
+         tex_bottom2 = SDL_CreateTexture(renderer2, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, 320, 240);
+         SDL_SetWindowPosition(window2, x + ww + 16, y);  // beside the main window, unless a saved place exists
+@@ -2688,6 +2728,13 @@ void frontend_run() {
+             }
+             if (ev.type == SDL_EVENT_WINDOW_MOVED || ev.type == SDL_EVENT_WINDOW_RESIZED)
+                 store_geometry(SDL_GetWindowFromID(ev.window.windowID));
++            // (the swapchain is built again: presents are not judged for a moment, see vsync_settle_until)
++            if (ev.type == SDL_EVENT_WINDOW_RESIZED || ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED ||
++                ev.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED || ev.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED ||
++                ev.type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN || ev.type == SDL_EVENT_WINDOW_LEAVE_FULLSCREEN ||
++                ev.type == SDL_EVENT_WINDOW_SHOWN || ev.type == SDL_EVENT_WINDOW_MINIMIZED ||
++                ev.type == SDL_EVENT_WINDOW_MAXIMIZED || ev.type == SDL_EVENT_WINDOW_RESTORED)
++                vsync_settle();
+             if (ev.type >= SDL_EVENT_WINDOW_FIRST && ev.type <= SDL_EVENT_WINDOW_LAST &&
+                 ev.window.windowID == SDL_GetWindowID(window)) {
+                 if (ev.type == SDL_EVENT_WINDOW_OCCLUDED || ev.type == SDL_EVENT_WINDOW_HIDDEN ||
+@@ -2867,10 +2914,14 @@ void frontend_run() {
+         if (const int v = game_speed() <= 100 && !det && !getenv("RECOMP_NOVSYNC") && !window_hidden &&
+                           steady_clock::now() >= vsync_held_until;
+             v != vsync) {
+-            vsync = v;
+             vsync_on_since = steady_clock::now();
+-            SDL_SetRenderVSync(renderer, vsync);
+-            if (renderer2) SDL_SetRenderVSync(renderer2, vsync);
++            vsync_judged = false;
++            if (!v) vsync_first_slow = false;  // (off for another reason in between: not "twice in a row")
++            set_vsync(v, v                       ? "normal speed, window shown"
++                         : game_speed() > 100    ? "sped up"
++                         : window_hidden         ? "window hidden"
++                         : det                   ? "repeatable run"
++                                                 : "RECOMP_NOVSYNC");
+         }
+         now = steady_clock::now();
+         {
