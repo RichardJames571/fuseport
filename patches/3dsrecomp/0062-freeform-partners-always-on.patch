@@ -17,15 +17,19 @@ index b7b7dcf..30c0517 100644
      {"Texture filtering", "Filtrage des textures", "Texturfilterung", "Filtro delle texture", "Filtrado de texturas"},
      {"%d× anisotropic", "%d× anisotrope", "%d× anisotrop", "%d× anisotropico", "%d× anisotrópico"},
 diff --git a/runtime/partners.cpp b/runtime/partners.cpp
-index c04fab8..b12e1ba 100755
+index c04fab8..b2a1f7f 100755
 --- a/runtime/partners.cpp
 +++ b/runtime/partners.cpp
-@@ -1,4 +1,4 @@
+@@ -1,6 +1,6 @@
 -// Partners from the player's own characters (partners.h). Three of the game's calls are hooked (the profile names
-+// Partners from the player's own characters (partners.h), always, or while a cheat entry of that label is on. Three of the game's calls are hooked (the profile names
- // them; they are dispatched calls, games/<title id>/dispatched.txt):
- //   list (r0, r1 a copy to fill, r2 1: read the partners again; returns their count): with the cheat on it returns
+-// them; they are dispatched calls, games/<title id>/dispatched.txt):
+-//   list (r0, r1 a copy to fill, r2 1: read the partners again; returns their count): with the cheat on it returns
++// Partners from the player's own characters (partners.h): always, or while a cheat entry of that label is on. Three
++// of the game's calls are hooked (the profile names them; they are dispatched calls, games/<title id>/dispatched.txt):
++//   list (r0, r1 a copy to fill, r2 1: read the partners again; returns their count): while it is on it returns
  //     the player's own characters instead, as entries in a list of our own in guest memory; the copy and the game's
+ //     own list (count at count_at) get only as many as they have room for, so neither is ever overrun.
+ //   row (r0 a list row, r1 an entry), made by the partner page for each row from its copy: r1 points into our list
 @@ -34,9 +34,13 @@ u32 list_at;    // our list in guest memory (kMax entries)
  u32 count;      // entries in it
  u32 copy_at;    // the partner page's copy (its row and pick calls point into it), 0: not seen yet
@@ -42,19 +46,22 @@ index c04fab8..b12e1ba 100755
  
  // our list read again from the game (on the game's thread, as it asks for the partners)
 diff --git a/runtime/partners.h b/runtime/partners.h
-index b0d43d9..6269526 100755
+index b0d43d9..b410cf1 100755
 --- a/runtime/partners.h
 +++ b/runtime/partners.h
-@@ -1,5 +1,5 @@
+@@ -1,6 +1,7 @@
 -// Partners from the player's own characters, for games whose profile has "partners" lines: while the profile's
 -// cheat entry is on (Esc > Cheats), a list of partners that would come from other players (Dragon Ball Fusions'
+-// Freeform Fusion partners, which arrive by StreetPass on a 3DS) holds the player's own characters instead. The game
 +// Partners from the player's own characters, for games whose profile has "partners" lines: always (or, when the
-+// profile has a cheat entry of the same label, while it is on in Esc > Cheats), a list of partners that would come from other players (Dragon Ball Fusions'
- // Freeform Fusion partners, which arrive by StreetPass on a 3DS) holds the player's own characters instead. The game
++// profile has a cheat entry of the same label, while it is on in Esc > Cheats), a list of partners that would come
++// from other players (Dragon Ball Fusions' Freeform Fusion partners, which arrive by StreetPass on a 3DS) holds the
++// player's own characters instead. The game
  // builds the picked partner and does the rest itself; nothing is written to the save here.
  #pragma once
+ 
 diff --git a/runtime/profile.cpp b/runtime/profile.cpp
-index e4bd0db..b1ad4b5 100644
+index e4bd0db..41e904f 100644
 --- a/runtime/profile.cpp
 +++ b/runtime/profile.cpp
 @@ -68,8 +68,9 @@
@@ -69,15 +76,33 @@ index e4bd0db..b1ad4b5 100644
  //       An entry of the menu's Cheats page; the lines with the same label make one entry. Chosen, it writes each
  //       number (or the other value's number: e.g. an amount set to its cap) to its value's place in guest memory
  //       once, if every line's value is there and its condition holds (else the page says it is not available
-@@ -3332,13 +3333,12 @@ bool load() {
+@@ -510,7 +511,7 @@ std::vector<CheatWrite> cheat_writes;
+ struct CheatReturn { int cheat; u32 fn, ret; int reg; u32 off, mask, eq; };
+ std::vector<CheatReturn> cheat_returns;
+ Partners partner_cfg;
+-std::set<std::string> partner_lines;  // the "partners" lines read (all but "name" are needed)
++std::set<std::string> partner_lines;  // the "partners" lines read (all but "name" and "recruited" are needed)
+ std::set<std::string> cheat_bad;  // labels with a bad line: the whole entry is left out
+ // a bad "cheat" line: its entry goes, with what it writes (later entries move up one)
+ void drop_cheat(const std::string &label) {
+@@ -3326,19 +3327,21 @@ bool load() {
+             drop_cheat(label);
+             i = (size_t)-1;  // (the list changed: from the start again; hooked functions are skipped)
+         }
+-        // "partners": all its lines there and its entry there (else both go), then its calls hooked
++        // "partners": all its needed lines there and its cheat entry, if it has one, good (else both go), then its calls
++        // hooked (no cheat entry of its label: always on)
+         if (!partner_cfg.cheat.empty()) {
+             int ci = 0;
              while (ci < (int)cheat_list.size() && cheat_list[ci].label != partner_cfg.cheat) ci++;
              bool all = true;
              for (const char *k : {"list", "row", "pick", "roster", "other", "character", "level", "moves"}) all = all && partner_lines.count(k);
 -            if (ci == (int)cheat_list.size() || !all) {
--                LOG("[profile] partners \"%s\" left out (%s)\n", partner_cfg.cheat.c_str(),
++            const bool bad = cheat_bad.count(partner_cfg.cheat) != 0;  // (an entry dropped for a bad line: never "always")
++            if (!all || bad) {
+                 LOG("[profile] partners \"%s\" left out (%s)\n", partner_cfg.cheat.c_str(),
 -                    all ? "no such cheat entry" : "a line is missing");
-+            if (!all) {
-+                LOG("[profile] partners \"%s\" left out (a line is missing)\n", partner_cfg.cheat.c_str());
++                    bad ? "its cheat entry has a bad line" : "a line is missing");
                  if (ci < (int)cheat_list.size()) drop_cheat(partner_cfg.cheat);
                  partner_cfg = Partners{};
              } else {
@@ -86,3 +111,17 @@ index e4bd0db..b1ad4b5 100644
                  partners::install();
              }
          }
+diff --git a/runtime/profile.h b/runtime/profile.h
+index 8f8713f..15ac90d 100644
+--- a/runtime/profile.h
++++ b/runtime/profile.h
+@@ -232,7 +232,8 @@ const std::vector<Cheat> &cheats();
+ bool cheat_on(const std::string &label);  // that entry is there and on
+ // "partners": a partner list filled with the player's own characters while a cheat entry is on (runtime/partners.cpp)
+ struct Partners {
+-    std::string cheat;                    // the entry that switches it (made an On/Off entry); empty: none
++    std::string cheat;                    // its label: a cheat entry of that label switches it (made an On/Off
++                                          // entry); with none it is always on. Empty: no partners at all
+     u32 list = 0, count_at = 0;           // the list's function (r1 a copy, r2 1: read again), the game's count
+     u32 list_from = 0;                    // the partner page's call of it (its copy: the rows and pick point into it)
+     int room = 0;                         // entries the copy and the game's own list have room for
