@@ -3,22 +3,22 @@
 Everything here is experimental. These are the known gaps of the current build; fixes land as they are made.
 If you run into something that isn't listed, please report it on the [Issues page](https://github.com/RichardJames571/fuseport/issues).
 
-## Fixed in 0.5.2
+## Fixed in 0.6.0
 
-- The battle menu buttons (Melee / Ki Blasts / Special Move) could vanish for the rest of a fight after using the
-  team key (L1 / LB / C) at a turn change.
-- A last rare case of the freeze on the battle results screen.
-- The multiplayer lobby and team cost limit pages flashed both screens; some notices were hard to read.
+- Freeform Fusion no longer needs StreetPass; leaving the StreetPass menu no longer shows an error.
+- Fast forward did nothing when its setting was at or below the game speed.
+- A button held while the settings menu closed counted as a new press.
+- Widescreen: full-screen pictures were stretched, also for a moment after switching widescreen on.
+- Smooth motion: button prompts could appear or disappear one frame early.
 
 ## Widescreen (experimental, off by default)
 
 - Windows wider than about 16:9 (ultrawide monitors) show black bars at the sides.
-- Full-screen pictures are stretched a little.
-- Switching widescreen on from the in-game menu can look stretched until the next screen change.
+- The picture can look wrong for a single frame at the moment widescreen is switched on or off.
 
 ## Smooth motion (experimental, off by default)
 
-- A button prompt can appear or disappear one frame early, and there can be one half-drawn frame when it steps down.
+- There may still be one half-drawn frame when it steps down (a fix is in, but the problem was never seen in a test).
 
 ## Other
 
