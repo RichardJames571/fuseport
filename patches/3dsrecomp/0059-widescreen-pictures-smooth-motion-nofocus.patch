@@ -1,0 +1,552 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index 4979138..afc766c 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -79,6 +79,19 @@ static bool host_input_off() {
+     static const bool off = getenv("RECOMP_NOINPUT") && atoi(getenv("RECOMP_NOINPUT")) != 0;
+     return off;
+ }
++// RECOMP_NOFOCUS=1 (test runs): the windows never take the focus or come in front of another program's (a game
++// played fullscreen on another monitor minimizes when they do). They are made "not focusable" (Windows: no
++// activation), opened hidden and shown only once they are where the settings put them (not first at the main
++// monitor's middle), never raised, never fullscreen; a fatal error is only logged (no dialog).
++static bool no_focus() {
++    static const bool on = getenv("RECOMP_NOFOCUS") && atoi(getenv("RECOMP_NOFOCUS")) != 0;
++    return on;
++}
++static SDL_WindowFlags no_focus_flags() { return no_focus() ? SDL_WINDOW_NOT_FOCUSABLE | SDL_WINDOW_HIDDEN : 0; }
++static void set_window_fullscreen(SDL_Window *w, bool on) {
++    if (!no_focus()) SDL_SetWindowFullscreen(w, on);
++}
++bool frontend_no_focus() { return no_focus(); }
+ static const bool *keyboard_state() {
+     static const bool none[SDL_SCANCODE_COUNT] = {};
+     return host_input_off() ? none : SDL_GetKeyboardState(nullptr);
+@@ -430,6 +443,10 @@ constexpr int kMaxAutoScale = 6;  // (higher ones, where the device takes them,
+ // Widescreen (the "Top screen only" layout, in a window at least 16:9 wide): that layout's canvas made as wide as the window (16:9 to 1.82:1), and the GPU told to squeeze the top screen's draws by as much (gpu::wide_k). RECOMP_WIDE=<aspect x 1000>
+ // (tests): that shape whatever the window's and the setting.
+ static float wide_k = 1;  // 400 / the top screen's width on the canvas
++// (the factor the top screen's picture now shown was drawn with: the GPU takes a new factor over only at a frame's
++// end, and while the game is paused under the menu no new picture comes, so the canvas follows the picture, never the
++// setting: a picture is never shown stretched, nor squeezed, when the setting or the window changes)
++static float top_pic_k = 1;
+ static void apply_layout();
+ static void update_wide() {
+     static const char *we = getenv("RECOMP_WIDE");
+@@ -444,11 +461,16 @@ static void update_wide() {
+         else if (g_settings.widescreen && SDL_GetWindowSizeInPixels(window, &ww, &wh) && wh > 0 && ww * 100 >= wh * 176)
+             aspect = std::clamp((float)ww / wh, 16 / 9.0f, 1.82f);
+     }
+-    const int w = std::max(400, (int)lroundf(240 * aspect));
++    const float want = 400.0f / std::max(400, (int)lroundf(240 * aspect));  // (what the next frames are drawn with)
++    gpu::wide_k.store(want, std::memory_order_relaxed);
++    gpu::wide_out.store(profile::set_wide(want < 1 ? 200 / want - 200 : 0), std::memory_order_relaxed);  // (the strip on each side, in the screen's 400)
++    profile::set_runtime("wide", want < 1);  // (for the profile: pieces put back at the screen's edges)
++    // the canvas: as wide as the picture shown was drawn for (only in this layout; a picture drawn for it shown in
++    // another one for a moment keeps the 5:3 canvas there)
++    const float shown = !window2 && layout == 1 && top_pic_k < 1 ? top_pic_k : 1;
++    const int w = shown < 1 ? std::max(400, (int)lroundf(400 / shown)) : 400;
+     wide_k = 400.0f / w;
+-    gpu::wide_k.store(wide_k, std::memory_order_relaxed);
+-    gpu::wide_out.store(profile::set_wide(wide_k < 1 ? 200 / wide_k - 200 : 0), std::memory_order_relaxed);  // (the strip on each side, in the screen's 400)
+-    profile::set_runtime("wide", wide_k < 1);  // (for the profile: pieces put back at the screen's edges)
++    profile::set_wide_shown(wide_k < 1 ? 200 / wide_k - 200 : 0);  // (the frontend's own pieces: profile::wide_shift)
+     if (layouts[1].w == w) return;
+     layouts[1].w = w;
+     layouts[1].top.w = (float)w;
+@@ -491,8 +513,11 @@ static void restore_geometry(SDL_Window *w, const int *g) {
+     SDL_SetWindowSize(w, g[2], g[3]);
+     SDL_SetWindowPosition(w, g[0], g[1]);
+ }
++static bool no_focus();
+ static void store_geometry(SDL_Window *w) {
+-    if (!w || (SDL_GetWindowFlags(w) & SDL_WINDOW_FULLSCREEN)) return;
++    // (RECOMP_NOFOCUS, test runs: the window's place is kept as the settings say; a window shown without activation
++    // reads back a few pixels off, so the test window would creep along run after run)
++    if (!w || (SDL_GetWindowFlags(w) & SDL_WINDOW_FULLSCREEN) || no_focus()) return;
+     int *g = w == window ? g_settings.geom : g_settings.geom2;
+     SDL_GetWindowPosition(w, &g[0], &g[1]);
+     SDL_GetWindowSize(w, &g[2], &g[3]);
+@@ -552,6 +577,11 @@ void frontend_init() {
+     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight Portrait PortraitUpsideDown");
+     SDL_SetHint(SDL_HINT_IOS_HIDE_HOME_INDICATOR, "2");  // dimmed; a swipe from the bottom edge needs two goes
+ #endif
++    if (no_focus()) {
++        SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
++        SDL_SetHint(SDL_HINT_WINDOW_ACTIVATE_WHEN_RAISED, "0");
++        SDL_SetHint(SDL_HINT_FORCE_RAISEWINDOW, "0");
++    }
+     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) FATAL("SDL_Init: %s\n", SDL_GetError());
+ #if TARGET_OS_IOS
+     SDL_AddEventWatch(app_events, nullptr);
+@@ -616,14 +646,19 @@ void frontend_init() {
+     present_on = gpu::present_device(&present_dev);
+     window = SDL_CreateWindow(g_game.name.c_str(), layouts[layout].w * scale, layouts[layout].h * scale,
+                               SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | (TARGET_OS_IOS ? SDL_WINDOW_FULLSCREEN : 0) |
+-                                  (present_on ? SDL_WINDOW_VULKAN : 0));
++                                  (present_on ? SDL_WINDOW_VULKAN : 0) | no_focus_flags());
+     if (!window) FATAL("SDL_CreateWindow: %s\n", SDL_GetError());
+     restore_geometry(window, g_settings.geom);
++    if (no_focus()) {
++        SDL_SyncWindow(window);
++        SDL_ShowWindow(window);
++        LOG("frontend: RECOMP_NOFOCUS: the window takes no focus, is never raised or fullscreen\n");
++    }
+     renderer = make_renderer(window);
+     if (!renderer) FATAL("SDL_CreateRenderer: %s\n", SDL_GetError());
+     SDL_SetRenderVSync(renderer, 0);
+     apply_layout();
+-    if (g_settings.fullscreen) SDL_SetWindowFullscreen(window, true);
++    if (g_settings.fullscreen) set_window_fullscreen(window, true);
+     if (classic_auto) classic_pick();
+     tex_top = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, 400, 240);
+     tex_bottom = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, 320, 240);
+@@ -682,7 +717,7 @@ void frontend_set_split(bool on) {
+         SDL_GetWindowSize(window, &ww, &wh);
+         const float k = std::min((float)ww / layouts[from].w, (float)wh / layouts[from].h);
+         window2 = SDL_CreateWindow((g_game.name + " (bottom screen)").c_str(), (int)(320 * k), (int)(240 * k),
+-                                   SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | (present_on ? SDL_WINDOW_VULKAN : 0));
++                                   SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | (present_on ? SDL_WINDOW_VULKAN : 0) | no_focus_flags());
+         if (!window2) {
+             LOG("frontend: cannot open the second window: %s\n", SDL_GetError());
+             return;
+@@ -694,7 +729,8 @@ void frontend_set_split(bool on) {
+         tex_bottom2 = SDL_CreateTexture(renderer2, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, 320, 240);
+         SDL_SetWindowPosition(window2, x + ww + 16, y);  // beside the main window, unless a saved place exists
+         restore_geometry(window2, g_settings.geom2);
+-        if (g_settings.fullscreen2) SDL_SetWindowFullscreen(window2, true);
++        if (no_focus()) SDL_SyncWindow(window2), SDL_ShowWindow(window2);
++        if (g_settings.fullscreen2) set_window_fullscreen(window2, true);
+     } else {
+         store_geometry(window2);
+         drop_screen_tex(hi_bottom2);
+@@ -707,9 +743,15 @@ void frontend_set_split(bool on) {
+     shown_ver[0] = shown_ver[1] = 0;
+     apply_layout();
+     reshape(from, shown_layout());
+-    SDL_RaiseWindow(window);
++    if (!no_focus()) SDL_RaiseWindow(window);
++}
++void frontend_set_fullscreen(bool on) {
++    if (no_focus()) {  // (the Esc menu's switch, RECOMP_NOFOCUS: the setting stays as it was, never saved changed)
++        g_settings.fullscreen = !on;
++        return;
++    }
++    set_window_fullscreen(window, on);
+ }
+-void frontend_set_fullscreen(bool on) { SDL_SetWindowFullscreen(window, on); }
+ void frontend_set_scale_mode(int mode) {
+     if (scale_mode < 0) return;
+     scale_mode = mode;
+@@ -1102,6 +1144,7 @@ static SDL_Texture *upload_screen(SDL_Renderer *r, int screen, ScreenTex &hires,
+     const u32 fb = f.valid ? mem::vaddr_to_paddr(f.addr_left) : 0;
+     const u64 ver = !fb ? 0 : gpu::use_display_image(fb, f.stride, screen ? 320 : 400, hires.tex ? shown[screen] : 0, [&](const gpu::ScreenImage &si) {
+         int pitch = si.pitch;
++        if (screen == 0) top_pic_k = si.wide_k;  // (widescreen: the factor this picture was drawn with)
+         if (screen == 0) sample_points(0, si.px, si.w, si.h, pitch);
+         const u32 *img = screen == 1 ? bottom_stats(si.px, si.w, si.h, pitch) : si.px;
+         if (!img) return;  // (keeps the texture as it is)
+@@ -1152,6 +1195,7 @@ static SDL_Texture *upload_screen(SDL_Renderer *r, int screen, ScreenTex &hires,
+     if (screen == 0) last_fb = f.addr_left;
+     shown[screen] = ver;
+     if (ver) return hires.tex;
++    if (screen == 0) top_pic_k = gpu::wide_k_frame.load(std::memory_order_relaxed);  // (a picture from guest memory: as the last frame was drawn)
+     convert_fb(f, width, buf);
+     int pitch = width;
+     if (screen == 0) sample_points(0, buf, width, 240, pitch);
+@@ -1741,7 +1785,8 @@ static bool shot_due(u64 n) {
+ // gen >= 0 (frame generation): the window drawn once more with the top screen's in-between picture `gen` instead of a
+ // new image, everything else as it was last drawn; not a frame of the game's (no counting, no captures). Returns
+ // upload_gen's answer for it (2: presented); for the frame itself (gen < 0), 2.
+-static int present(int gen = -1, SDL_Texture *top_over = nullptr) {
++// fresh: the profile's "image" rules read now (false: an in-between time, even when no in-between picture is there)
++static int present(int gen = -1, SDL_Texture *top_over = nullptr, bool fresh = true) {
+     static u32 top[400 * 240], bottom[320 * 240];
+     // faster than the 3DS: draw at most every 12 ms (a display shows no more), except the frames being captured
+     static auto last_drawn = steady_clock::now();
+@@ -1966,7 +2011,7 @@ static int present(int gen = -1, SDL_Texture *top_over = nullptr) {
+     if (pl.top.w && pl.pip != 0 && (g_settings.hud == 2 || (g_settings.hud == 1 && !bottom_seen))) hud::draw(renderer, top53);
+     if (!menu::is_open()) {  // (pictures over the bottom screen only where it is drawn: not a faded or pieces-only corner)
+         const bool hidden = pl.pip == 1 && (pl.alpha <= 0.5f || placed_pieces_on || placed_pieces_recent);
+-        hud::draw_images(renderer, top53, hidden ? SDL_FRect{} : pl.bottom);
++        hud::draw_images(renderer, top53, hidden ? SDL_FRect{} : pl.bottom, fresh && gen == -1 && !top_over);
+     }
+     onescreen::draw(renderer, t_bottom, f);
+     if (touch::enabled() && !menu::is_open() && !menu::keyboard_open()) touch::draw();
+@@ -2567,7 +2612,7 @@ static void fg_tick(int n, u64 key, nanoseconds frame, bool det, bool behind) {
+             n_frames++;
+         }
+     }
+-    present(-1, over);
++    present(-1, over, last == n - 1);  // (the frame itself only at its own time: else a prompt could change a picture early)
+     if (last >= s_next) s_next = last + 1;
+     // every two seconds: step down when the GPU cannot keep up (pictures not finished in time, or the frame late for
+     // its own time), try again after five minutes
+@@ -2779,12 +2824,14 @@ void frontend_run() {
+                 menu::toggle();
+                 continue;
+             }
+-            if (ev.type == SDL_EVENT_KEY_DOWN && ev.key.scancode == SDL_SCANCODE_F11) {  // the window being used
++            // (RECOMP_NOFOCUS: the window never goes fullscreen, and the setting is neither changed nor saved, so a
++            // later run without it does not open fullscreen)
++            if (ev.type == SDL_EVENT_KEY_DOWN && ev.key.scancode == SDL_SCANCODE_F11 && !no_focus()) {  // the window being used
+                 const bool second = window2 && SDL_GetKeyboardFocus() == window2;
+                 SDL_Window *w = second ? window2 : window;
+                 bool &fs = second ? g_settings.fullscreen2 : g_settings.fullscreen;
+                 fs = !(SDL_GetWindowFlags(w) & SDL_WINDOW_FULLSCREEN);
+-                SDL_SetWindowFullscreen(w, fs);
++                set_window_fullscreen(w, fs);
+                 settings_save();
+             }
+             if (ev.type == SDL_EVENT_KEY_DOWN && ev.key.scancode == SDL_SCANCODE_F2) {
+@@ -2956,6 +3003,21 @@ void frontend_run() {
+             {
+                 static const int fg_env = gpu::framegen_env();
+                 int fgm = fg_wanted_mult();
++                // (a step down or off while the frame on screen is one of the pictures and the game's newest image has
++                // draws left out (a pipeline still being made: held back): the pictures stay, a VBlank at a time, up
++                // to half a second, until a whole image comes; else the step's first frame, copied from that image
++                // at once, would show it half drawn)
++                static int fg_step_held;
++                if (!(fg_tex_n > 1 && fgm < fg_tex_n && hi_top_stale && fg_last_top)) {
++                    if (fg_step_held) LOG("[fg] frontend: the step waited %d VBlanks\n", fg_step_held);
++                    fg_step_held = 0;
++                } else if (fg_step_held < 30) {  // (then the step is taken: the count is reset once it is)
++                    SDL_Texture *none = nullptr;
++                    if (fg_picture(fg_tex_n - 1, 0, &none) == 4) {
++                        if (fg_step_held++ == 0) LOG("[fg] frontend: a step to %d waits for a whole image\n", fgm);
++                        fgm = fg_tex_n;
++                    }
++                }
+                 if (fgm > 1 && !fg_textures(fgm)) fgm = 1;  // (no textures for the pictures: nothing is made either)
+                 if (!fg_env) gpu::set_framegen(fgm);
+                 u64 key = 0;
+diff --git a/runtime/gpu/gpu.cpp b/runtime/gpu/gpu.cpp
+index 3ce4830..f2a5085 100644
+--- a/runtime/gpu/gpu.cpp
++++ b/runtime/gpu/gpu.cpp
+@@ -20,7 +20,15 @@ std::atomic<bool> key_green{false};
+ std::atomic<bool> key_green_strict{false};
+ std::atomic<float> wide_k{1.0f};
+ std::atomic<float> wide_out{0};
++std::atomic<float> wide_k_drawn{1.0f}, wide_out_drawn{0}, wide_k_frame{1.0f};
+ std::atomic<bool> wide_ok{false};
++// (GX thread, as a top-screen frame's display transfer starts, its draws all flushed: the next frame is drawn with
++// what the frontend wants now)
++void wide_latch() {
++    wide_k_frame.store(wide_k_drawn.load(std::memory_order_relaxed), std::memory_order_relaxed);
++    wide_k_drawn.store(wide_k.load(std::memory_order_relaxed), std::memory_order_relaxed);
++    wide_out_drawn.store(wide_out.load(std::memory_order_relaxed), std::memory_order_relaxed);
++}
+ std::atomic<bool> key_black{false};
+ void vblank() { g_frame.fetch_add(1, std::memory_order_relaxed); }
+ double g_t_shade = 0, g_t_setup = 0, g_t_flush = 0;
+diff --git a/runtime/gpu/hwshared.cpp b/runtime/gpu/hwshared.cpp
+index faaa47d..87b8cd1 100644
+--- a/runtime/gpu/hwshared.cpp
++++ b/runtime/gpu/hwshared.cpp
+@@ -14,7 +14,7 @@
+ namespace gpu {
+ 
+ float wide_squeeze(const DrawState &ds) {
+-    const float k = wide_k.load(std::memory_order_relaxed);
++    const float k = wide_k_drawn.load(std::memory_order_relaxed);  // (one factor per frame: wide_latch)
+     // The top screen's draws: its own viewport (240x400), and the 256x512 one the game draws the field's and battles'
+     // 3D scene with (a whole 256x512 target of its own, the view squeezed into it, then copied to the screen by one
+     // rectangle across it): squeezed there, that copy shows the wider view.
+@@ -36,7 +36,7 @@ s32 wide_edge(s32 y, float k, u32 scale, bool span, s32 len) {
+ static void wide_edges(s32 &y1, s32 &y2, float k, u32 scale, const DrawState &ds) {
+     const s32 len = (s32)lroundf(ds.vp_hh * 2);
+     const bool span = y1 <= 3 && y2 >= len - 3;
+-    const float out = wide_out.load(std::memory_order_relaxed);
++    const float out = wide_out_drawn.load(std::memory_order_relaxed);
+     s32 a = wide_edge(y1, k, scale, span, len), b = wide_edge(y2, k, scale, span, len);
+     if (!span && out > 0 && len == 400) {  // (layouts are drawn on the screen itself)
+         const s32 d = (s32)lroundf(out * k * scale);
+diff --git a/runtime/gpu/hwshared.h b/runtime/gpu/hwshared.h
+index 1ea9ed8..078bf77 100644
+--- a/runtime/gpu/hwshared.h
++++ b/runtime/gpu/hwshared.h
+@@ -203,6 +203,7 @@ struct DisplayImageBase {
+     int screen = -1;
+     u32 w = 0, h = 0;
+     u64 version = 0;  // new for every new image
++    float wk = 1;     // the widescreen factor its draws were squeezed by (a top-screen image: gpu::wide_k_frame)
+ };
+ // The part of a display image the screen shows: the framebuffer (`lines` rows of 240 pixels, `stride` bytes apart)
+ // may start inside a display transfer's output, e.g. NSMB2 transfers 256x416 and shows rows 16 to 415. The image's x
+@@ -241,6 +242,7 @@ template <class D> struct DisplayImages {
+         d.scale = scale;
+         d.version = ++version;
+         d.screen = out_h0 == 400 ? 0 : out_h0 == 320 ? 1 : -1;
++        d.wk = d.screen == 0 ? wide_k_frame.load(std::memory_order_relaxed) : 1.0f;
+         if (d.screen >= 0) last_screen_addr[d.screen] = out_paddr;
+         return d;
+     }
+diff --git a/runtime/gpu/pica.h b/runtime/gpu/pica.h
+index 5edebaf..c03c875 100644
+--- a/runtime/gpu/pica.h
++++ b/runtime/gpu/pica.h
+@@ -176,6 +176,7 @@ void texture_decode(const u8 *src, u32 w, u32 h, u32 fmt, u32 *out_rgba_rows_bot
+ u32 texture_level_bytes(u32 w, u32 h, u32 fmt);
+ u32 decode_etc1_texel(u64 block, u32 x, u32 y);  // x,y within 4x4, y=0 top row in memory
+ const TexEntry *texcache_get(u32 addr, u32 w, u32 h, u32 fmt, u32 levels);
++bool transfer_output(u32 paddr);  // (transfer.cpp: a display transfer or texture copy wrote there)
+ void texcache_invalidate(u32 paddr, u32 size);
+ void texcache_new_epoch();
+ void texcache_trim();
+diff --git a/runtime/gpu/transfer.cpp b/runtime/gpu/transfer.cpp
+index 7f149ce..937c3cb 100644
+--- a/runtime/gpu/transfer.cpp
++++ b/runtime/gpu/transfer.cpp
+@@ -1,12 +1,36 @@
+ // GX transfer engine: MemoryFill, DisplayTransfer and TextureCopy.
+ #include <algorithm>
+ #include <array>
++#include <atomic>
+ #include <utility>
+ 
+ #include "gpu/pica.h"
+ 
+ namespace gpu {
+ 
++// Where display transfers and texture copies have put their output (widescreen: a texture there is a copy of what
++// the GPU drew, e.g. a snapshot of the screen shown again behind a menu, already squeezed when it was drawn: never a
++// picture made for the screen). The last 128 different places; read without a lock (a stale entry only means a
++// picture keeps the old stretched look).
++static std::atomic<u32> xfer_lo[128], xfer_hi[128];
++static std::atomic<u32> xfer_next{0};
++static void note_transfer_output(u32 paddr, u32 size) {
++    for (u32 i = 0; i < 128; i++)
++        if (xfer_lo[i].load(std::memory_order_relaxed) == paddr) {
++            if (xfer_hi[i].load(std::memory_order_relaxed) < paddr + size) xfer_hi[i].store(paddr + size, std::memory_order_relaxed);
++            return;
++        }
++    const u32 i = xfer_next.fetch_add(1, std::memory_order_relaxed) % 128;
++    xfer_hi[i].store(0, std::memory_order_relaxed);
++    xfer_lo[i].store(paddr, std::memory_order_relaxed);
++    xfer_hi[i].store(paddr + size, std::memory_order_relaxed);
++}
++bool transfer_output(u32 paddr) {
++    for (u32 i = 0; i < 128; i++)
++        if (paddr >= xfer_lo[i].load(std::memory_order_relaxed) && paddr < xfer_hi[i].load(std::memory_order_relaxed)) return true;
++    return false;
++}
++
+ // the n-byte pattern repeated over the first len bytes of s (len rounded down to whole patterns): written once, then
+ // copied over twice the length each time
+ static void fill_pattern(u8 *s, u32 len, const u8 *pattern, u32 n) {
+@@ -185,9 +209,11 @@ void display_transfer(u32 in_paddr, u32 out_paddr, u32 in_dims, u32 out_dims, u3
+     }
+     const u32 ibpp = pixel_bytes(in_fmt), obpp = pixel_bytes(out_fmt);
+     if (flip && crop) out_paddr += (in_w - out_w0) * (out_h0 - 1) * obpp;
++    note_transfer_output(out_paddr, out_w0 * out_h0 * obpp);
+     raster_flush_touching(in_paddr, in_w * in_h * ibpp);
+     raster_flush_touching(out_paddr, out_w0 * out_h0 * obpp);
+     hw_poll();
++    if (out_h0 == 400) wide_latch();  // (widescreen: the frame's draws are in; the next one is drawn with the factor wanted now)
+     const u8 *src = pptr(in_paddr);
+     u8 *dst = pptr(out_paddr);
+     if (!src || !dst) {
+@@ -229,6 +255,7 @@ void texture_copy(u32 in_paddr, u32 out_paddr, u32 size, u32 in_width_gap, u32 o
+     const u32 out_total = size / out_width * (out_width + out_gap) + out_width;
+     raster_flush_touching(in_paddr, in_total);
+     raster_flush_touching(out_paddr, out_total);
++    note_transfer_output(out_paddr, out_total);
+     hw_poll();
+     if (hw_texture_copy(in_paddr, out_paddr, remaining, in_width, in_gap, out_width, out_gap)) return;
+     hw_guest_read(in_paddr, in_total);
+diff --git a/runtime/gpu/vk_shaders.h b/runtime/gpu/vk_shaders.h
+index 41bf0ed..ea364b0 100644
+--- a/runtime/gpu/vk_shaders.h
++++ b/runtime/gpu/vk_shaders.h
+@@ -24,7 +24,8 @@ layout(push_constant) uniform VsDraw {
+     vec4 rt;    // w, h, depth scale, depth offset
+     vec4 vp;    // viewport half width, half height, x, y
+     vec4 clip;  // user clip plane
+-    uvec4 flags;  // x: user clip plane enabled; y: widescreen squeeze (a float's bits; 0: none); z: no depth test
++    uvec4 flags;  // x: user clip plane enabled; y: widescreen squeeze (a float's bits; 0: none); z: no depth test;
++                  // w: texture 0's size (w | h << 16) when it is a plain 2D picture (0: none, or a render target's)
+ } D;
+ layout(location = 0) out vec4 v_color;
+ layout(location = 1) out vec4 v_tc01;
+@@ -82,6 +83,26 @@ void main() {
+             if (lo <= -e && hi >= e) {
+                 // (with a depth test too: a menu's backdrop drawn behind its 3D model, in the scene's own target)
+                 s = 1.0;
++                // ... unless it is a picture made for the screen, texel for pixel (a logo, a still, a movie's frame:
++                // texture 0 a plain picture, one texel per screen pixel both ways): it keeps its own shape, in the
++                // middle; what is drawn under it shows at the sides
++                if (D.flags.z != 0u && D.flags.w != 0u) {
++                    const vec2 tsz = vec2(float(D.flags.w & 0xffffu), float(D.flags.w >> 16));
++                    const vec3 sx = vec3(V(i0, 0u), V(i1, 0u), V(i2, 0u)) / tw.x;  // (the short side: x)
++                    const vec2 u0 = vec2(V(i0, 12u), V(i0, 13u)), u1 = vec2(V(i1, 12u), V(i1, 13u)), u2 = vec2(V(i2, 12u), V(i2, 13u));
++                    const vec2 c0 = u0 * tsz, c1 = u1 * tsz, c2 = u2 * tsz;
++                    // (its texture coordinates within one copy of the picture)
++                    const vec2 ulo = min(u0, min(u1, u2)), uhi = max(u0, max(u1, u2));
++                    const bool one = all(greaterThanEqual(ulo, vec2(-0.01))) && all(lessThanEqual(uhi, vec2(1.01)));
++                    const float d1t = t.y - t.x, d1x = sx.y - sx.x, d2t = t.z - t.x, d2x = sx.z - sx.x;
++                    const float det = d1t * d2x - d2t * d1x;
++                    if (one && abs(det) > 1e-4) {
++                        // texels per unit of t (the long side: vp.y pixels) and of x (the short side: vp.x pixels)
++                        const vec2 bt = ((c1 - c0) * d2x - (c2 - c0) * d1x) / det, bx = ((c2 - c0) * d1t - (c1 - c0) * d2t) / det;
++                        const float dpt = length(bt) / D.vp.y, dpx = length(bx) / D.vp.x;
++                        if (abs(dpt - 1.0) < 0.03 && abs(dpx - 1.0) < 0.03) s = k;
++                    }
++                }
+             } else if (D.flags.z == 0u) {
+                 // (a draw with a depth test: the 3D scene, its camera-facing sprites among it; squeezed as it is)
+             } else if (far <= 1.0 / k + (1.0 - k)) {  // (1 / k: where a piece moved out to the edge ends)
+diff --git a/runtime/gpu/vulkan.cpp b/runtime/gpu/vulkan.cpp
+index 3463332..0643dec 100644
+--- a/runtime/gpu/vulkan.cpp
++++ b/runtime/gpu/vulkan.cpp
+@@ -2670,6 +2670,7 @@ struct Prep {
+     // units whose texture is a snapshot of a render target (bit k)
+     ImgP keep[8];
+     u8 surf = 0;
++    u32 pic = 0;  // widescreen: texture 0's size (w | h << 16) when it is a plain 2D picture (not a render target)
+ };
+ 
+ // the vertex program kernels of a batch's draws, shading its vertices into gbuf_dev (dbuf: its vertex arrays)
+@@ -2924,6 +2925,7 @@ PassOut encode_pass(const RTConfig &rt, u32 H, GRT &col, GRT *dep, LoadAction cl
+         if (const float wk = wide_squeeze(ds); wk < 1) {  // (widescreen: see the shader)
+             memcpy(&vd.flags[1], &wk, 4);
+             vd.flags[2] = !ds.depth_test;
++            vd.flags[3] = pr.pic;
+         }
+         vkCmdPushConstants(cb, g_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof vd, &vd);
+         // the draw's resources
+@@ -3189,6 +3191,15 @@ void vk_flush(const RTConfig &rt, const MBatch &mb) {
+                 }
+                 if (g_framegen && fg_last_tex && tex == fg_last_tex->get()) pr.keep[k] = *fg_last_tex;
+                 if (!tex) tex = black.get();
++                // (not one in VRAM: a copy of the screen there is what the game's character-outline filter draws over
++                // the scene, texel for pixel too, and must stay with the scene it outlines; nor any other copy of what
++                // the GPU drew, made by a transfer: a snapshot shown again was squeezed when it was drawn; nor one that
++                // repeats: a tiled backdrop must still cover the sides)
++                auto clamped = [](u8 m) { return m == 0 || m == 1 || m == 4 || m == 5; };
++                if (k == 0 && !t.surf && t.type == 0 && t.w && t.h && t.w < 65536 && t.h < 65536 && t.face[0] &&
++                    clamped(t.wrap_s) && clamped(t.wrap_t) && !(t.face[0]->addr >= 0x18000000 && t.face[0]->addr < 0x18600000) &&
++                    !transfer_output(t.face[0]->addr))
++                    pr.pic = t.w | t.h << 16;
+                 pr.tv[k] = tex->view;
+                 pr.sm[k] = get_sampler(t, tex->levels, ul);
+                 // the LOD bias of a texture without mipmaps does nothing on the PICA (games leave any value);
+@@ -3708,7 +3719,7 @@ void fg_copy_to_present(VkCommandBuffer cb, const Buf &b, u64 image, u32 w, u32
+ }
+ // fn's ScreenImage for a view of a display buffer (copy_to only when presenting on this device)
+ void view_pixels(const BufP &buf, u32 dw, u64 tl, const DisplayView<DisplayImage> &v, const std::function<void(const ScreenImage &)> &fn) {
+-    ScreenImage si{(const u32 *)buf->p + (size_t)v.y0 * dw + v.x0, (int)v.w, (int)v.h, (int)dw, {}};
++    ScreenImage si{(const u32 *)buf->p + (size_t)v.y0 * dw + v.x0, (int)v.w, (int)v.h, (int)dw, {}, v.d->wk};
+     if (present_ok) si.copy_to = [&](u64 image) { return copy_view(*buf, dw, v, tl, image); };
+     fn(si);
+ }
+diff --git a/runtime/gpu_iface.h b/runtime/gpu_iface.h
+index b520466..147dd58 100644
+--- a/runtime/gpu_iface.h
++++ b/runtime/gpu_iface.h
+@@ -17,6 +17,11 @@ extern std::atomic<bool> key_green_strict;  // ("keygreen strict": only a flat b
+ extern std::atomic<float> wide_k;
+ // how far the profile moves the pieces by the top screen's side edges out, in its 400 (0: it does not; the frontend's)
+ extern std::atomic<float> wide_out;
++// What the draws are squeezed by now: wide_k and wide_out as they were when the last top-screen frame ended (taken
++// over at its display transfer: wide_latch), so that a frame is drawn with one factor; and the factor the frame before
++// that was drawn with (wide_k_frame: that of the latest top-screen picture, also when it has no GPU image).
++extern std::atomic<float> wide_k_drawn, wide_out_drawn, wide_k_frame;
++void wide_latch();
+ extern std::atomic<bool> wide_ok;  // the backend in use can do it (Vulkan)
+ extern std::atomic<bool> skip_post;  // the profile's "skippost" holds: full-screen self-filter passes are left out
+ void process_command_list(u32 paddr, u32 size_bytes);
+@@ -38,6 +43,7 @@ struct ScreenImage {
+     const u32 *px;
+     int w, h, pitch;
+     std::function<bool(u64 image)> copy_to;
++    float wide_k = 1;  // the widescreen factor the image's draws were squeezed by (1: none)
+ };
+ u64 use_display_image(u32 fb_paddr, u32 stride, u32 lines, u64 have, const std::function<void(const ScreenImage &)> &fn);
+ // Frame generation (framegen_mult() pictures shown per game frame: the in-between ones, then the frame itself). The
+diff --git a/runtime/hud.cpp b/runtime/hud.cpp
+index 36d9f3a..a509a68 100644
+--- a/runtime/hud.cpp
++++ b/runtime/hud.cpp
+@@ -300,11 +300,18 @@ const Tex &text(SDL_Renderer *r, const std::string &s, float size, float px) {
+ 
+ }  // namespace
+ 
+-void draw_images(SDL_Renderer *r, const SDL_FRect &top, const SDL_FRect &bottom) {
++void draw_images(SDL_Renderer *r, const SDL_FRect &top, const SDL_FRect &bottom, bool fresh) {
+     static std::map<std::string, Tex> loaded;  // (a picture that cannot be read: a null texture, logged once)
+-    for (const auto &im : profile::images()) {
++    static std::vector<bool> on;  // (each rule's condition as the last fresh call found it)
++    const auto &images = profile::images();
++    if (fresh || on.size() != images.size()) {
++        on.resize(images.size());
++        for (size_t i = 0; i < images.size(); i++) on[i] = profile::cond(images[i].cond);
++    }
++    for (size_t i = 0; i < images.size(); i++) {
++        const auto &im = images[i];
+         const SDL_FRect &scr = im.bottom ? bottom : top;
+-        if (scr.w <= 0 || !profile::cond(im.cond)) continue;
++        if (scr.w <= 0 || !on[i]) continue;
+         const float k = scr.w / (im.bottom ? 320.0f : 400.0f);
+         auto it = loaded.find(im.path);
+         if (it == loaded.end()) {
+diff --git a/runtime/hud.h b/runtime/hud.h
+index 36ad9b0..c3bc4f6 100644
+--- a/runtime/hud.h
++++ b/runtime/hud.h
+@@ -4,5 +4,7 @@
+ 
+ namespace hud {
+ void draw(SDL_Renderer *r, const SDL_FRect &top);  // top: where the top screen is, in render coordinates
+-void draw_images(SDL_Renderer *r, const SDL_FRect &top, const SDL_FRect &bottom);  // the profile's "image" rules
++// the profile's "image" rules; fresh: their conditions read now (a present showing the game's frame itself), else as
++// they were then (Smooth motion's in-between pictures come before that frame: a prompt must not show or go early)
++void draw_images(SDL_Renderer *r, const SDL_FRect &top, const SDL_FRect &bottom, bool fresh = true);
+ }
+diff --git a/runtime/main.cpp b/runtime/main.cpp
+index 23ea2f2..f76545c 100644
+--- a/runtime/main.cpp
++++ b/runtime/main.cpp
+@@ -76,7 +76,9 @@ static std::string choose_game(const std::filesystem::path &games_dir, const std
+ #endif
+ 
+ // In an app bundle nobody sees stderr: show fatal errors in a dialog that says where the log is.
++bool frontend_no_focus();
+ static void fatal_dialog(const char *msg) {
++    if (frontend_no_focus()) return;  // (RECOMP_NOFOCUS: a test window shows no dialog, the log says it)
+     std::string text = std::string(msg) + "\nLog: " + kernel::save_root() + "/log.txt";
+     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, g_game.title.c_str(), text.c_str(), nullptr);
+ }
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index 00fb83e..b790bb0 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -3509,7 +3509,11 @@ float set_wide(float units) {
+     wide_units.store(units, std::memory_order_relaxed);
+     return units;
+ }
+-float wide_shift(float lo, float hi) { return side_of(lo, hi) * wide_units.load(std::memory_order_relaxed); }
++// (the frontend's pieces and pictures go with the picture shown, which can still be one drawn before the setting or
++// the window changed: set_wide_shown)
++static std::atomic<float> wide_shown_units{0};
++void set_wide_shown(float units) { wide_shown_units.store(wide_hooked ? units : 0, std::memory_order_relaxed); }
++float wide_shift(float lo, float hi) { return side_of(lo, hi) * wide_shown_units.load(std::memory_order_relaxed); }
+ std::vector<std::string> runtime_used(const std::string &prefix) {
+     std::vector<std::string> out;
+     for (const Value &v : values)
+diff --git a/runtime/profile.h b/runtime/profile.h
+index 91a4872..8b1dbc1 100644
+--- a/runtime/profile.h
++++ b/runtime/profile.h
+@@ -193,7 +193,8 @@ void set_runtime(const std::string &flag, s64 v);
+ // that they sit by the wider picture's edges ("uiwide"); and how far a piece of the runtime's own that covers lo..hi
+ // of the 400 is to move with them (negative: to the left).
+ float set_wide(float units);  // (what is used: 0 without the "uiwide transforms")
+-float wide_shift(float lo, float hi);
++float wide_shift(float lo, float hi);  // (the frontend's: by set_wide_shown)
++void set_wide_shown(float units);  // the strip of the top-screen picture now shown (the frontend's pieces and pictures)
+ std::vector<std::string> runtime_used(const std::string &prefix);  // the runtime flags the profile reads that start so  // a "value <name> = runtime <flag>" (read at the next update)
+ bool onescreen();         // "onescreen": no corner screen in the single-screen layouts
+ const std::vector<Bind> &binds();

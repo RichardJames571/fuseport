@@ -48,6 +48,14 @@ value gasha = runtime uitop38
 value gres = runtime uitop40
 # (the machine's help line, gasya_l2_b: up with the lists, but not hidden while a message is, as the lists are)
 value gasl = runtime uitop39
+# (the field services' UI manager, [[0x6fdcac]+0x12c] (Learning Machine, shops, Team Edit...): its page stack depth at
+# +0x508 (2 with the machine's lists, 3 while a message or notice page is pushed over them) and +0x520, 1 from a message
+# page's push until the next page is in (also through the 2-4 frames between the machine's talk box and its notice,
+# when no box is drawn). "svcmsg": the lists and help line stand aside then too, so they no longer flash back between
+# two messages, nor show over the box in its first frames.)
+value svcdepth = u32 0x6fdcac > 0x12c > 0x508
+value svcpend = u8 0x6fdcac > 0x12c > 0x520
+value svcmsg = 1 when svcdepth >= 3 or svcpend == 1
 value tedit = runtime uitop42
 value teditb = runtime uitop43
 value tsw = runtime uitop44
@@ -328,6 +336,10 @@ uiwide btl_order_b.bl Part_btl_order_gauge_maxfusion01_enemy01 middle
 # (Dragon Ball History's list: its scroll bar lies in the last few units before the edge, and moved past the
 # screen's 400 the game does not draw it at all)
 uiwide location_b.bl List_0 middle
+# (Photo Fusion's two characters, photo04_t: they stand where the game puts them in its 3D picture, not by the
+# edges: sorted to the sides they stood 13 units further apart each)
+uiwide photo04_t.bl Null_model_char01 middle
+uiwide photo04_t.bl Null_model_char02 middle
 # (the radar's own backdrop picture made a see-through black instead, and kept out of sight: while the team key is
 # held it is stretched over the whole screen, as a dim backing behind both teams' lists)
 uipatch 0x3fa738 0x430 0x10 Picture_map_back01@btl_map_icon 0x78 0xb0000000
@@ -756,7 +768,7 @@ uinode charamake_cos_t.bl Null_model_char -25 0 when shop == 1 or shopl == 1
 # 227-381), y 63-191: "Spend Energy" y ~59-67, its rows y 71-92 and 94-115, "Spend Play Coins" y ~132-139, its rows
 # 137-158 and 159-181 (frames to 191), above Play Coins (191) and right of the energy bars (209).
 # Row text at 0.7.
-uitop 0x3fd2e4 gasya_b.bl 306.5 112 0.7 hide when gres == 1 or smsg == 1 or anote == 1
+uitop 0x3fd2e4 gasya_b.bl 306.5 112 0.7 hide when gres == 1 or smsg == 1 or anote == 1 or gasl == 1 and svcmsg == 1
 uitop 0x3fd2e4 gasya_l2_b.bl 306.5 112 0.7 hide when gres == 1
 # the bottom screen's dragon window (3D models) and its heading's star burst are not drawn (the heading text itself
 # is hidden by the game here; only the help line shows)
@@ -790,7 +802,7 @@ uitop 0x3fd2e4 gasya02_t.bl keep
 # 113,-15: Yes and No (x ~270-390) under the box, over the empty right-hand column.
 uinode msg_com02_left01_tb.bl PartRoot_0 86.94 -127.17 0.8235 when gasl == 1
 uinode msg_button_select02_b.bl List_0 113 -15 when gasl == 1 and smenu == 1
-uinode gasya_l2_b.bl Null_0 -111.4 2000 when gasl == 1 and smsg == 1 or gasl == 1 and anote == 1
+uinode gasya_l2_b.bl Null_0 -111.4 2000 when gasl == 1 and smsg == 1 or gasl == 1 and anote == 1 or gasl == 1 and svcmsg == 1
 # after a battle, the EXP screens (bottom) over the victory pose (top): header top left, the team's cards bottom right,
 # the reserve bar under them, Next / Skip top right. Told by the red star corner of the bottom screen, while the top
 # one is not the Results card (that one is laid out below).
