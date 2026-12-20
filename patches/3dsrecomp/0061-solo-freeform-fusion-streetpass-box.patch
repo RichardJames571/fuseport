@@ -18,10 +18,10 @@ index 30c0517..b7b7dcf 100644
      {"%d× anisotropic", "%d× anisotrope", "%d× anisotrop", "%d× anisotropico", "%d× anisotrópico"},
 diff --git a/runtime/partners.cpp b/runtime/partners.cpp
 new file mode 100755
-index 0000000..63d94e4
+index 0000000..c04fab8
 --- /dev/null
 +++ b/runtime/partners.cpp
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,150 @@
 +// Partners from the player's own characters (partners.h). Three of the game's calls are hooked (the profile names
 +// them; they are dispatched calls, games/<title id>/dispatched.txt):
 +//   list (r0, r1 a copy to fill, r2 1: read the partners again; returns their count): with the cheat on it returns
@@ -123,24 +123,28 @@ index 0000000..63d94e4
 +}
 +
 +void list_hook(CPU *c) {
-+    if (!on()) return;
++    if (!on()) {  // (the game's own list from now on: our entries forgotten)
++        count = 0, copy_at = 0;
++        return;
++    }
 +    const profile::Partners &p = profile::partners();
 +    const u32 dst = c->r[1];
-+    if (c->r[2] || !count) build(c);
++    build(c);  // (each time: the registered character, levels and moves as they are now)
 +    const u32 fit = std::min<u32>(count, (u32)p.room);
 +    if (p.count_at) {  // the game's own list (as if that many had come): never more than it has room for
 +        w32(p.count_at, fit);
 +        memcpy(gptr(p.count_at + 4), gptr(list_at), fit * kEntry);
 +    }
 +    if (dst) memcpy(gptr(dst), gptr(list_at), fit * kEntry);
-+    if (!c->r[2]) copy_at = dst;  // (the partner page reads its copy: its rows and pick come next)
++    // the partner page's copy (its rows and pick come next and point into it); another caller's: none
++    copy_at = (c->r[14] & ~1u) == p.list_from ? dst : 0;
 +    c->r[0] = count;
 +    c->pc = c->r[14];
 +}
 +
 +// r1, an entry (+ off) in the page's copy, made to point at the same entry in our list
 +void redirect(CPU *c, u32 off) {
-+    if (!on() || !copy_at || !count) return;
++    if (!copy_at || !count) return;  // (what the page was given, even if the cheat went off since)
 +    const u32 a = c->r[1];
 +    if (a < copy_at + off || (a - copy_at - off) % kEntry || (a - copy_at - off) / kEntry >= count) return;
 +    c->r[1] = list_at + (a - copy_at);
@@ -186,14 +190,14 @@ index 0000000..b0d43d9
 +
 +}  // namespace partners
 diff --git a/runtime/profile.cpp b/runtime/profile.cpp
-index 00fb83e..c7011d9 100644
+index 22a0e24..e4bd0db 100644
 --- a/runtime/profile.cpp
 +++ b/runtime/profile.cpp
 @@ -62,6 +62,14 @@
  //   cheat "<label>" note "<text>"
  //   cheat "<label>" returns <function> <number> [if r<n> + <offset> [& <mask>] == <number>]
  //   cheat "<label>" remember
-+//   partners "<label>" list <function> <count address> <room> | row <function> <from> | pick <function> <from> |
++//   partners "<label>" list <function> <count address> <room> <from> | row <function> <from> | pick <function> <from> |
 +//            roster <manager function> <array offset> <first offset> <count offset> <owned type> |
 +//            other <find function> <save address> <block offset> <key> | character <lookup function> <mask> |
 +//            recruited <index function> <address> <offset>... <record size> <word offset> <mask> (optional) |
@@ -204,7 +208,7 @@ index 00fb83e..c7011d9 100644
  //       An entry of the menu's Cheats page; the lines with the same label make one entry. Chosen, it writes each
  //       number (or the other value's number: e.g. an amount set to its cap) to its value's place in guest memory
  //       once, if every line's value is there and its condition holds (else the page says it is not available
-@@ -365,6 +373,7 @@
+@@ -374,6 +382,7 @@
  #include "settings.h"
  #include "lang.h"
  #include "gpu/texpack.h"
@@ -212,7 +216,7 @@ index 00fb83e..c7011d9 100644
  
  #include <algorithm>
  #include <atomic>
-@@ -491,6 +500,8 @@ std::vector<CheatWrite> cheat_writes;
+@@ -500,6 +509,8 @@ std::vector<CheatWrite> cheat_writes;
  // r<reg> + off, and mask, is eq). Fixed once the profile is loaded; the entry's on/off is read as the game calls fn.
  struct CheatReturn { int cheat; u32 fn, ret; int reg; u32 off, mask, eq; };
  std::vector<CheatReturn> cheat_returns;
@@ -221,7 +225,7 @@ index 00fb83e..c7011d9 100644
  std::set<std::string> cheat_bad;  // labels with a bad line: the whole entry is left out
  // a bad "cheat" line: its entry goes, with what it writes (later entries move up one)
  void drop_cheat(const std::string &label) {
-@@ -1395,6 +1406,49 @@ bool parse_line(const std::string &line, std::string &err) {
+@@ -1412,6 +1423,49 @@ bool parse_line(const std::string &line, std::string &err) {
          text16_rules.push_back(r);
          return true;
      }
@@ -239,11 +243,11 @@ index 00fb83e..c7011d9 100644
 +        std::vector<s64> n(t.size() - 3);
 +        bool ok = true;
 +        for (size_t i = 3; i < t.size(); i++) ok = ok && num(t[i], n[i - 3]) && n[i - 3] >= 0 && n[i - 3] <= 0xffffffffLL;
-+        const size_t want = k == "list" ? 3 : k == "row" || k == "pick" ? 2 : k == "roster" ? 5 : k == "other" ? 4 : k == "character" ? 2
++        const size_t want = k == "list" ? 4 : k == "row" || k == "pick" ? 2 : k == "roster" ? 5 : k == "other" ? 4 : k == "character" ? 2
 +                          : k == "level" || k == "name" ? 1 : k == "moves" ? 5 : 0;
 +        const bool rec = k == "recruited";  // recruited <index function> <address> <offset>... <size> <word offset> <mask>
 +        if (!ok || (rec ? n.size() < 5 : !want || n.size() != want)) {
-+            err = "expected 'partners \"<label>\" list <function> <count address> <room>', 'row <function> <from>', "
++            err = "expected 'partners \"<label>\" list <function> <count address> <room> <from>', 'row <function> <from>', "
 +                  "'pick <function> <from>', 'roster <manager> <array off> <first off> <count off> <owned type>', "
 +                  "'other <find> <save address> <block off> <key>', 'character <lookup> <mask>', "
 +                  "'recruited <index> <address> <offset>... <size> <word off> <mask>', 'level <function>', "
@@ -251,7 +255,7 @@ index 00fb83e..c7011d9 100644
 +            return false;
 +        }
 +        auto u = [&](size_t i) { return (u32)n[i]; };
-+        if (k == "list") p.list = u(0) & ~1u, p.count_at = u(1), p.room = (int)std::min<s64>(n[2], 64);
++        if (k == "list") p.list = u(0) & ~1u, p.count_at = u(1), p.room = (int)std::min<s64>(n[2], 64), p.list_from = u(3) & ~1u;
 +        if (k == "row") p.row = u(0) & ~1u, p.row_from = u(1) & ~1u;
 +        if (k == "pick") p.pick = u(0) & ~1u, p.pick_from = u(1) & ~1u;
 +        if (k == "roster") p.manager = u(0) & ~1u, p.roster_off = u(1), p.first_off = u(2), p.count_off = u(3), p.owned = (int)n[4];
@@ -271,7 +275,7 @@ index 00fb83e..c7011d9 100644
      if (d == "cheat") {
          if (t.size() < 3 || t[1].size() < 3 || t[1].front() != '"' || t[1].back() != '"') {
              err = "expected 'cheat \"<label>\" ...'";
-@@ -3163,6 +3217,22 @@ bool load() {
+@@ -3272,6 +3326,22 @@ bool load() {
              drop_cheat(label);
              i = (size_t)-1;  // (the list changed: from the start again; hooked functions are skipped)
          }
@@ -294,7 +298,7 @@ index 00fb83e..c7011d9 100644
          // remembered entries ("remember") that were on as the game last ran
          for (Cheat &ch : cheat_list) {
              if (!ch.remember) continue;
-@@ -3656,6 +3726,12 @@ bool set_play_coins(s64 n) {
+@@ -3769,6 +3839,12 @@ bool set_play_coins(s64 n) {
  }
  }  // namespace
  const std::vector<Cheat> &cheats() { return cheat_list; }
@@ -308,10 +312,10 @@ index 00fb83e..c7011d9 100644
      s64 n;
      for (const CheatWrite &w : cheat_writes)
 diff --git a/runtime/profile.h b/runtime/profile.h
-index 91a4872..9268e20 100644
+index 8b1dbc1..8f8713f 100644
 --- a/runtime/profile.h
 +++ b/runtime/profile.h
-@@ -228,6 +228,26 @@ struct Cheat {
+@@ -229,6 +229,27 @@ struct Cheat {
      bool remember = false;  // its on/off kept in settings.ini (cheats_on) between launches
  };
  const std::vector<Cheat> &cheats();
@@ -320,6 +324,7 @@ index 91a4872..9268e20 100644
 +struct Partners {
 +    std::string cheat;                    // the entry that switches it (made an On/Off entry); empty: none
 +    u32 list = 0, count_at = 0;           // the list's function (r1 a copy, r2 1: read again), the game's count
++    u32 list_from = 0;                    // the partner page's call of it (its copy: the rows and pick point into it)
 +    int room = 0;                         // entries the copy and the game's own list have room for
 +    u32 row = 0, row_from = 0;            // a row filled from an entry (r1), called from row_from
 +    u32 pick = 0, pick_from = 0;          // the picked entry's character (r1) built, called from pick_from
@@ -339,10 +344,10 @@ index 91a4872..9268e20 100644
  bool cheat_use(int i);    // a give: written now (false: not ready); a toggle: switched
  // read from guest memory now, from any thread (runtime flags: as of the last update)
 diff --git a/runtime/services/misc.cpp b/runtime/services/misc.cpp
-index 364d3e1..39eb36f 100644
+index 364d3e1..8710b16 100644
 --- a/runtime/services/misc.cpp
 +++ b/runtime/services/misc.cpp
-@@ -1,6 +1,8 @@
+@@ -1,9 +1,12 @@
  // Small services: ptm, ndm, ac, frd, boss, cecd, news, ir, mic, cam, y2r, ldr:ro, soc, ssl, http, ...
  #include <algorithm>
  #include <cstring>
@@ -351,7 +356,11 @@ index 364d3e1..39eb36f 100644
  #include <map>
  #include <vector>
  
-@@ -186,11 +188,64 @@ struct Ndm : Service {
++#include "../cloud.h"
+ #include "../loader.h"
+ #include "../service.h"
+ #include "services.h"
+@@ -186,11 +189,74 @@ struct Ndm : Service {
      }
  };
  
@@ -370,36 +379,46 @@ index 364d3e1..39eb36f 100644
  struct Cecd : Service {
      using Service::Service;
 +    static constexpr u32 MBOX_INFO = 2, INBOX_INFO = 3, OUTBOX_INFO = 4, MBOX_DIR = 11, MBOX_PROGRAM_ID = 150;
-+    bool loaded = false;
 +    std::string dir() { return save_root() + "/savedata"; }
 +    std::string file_name(std::pair<u32, u32> k) {
 +        char b[48];
 +        snprintf(b, sizeof b, "/recomp_cecd_%08x_%u.bin", k.first, k.second);
 +        return dir() + b;
 +    }
-+    void load() {  // (the first command: the save folder is known by then)
-+        if (loaded) return;
-+        loaded = true;
++    // (read again at each command: the folder is the truth, so a backup or quick save put back, or the save
++    // formatted, is seen at once; a box is a dozen small files and the game sends few commands)
++    void load() {
++        files.clear();
 +        std::error_code ec;
 +        for (const auto &e : std::filesystem::directory_iterator(dir(), ec)) {
++            const std::string n = e.path().filename().string();
 +            unsigned prog = 0, type = 0;
-+            if (sscanf(e.path().filename().string().c_str(), "recomp_cecd_%8x_%u.bin", &prog, &type) != 2) continue;
++            int end = 0;
++            if (sscanf(n.c_str(), "recomp_cecd_%8x_%u.bin%n", &prog, &type, &end) != 2 || end != (int)n.size()) continue;
 +            std::ifstream f(e.path(), std::ios::binary);
 +            files[{prog, type}].assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
 +        }
-+        if (!files.empty()) LOG("[cecd:u] %zu box files read from the save folder\n", files.size());
 +    }
-+    void store(std::pair<u32, u32> k) {  // (written through: a box changes rarely)
++    void store(std::pair<u32, u32> k) {  // (written whole to a .tmp, then renamed: never half a file)
++        save_lock();
 +        std::error_code ec;
 +        std::filesystem::create_directories(dir(), ec);
 +        auto it = files.find(k);
++        const std::string name = file_name(k);
 +        if (it == files.end()) {
-+            std::filesystem::remove(file_name(k), ec);
-+            return;
++            std::filesystem::remove(name, ec);
++        } else {
++            {
++                std::ofstream f(name + ".tmp", std::ios::binary | std::ios::trunc);
++                f.write((const char *)it->second.data(), (std::streamsize)it->second.size());
++                f.flush();
++                if (!f) LOG("[cecd:u] could not write %s\n", name.c_str());
++            }
++            std::filesystem::rename(name + ".tmp", name, ec);
++            if (ec) LOG("[cecd:u] could not write %s\n", name.c_str());
 +        }
-+        std::ofstream f(file_name(k), std::ios::binary | std::ios::trunc);
-+        f.write((const char *)it->second.data(), (std::streamsize)it->second.size());
-+        if (!f) LOG("[cecd:u] could not write %s\n", file_name(k).c_str());
++        save_unlock();
++        cloud_save_written();
 +    }
 +    void wrote(std::pair<u32, u32> k) {
 +        std::vector<u8> &f = files[k];
@@ -419,7 +438,7 @@ index 364d3e1..39eb36f 100644
      std::shared_ptr<Event> info = make_event(ONESHOT, "cecd info");
      std::shared_ptr<Event> state = make_event(ONESHOT, "cecd state");
      std::map<std::pair<u32, u32>, std::vector<u8>> files;  // (program id, path type) -> contents
-@@ -201,6 +256,14 @@ struct Cecd : Service {
+@@ -201,6 +267,14 @@ struct Cecd : Service {
          ipc.set(pos + 1, addr);
      }
      void handle(IPC &ipc) override {
@@ -434,7 +453,7 @@ index 364d3e1..39eb36f 100644
          switch (ipc.cmd()) {
          case 0x000F:  // GetCecInfoEventHandle
              ipc.ok(1, 2);
-@@ -217,7 +280,10 @@ struct Cecd : Service {
+@@ -217,7 +291,10 @@ struct Cecd : Service {
          case 0x0001: {  // Open(program id, path type, open mode, pid) -> file size
              cur = {ipc[1], ipc[2]};
              auto it = files.find(cur);
@@ -446,7 +465,7 @@ index 364d3e1..39eb36f 100644
              if (it == files.end()) {
                  ipc.result(NOT_FOUND, 2);
                  ipc.set(2, 0);
-@@ -239,12 +305,24 @@ struct Cecd : Service {
+@@ -239,14 +316,26 @@ struct Cecd : Service {
          case 0x0005: {  // Write(size, buffer)
              const u8 *p = (const u8 *)gptr(ipc[3]);
              files[cur].assign(p, p + ipc[1]);
@@ -470,9 +489,12 @@ index 364d3e1..39eb36f 100644
 +                store({ipc[1], ipc[2]});
 +            }
              ipc.ok(1, 2);
-             reply_buffer(ipc, 2, ipc[4], ipc[7], 0xA);
+-            reply_buffer(ipc, 2, ipc[4], ipc[7], 0xA);
++            reply_buffer(ipc, 2, ipc[4], ipc[8], 0xA);
              break;
-@@ -265,6 +343,7 @@ struct Cecd : Service {
+         case 0x0009:  // SetData(program id, size, option, buffer)
+             ipc.ok(1, 2);
+@@ -265,6 +354,7 @@ struct Cecd : Service {
          case 0x0011: {  // OpenAndWrite(size, program id, path type, open mode, pid, buffer)
              const u8 *p = (const u8 *)gptr(ipc[8]);
              files[{ipc[2], ipc[3]}].assign(p, p + ipc[1]);
