@@ -795,13 +795,15 @@ uitop 0x3fd2e4 gasya02_t.bl keep
 # no rule moves yet: see the optional rule below.)
 # In the machine the box no longer covers the energy rows: it goes above them, under the title, right of "Current
 # Energy", where the lists were (they stand aside while a message or a notice is up, rule above, as the dragon's
-# wishes do for its question; the help line too, below). Its bar (338x98 at -51,83 of PartRoot_0) at 0.7 (PartRoot_0
-# at 0.8235 of the box's 0.85): 237 wide, x 163-400, y 42-110, the speaker's name at ~31-39 (under the title, y 8-34),
-# above the Red Energy bar (from y 116) and right of the "Current Energy" heading (x 9-125). Its question ("Spend 1
+# wishes do for its question; the help line too, below). Its bar (338x98 at -51,83 of PartRoot_0) at ~0.81 (PartRoot_0
+# at 0.95 of the box's 0.85; 12-20: was 0.8235, which left the text at ~0.69 of its size, small and soft; now ~0.79):
+# seen in window shots (test\c2_trunks_test.bat), its red/yellow disc from x 131 to the right edge with the button
+# whole, the dark band y 46-106, the speaker's name at ~32-45 (under the title, y 8-30), above the Red Energy bar
+# (from y 116) and right of the "Current Energy" heading (x 9-125). Its question ("Spend 1
 # Play Coins for every 1 Special Move learned?") has its Yes / No in the Save menu's list (msg_button_select02_b,
 # "smenu": two buttons, Yes from y ~103, against the box): its list (List_0, at 113,-36 of the list's 0.62) moved to
 # 113,-15: Yes and No (x ~270-390) under the box, over the empty right-hand column.
-uinode msg_com02_left01_tb.bl PartRoot_0 86.94 -127.17 0.8235 when gasl == 1
+uinode msg_com02_left01_tb.bl PartRoot_0 76.94 -144 0.95 when gasl == 1
 # Its bar's red/yellow disc (the left end of HorizontalBar_0's own art, not a node of its own) is wholly in sight
 # here (elsewhere the box's left end is off the screen's edge), so it covered the start of the second line and the
 # speaker's name sat on it: the text (Text_0, 271 wide at 3.5,-26 of the bar) at 0.835, its left end moved right of the
