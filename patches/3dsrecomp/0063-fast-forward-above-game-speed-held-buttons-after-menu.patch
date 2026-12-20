@@ -1,0 +1,78 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index afc766c..949d6a1 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -230,6 +230,14 @@ static bool ff_on;                       // fast forward is in effect
+ static std::atomic<int> speed_now{100};  // the speed in effect, in percent: the setting's, or fast forward's
+ static int game_speed() { return speed_now.load(std::memory_order_relaxed); }
+ bool frontend_fast_forward() { return ff_on; }
++// The fast forward speed in effect for a setting: the setting, or, when it is not above the game speed (which made
++// holding the button do nothing), the next of 200 / 300 / 400 / 800% that is (the menu shows this one too). 0: off.
++int fast_forward_speed(int setting, int game) {
++    if (setting <= 0 || setting > game) return setting;
++    for (const int v : {200, 300, 400, 800})
++        if (v > game) return v;
++    return 800;
++}
+ // Screen layouts (F2 or the menu): the logical canvas and where each screen goes on it (w 0: not shown)
+ struct ScreenLayout {
+     const char *name;
+@@ -2922,7 +2930,8 @@ void frontend_run() {
+             static u64 ff_frames;
+             // (RECOMP_FF=<percent>, tests: in place of the setting, which stays as it is; 0: off)
+             static const char *ff_env = getenv("RECOMP_FF");
+-            const int ffs = ff_env ? (atoi(ff_env) <= 0 ? 0 : std::clamp(atoi(ff_env), 150, 800)) : g_settings.ff_speed;
++            const int ffs = fast_forward_speed(ff_env ? (atoi(ff_env) <= 0 ? 0 : std::clamp(atoi(ff_env), 150, 800))
++                                                      : g_settings.ff_speed, g_settings.speed);
+             bool ff_ended = false;
+             if (const bool want = ff_input && ffs > g_settings.speed && !paused && !det && !menu::keyboard_open();
+                 want != ff_on) {
+@@ -2978,7 +2987,12 @@ void frontend_run() {
+             u16 tx = 0, ty = 0;
+             s16 sx, sy;
+             poll_input(b, cx, cy, touch, tx, ty, sx, sy);
+-            if (paused || menu::keyboard_open()) b = 0, cx = cy = sx = sy = 0, touch = false;
++            // A button still held when the menu (or the on-screen keyboard) closes is not a new press: it stays out
++            // of the game until it is let go (Start held on the title counted as Press Start; B or A held past Esc
++            // reached the screen behind).
++            static u32 held_over = 0;
++            if (paused || menu::keyboard_open()) held_over = b, b = 0, cx = cy = sx = sy = 0, touch = false;
++            else if (held_over) held_over &= b, b &= ~held_over;
+             if (profile::start_gate((b & BTN_START) != 0, paused))  // ("startgate": a title's Press Start)
+                 b = 0, cx = cy = sx = sy = 0, touch = false;
+             b = profile::start_as(b, paused);  // ("startas": START played as A on a message only A closes)
+diff --git a/runtime/menu.cpp b/runtime/menu.cpp
+index f9ae764..a6c814a 100644
+--- a/runtime/menu.cpp
++++ b/runtime/menu.cpp
+@@ -287,10 +287,16 @@ Rows rows(Page p) {
+         val(r, "Game speed", std::to_string(s.speed) + "%",
+             s.speed == 100 ? "The game's normal pace." : "Everything runs at this pace, music included.",
+             [&s](int d) { cycle(s.speed, {50, 75, 100, 150, 200, 300}, d); });
+-        val(r, "Fast forward", s.ff_speed ? std::to_string(s.ff_speed) + "%" : "Off",
++        val(r, "Fast forward", s.ff_speed ? std::to_string(fast_forward_speed(s.ff_speed, s.speed)) + "%" : "Off",
+             "While Space, or RB on a gamepad (R1, or ZR on a Nintendo one), is held, the game runs this fast, without "
+             "sound. Let go for the normal speed.",
+-            [&s](int d) { cycle(s.ff_speed, {0, 200, 300, 400}, d); });
++            [&s](int d) {  // (only speeds above the game speed: the one shown is the one stepped from)
++                std::vector<int> v{0};
++                for (const int x : {200, 300, 400, 800})
++                    if (x > s.speed && (x < 800 || v.size() == 1)) v.push_back(x);
++                if (s.ff_speed) s.ff_speed = fast_forward_speed(s.ff_speed, s.speed);
++                cycle(s.ff_speed, v, d);
++            });
+         sec(r, "Saving");
+         if (quicksave::autosave_configured())
+             tog(r, "Autosave", s.autosave,
+diff --git a/runtime/menu.h b/runtime/menu.h
+index 79f7878..ca50fca 100644
+--- a/runtime/menu.h
++++ b/runtime/menu.h
+@@ -32,6 +32,7 @@ int frontend_layout_count();
+ const char *frontend_layout_name(int layout);
+ int frontend_classic_layout();  // the layout the "Classic 3DS layout" picked by the window's shape (-1: the player's own)
+ void frontend_set_fullscreen(bool on);
++int fast_forward_speed(int setting, int game);  // the fast forward speed in effect (frontend.cpp)
+ bool frontend_fast_forward();  // the fast-forward button is held and in effect (frontend.cpp)
+ bool frontend_typing();  // the game's own keyboard is up and the host keyboard types into it (profile "keyboard")
+ void frontend_set_split(bool on);  // separate windows, one per screen
