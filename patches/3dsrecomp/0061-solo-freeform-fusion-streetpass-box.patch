@@ -1,0 +1,482 @@
+diff --git a/runtime/lang.cpp b/runtime/lang.cpp
+index 30c0517..b7b7dcf 100644
+--- a/runtime/lang.cpp
++++ b/runtime/lang.cpp
+@@ -555,6 +555,13 @@ const Entry kTable[] = {
+      "comunque.",
+      "Cualquier pareja de personajes con Fusión EX puede fusionarse sin requisitos de nivel ni de historia. Sigue "
+      "haciendo falta energía."},
++    {"Solo Freeform Fusion", "Fusion libre en solo", "Freie Fusion solo", "Fusione libera in solitario",
++     "Fusión libre en solitario"},
++    {"Freeform Fusion without StreetPass: your own characters are the fusion partners.",
++     "Fusion libre sans StreetPass : vos propres personnages servent de partenaires de fusion.",
++     "Freie Fusion ohne StreetPass: Deine eigenen Charaktere sind die Fusionspartner.",
++     "Fusione libera senza StreetPass: i tuoi personaggi fanno da partner per la fusione.",
++     "Fusión libre sin StreetPass: tus propios personajes son los compañeros de fusión."},
+     // ---- Advanced
+     {"Texture filtering", "Filtrage des textures", "Texturfilterung", "Filtro delle texture", "Filtrado de texturas"},
+     {"%d× anisotropic", "%d× anisotrope", "%d× anisotrop", "%d× anisotropico", "%d× anisotrópico"},
+diff --git a/runtime/partners.cpp b/runtime/partners.cpp
+new file mode 100755
+index 0000000..63d94e4
+--- /dev/null
++++ b/runtime/partners.cpp
+@@ -0,0 +1,146 @@
++// Partners from the player's own characters (partners.h). Three of the game's calls are hooked (the profile names
++// them; they are dispatched calls, games/<title id>/dispatched.txt):
++//   list (r0, r1 a copy to fill, r2 1: read the partners again; returns their count): with the cheat on it returns
++//     the player's own characters instead, as entries in a list of our own in guest memory; the copy and the game's
++//     own list (count at count_at) get only as many as they have room for, so neither is ever overrun.
++//   row (r0 a list row, r1 an entry), made by the partner page for each row from its copy: r1 points into our list
++//     instead, so rows past the copy's room show the right characters too.
++//   pick (r0, r1 the picked entry's character), made by the partner page with the picked row's entry: r1 points into
++//     our list instead.
++// An entry is the game's (Dragon Ball Fusions 2.2.0, 0x30 bytes): +0x00 the sender's name (12 bytes, then 12 zero
++// bytes), +0x18 the character's id, +0x1c its level, +0x20 up to 3 Special Moves, +0x2c 0. The characters are the
++// manager's roster entries of the "owned" type with a plain id whose record says they are recruited, as the game
++// finds them by id, less the one registered as the other half of the fusion; their Special Moves are the ones set
++// (with an info function: only those whose kind is up to kind_max).
++#include "partners.h"
++
++#include <algorithm>
++#include <cstdlib>
++#include <cstring>
++#include <mutex>
++#include <vector>
++
++#include "cpu.h"
++#include "profile.h"
++#include "rt.h"
++
++namespace partners {
++namespace {
++
++constexpr u32 kEntry = 0x30;
++constexpr u32 kMax = 0x440;  // (the game's roster has room for 0x440 characters)
++
++u32 list_at;    // our list in guest memory (kMax entries)
++u32 count;      // entries in it
++u32 copy_at;    // the partner page's copy (its row and pick calls point into it), 0: not seen yet
++
++bool on() {
++    const profile::Partners &p = profile::partners();
++    return !p.cheat.empty() && profile::cheat_on(p.cheat);
++}
++
++// our list read again from the game (on the game's thread, as it asks for the partners)
++void build(CPU *c) {
++    const profile::Partners &p = profile::partners();
++    if (!list_at) list_at = mem::hle_alloc(kMax * kEntry);
++    count = 0;
++    if (!list_at) return;
++    u32 other = 0xffffffffu;  // the registered character (the other half), left out
++    if (const u32 save = p.save_at ? r32(p.save_at) : 0) {
++        const u32 e = rt_guest_call(c, p.find, save + p.block_off, p.key, 0);
++        if (e) other = r32(e + 8);
++    }
++    const u32 mgr = rt_guest_call(c, p.manager);
++    if (!mgr) return;
++    // (the registered id need not be the roster's: the game finds that character by it, so compare characters too)
++    const u32 other_ch = p.lookup && other != 0xffffffffu ? rt_guest_call(c, p.lookup, mgr, other, p.lookup_mask) : 0;
++    const u32 arr = r32(mgr + p.roster_off), first = p.first_off == 0xffffffffu ? 0 : r32(mgr + p.first_off), n = r32(mgr + p.count_off);
++    for (u32 i = first; i < n && count < kMax; i++) {
++        u32 ch = r32(arr + i * 4);
++        if (!ch || (p.owned < 256 && r8(ch) != (u8)p.owned)) continue;  // (256: any type)
++        const u32 id = r32(ch + 4);
++        if ((id & 0xf0000000u) || id == other) continue;
++        if (p.rec_index) {  // the game's record of the character (its word at rec_off is 0 until it is recruited)
++            u32 t = p.rec_chain.empty() ? 0 : p.rec_chain[0];
++            for (size_t k = 1; k < p.rec_chain.size() && t; k++) t = r32(t) + p.rec_chain[k];
++            t = t ? r32(t) : 0;
++            const u32 idx = rt_guest_call(c, p.rec_index, mgr, id);
++            if (!t || idx == 0xffffffffu || !(r32(t + idx * p.rec_size + p.rec_off) & p.rec_mask)) continue;
++        }
++        if (p.lookup) {  // the character as the game finds it by id (none: not one of the player's)
++            ch = rt_guest_call(c, p.lookup, mgr, id, p.lookup_mask);
++            if (!ch || ch == other_ch) continue;
++        }
++        const u32 e = list_at + count * kEntry;
++        memset(gptr(e), 0, kEntry);
++        if (p.name)
++            if (const u32 s = rt_guest_call(c, p.name, ch))  // (UTF-16, at most 6 letters fit)
++                for (u32 k = 0; k < 6 && r8(s + 2 * k) | r8(s + 2 * k + 1); k++) memcpy(gptr(e + 2 * k), gptr(s + 2 * k), 2);
++        w32(e + 0x18, id);
++        w32(e + 0x1c, rt_guest_call(c, p.level, ch));
++        const u32 nm = rt_guest_call(c, p.moves_n, ch, 1);
++        for (u32 k = 0, kept = 0; k < nm && k < 16 && kept < 3; k++) {
++            const u32 mv = rt_guest_call(c, p.move_get, ch, k, 1);
++            if (!mv) continue;
++            if (p.move_info) {  // (0: every set move kept)
++                const u32 info = rt_guest_call(c, p.move_info, mgr, mv);
++                if (!info || r32(info + p.kind_off) > (u32)p.kind_max) continue;
++            }
++            w32(e + 0x20 + 4 * kept++, mv);
++        }
++        static const bool trace = getenv("RECOMP_PARTNERS_TRACE") != nullptr;  // (debugging: each entry)
++        if (trace)
++            LOG("[partners] %08x t%u: id %x level %u moves %x %x %x name %04x %04x %04x\n", ch, r8(ch), id, r32(e + 0x1c), r32(e + 0x20),
++                r32(e + 0x24), r32(e + 0x28), r32(e) & 0xffff, r32(e) >> 16, r32(e + 4) & 0xffff);
++        count++;
++    }
++    static int logged;
++    if (logged++ < 4) LOG("[partners] %u of the player's characters offered (registered: %08x, %08x)\n", count, other, other_ch);
++}
++
++void list_hook(CPU *c) {
++    if (!on()) return;
++    const profile::Partners &p = profile::partners();
++    const u32 dst = c->r[1];
++    if (c->r[2] || !count) build(c);
++    const u32 fit = std::min<u32>(count, (u32)p.room);
++    if (p.count_at) {  // the game's own list (as if that many had come): never more than it has room for
++        w32(p.count_at, fit);
++        memcpy(gptr(p.count_at + 4), gptr(list_at), fit * kEntry);
++    }
++    if (dst) memcpy(gptr(dst), gptr(list_at), fit * kEntry);
++    if (!c->r[2]) copy_at = dst;  // (the partner page reads its copy: its rows and pick come next)
++    c->r[0] = count;
++    c->pc = c->r[14];
++}
++
++// r1, an entry (+ off) in the page's copy, made to point at the same entry in our list
++void redirect(CPU *c, u32 off) {
++    if (!on() || !copy_at || !count) return;
++    const u32 a = c->r[1];
++    if (a < copy_at + off || (a - copy_at - off) % kEntry || (a - copy_at - off) / kEntry >= count) return;
++    c->r[1] = list_at + (a - copy_at);
++}
++
++void row_hook(CPU *c) {
++    if ((c->r[14] & ~1u) == profile::partners().row_from) redirect(c, 0);
++}
++
++void pick_hook(CPU *c) {
++    if ((c->r[14] & ~1u) == profile::partners().pick_from) redirect(c, 0x18);
++}
++
++}  // namespace
++
++void install() {
++    const profile::Partners &p = profile::partners();
++    if (p.cheat.empty()) return;
++    if (!rt_try_add_dispatch_hook(p.list, list_hook) || !rt_try_add_dispatch_hook(p.row, row_hook) ||
++        !rt_try_add_dispatch_hook(p.pick, pick_hook)) {
++        LOG("[partners] no dispatch hooks left: \"%s\" does nothing\n", p.cheat.c_str());
++        return;
++    }
++    LOG("[partners] \"%s\": partner list %08x, rows %08x, pick %08x\n", p.cheat.c_str(), p.list, p.row, p.pick);
++}
++
++}  // namespace partners
+diff --git a/runtime/partners.h b/runtime/partners.h
+new file mode 100755
+index 0000000..b0d43d9
+--- /dev/null
++++ b/runtime/partners.h
+@@ -0,0 +1,11 @@
++// Partners from the player's own characters, for games whose profile has "partners" lines: while the profile's
++// cheat entry is on (Esc > Cheats), a list of partners that would come from other players (Dragon Ball Fusions'
++// Freeform Fusion partners, which arrive by StreetPass on a 3DS) holds the player's own characters instead. The game
++// builds the picked partner and does the rest itself; nothing is written to the save here.
++#pragma once
++
++namespace partners {
++
++void install();  // after the profile is loaded: its calls hooked (a profile without "partners" lines: nothing)
++
++}  // namespace partners
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index 00fb83e..c7011d9 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -62,6 +62,14 @@
+ //   cheat "<label>" note "<text>"
+ //   cheat "<label>" returns <function> <number> [if r<n> + <offset> [& <mask>] == <number>]
+ //   cheat "<label>" remember
++//   partners "<label>" list <function> <count address> <room> | row <function> <from> | pick <function> <from> |
++//            roster <manager function> <array offset> <first offset> <count offset> <owned type> |
++//            other <find function> <save address> <block offset> <key> | character <lookup function> <mask> |
++//            recruited <index function> <address> <offset>... <record size> <word offset> <mask> (optional) |
++//            level <function> |
++//            moves <count function> <get function> <info function> <kind offset> <max kind> | name <function>
++//       (runtime/partners.cpp) while the cheat entry <label> is on, the partner list <function> holds the player's
++//       own characters; all lines but "name" are needed (a bad or missing one: the entry and its partners go).
+ //       An entry of the menu's Cheats page; the lines with the same label make one entry. Chosen, it writes each
+ //       number (or the other value's number: e.g. an amount set to its cap) to its value's place in guest memory
+ //       once, if every line's value is there and its condition holds (else the page says it is not available
+@@ -365,6 +373,7 @@
+ #include "settings.h"
+ #include "lang.h"
+ #include "gpu/texpack.h"
++#include "partners.h"
+ 
+ #include <algorithm>
+ #include <atomic>
+@@ -491,6 +500,8 @@ std::vector<CheatWrite> cheat_writes;
+ // r<reg> + off, and mask, is eq). Fixed once the profile is loaded; the entry's on/off is read as the game calls fn.
+ struct CheatReturn { int cheat; u32 fn, ret; int reg; u32 off, mask, eq; };
+ std::vector<CheatReturn> cheat_returns;
++Partners partner_cfg;
++std::set<std::string> partner_lines;  // the "partners" lines read (all but "name" are needed)
+ std::set<std::string> cheat_bad;  // labels with a bad line: the whole entry is left out
+ // a bad "cheat" line: its entry goes, with what it writes (later entries move up one)
+ void drop_cheat(const std::string &label) {
+@@ -1395,6 +1406,49 @@ bool parse_line(const std::string &line, std::string &err) {
+         text16_rules.push_back(r);
+         return true;
+     }
++    if (d == "partners") {  // (runtime/partners.cpp)
++        if (t.size() < 4 || t[1].size() < 3 || t[1].front() != '"' || t[1].back() != '"') {
++            err = "expected 'partners \"<label>\" <what> <numbers>'";
++            return false;
++        }
++        const std::string label = t[1].substr(1, t[1].size() - 2), &k = t[2];
++        Partners &p = partner_cfg;
++        if (!p.cheat.empty() && p.cheat != label) {
++            err = "only one 'partners' entry";
++            return false;
++        }
++        std::vector<s64> n(t.size() - 3);
++        bool ok = true;
++        for (size_t i = 3; i < t.size(); i++) ok = ok && num(t[i], n[i - 3]) && n[i - 3] >= 0 && n[i - 3] <= 0xffffffffLL;
++        const size_t want = k == "list" ? 3 : k == "row" || k == "pick" ? 2 : k == "roster" ? 5 : k == "other" ? 4 : k == "character" ? 2
++                          : k == "level" || k == "name" ? 1 : k == "moves" ? 5 : 0;
++        const bool rec = k == "recruited";  // recruited <index function> <address> <offset>... <size> <word offset> <mask>
++        if (!ok || (rec ? n.size() < 5 : !want || n.size() != want)) {
++            err = "expected 'partners \"<label>\" list <function> <count address> <room>', 'row <function> <from>', "
++                  "'pick <function> <from>', 'roster <manager> <array off> <first off> <count off> <owned type>', "
++                  "'other <find> <save address> <block off> <key>', 'character <lookup> <mask>', "
++                  "'recruited <index> <address> <offset>... <size> <word off> <mask>', 'level <function>', "
++                  "'moves <count> <get> <info> <kind off> <max kind>' or 'name <function>'";
++            return false;
++        }
++        auto u = [&](size_t i) { return (u32)n[i]; };
++        if (k == "list") p.list = u(0) & ~1u, p.count_at = u(1), p.room = (int)std::min<s64>(n[2], 64);
++        if (k == "row") p.row = u(0) & ~1u, p.row_from = u(1) & ~1u;
++        if (k == "pick") p.pick = u(0) & ~1u, p.pick_from = u(1) & ~1u;
++        if (k == "roster") p.manager = u(0) & ~1u, p.roster_off = u(1), p.first_off = u(2), p.count_off = u(3), p.owned = (int)n[4];
++        if (k == "other") p.find = u(0) & ~1u, p.save_at = u(1), p.block_off = u(2), p.key = u(3);
++        if (rec) {
++            p.rec_index = u(0) & ~1u, p.rec_size = u(n.size() - 3), p.rec_off = u(n.size() - 2), p.rec_mask = u(n.size() - 1);
++            p.rec_chain.assign(n.begin() + 1, n.end() - 3);
++        }
++        if (k == "character") p.lookup = u(0) & ~1u, p.lookup_mask = u(1);
++        if (k == "level") p.level = u(0) & ~1u;
++        if (k == "moves") p.moves_n = u(0) & ~1u, p.move_get = u(1) & ~1u, p.move_info = u(2) & ~1u, p.kind_off = u(3), p.kind_max = (int)n[4];
++        if (k == "name") p.name = u(0) & ~1u;
++        p.cheat = label;
++        partner_lines.insert(k);
++        return true;
++    }
+     if (d == "cheat") {
+         if (t.size() < 3 || t[1].size() < 3 || t[1].front() != '"' || t[1].back() != '"') {
+             err = "expected 'cheat \"<label>\" ...'";
+@@ -3163,6 +3217,22 @@ bool load() {
+             drop_cheat(label);
+             i = (size_t)-1;  // (the list changed: from the start again; hooked functions are skipped)
+         }
++        // "partners": all its lines there and its entry there (else both go), then its calls hooked
++        if (!partner_cfg.cheat.empty()) {
++            int ci = 0;
++            while (ci < (int)cheat_list.size() && cheat_list[ci].label != partner_cfg.cheat) ci++;
++            bool all = true;
++            for (const char *k : {"list", "row", "pick", "roster", "other", "character", "level", "moves"}) all = all && partner_lines.count(k);
++            if (ci == (int)cheat_list.size() || !all) {
++                LOG("[profile] partners \"%s\" left out (%s)\n", partner_cfg.cheat.c_str(),
++                    all ? "no such cheat entry" : "a line is missing");
++                if (ci < (int)cheat_list.size()) drop_cheat(partner_cfg.cheat);
++                partner_cfg = Partners{};
++            } else {
++                cheat_list[ci].toggle = true;
++                partners::install();
++            }
++        }
+         // remembered entries ("remember") that were on as the game last ran
+         for (Cheat &ch : cheat_list) {
+             if (!ch.remember) continue;
+@@ -3656,6 +3726,12 @@ bool set_play_coins(s64 n) {
+ }
+ }  // namespace
+ const std::vector<Cheat> &cheats() { return cheat_list; }
++bool cheat_on(const std::string &label) {
++    for (const Cheat &c : cheat_list)
++        if (c.label == label) return c.on;
++    return false;
++}
++const Partners &partners() { return partner_cfg; }
+ bool cheat_ready(int i) {
+     s64 n;
+     for (const CheatWrite &w : cheat_writes)
+diff --git a/runtime/profile.h b/runtime/profile.h
+index 91a4872..9268e20 100644
+--- a/runtime/profile.h
++++ b/runtime/profile.h
+@@ -228,6 +228,26 @@ struct Cheat {
+     bool remember = false;  // its on/off kept in settings.ini (cheats_on) between launches
+ };
+ const std::vector<Cheat> &cheats();
++bool cheat_on(const std::string &label);  // that entry is there and on
++// "partners": a partner list filled with the player's own characters while a cheat entry is on (runtime/partners.cpp)
++struct Partners {
++    std::string cheat;                    // the entry that switches it (made an On/Off entry); empty: none
++    u32 list = 0, count_at = 0;           // the list's function (r1 a copy, r2 1: read again), the game's count
++    int room = 0;                         // entries the copy and the game's own list have room for
++    u32 row = 0, row_from = 0;            // a row filled from an entry (r1), called from row_from
++    u32 pick = 0, pick_from = 0;          // the picked entry's character (r1) built, called from pick_from
++    u32 manager = 0, roster_off = 0, first_off = 0, count_off = 0;  // the characters: manager(), its array, first, count
++    int owned = -1;                       // a roster entry's type (its first byte; 256: any)
++    u32 rec_index = 0, rec_size = 0, rec_off = 0, rec_mask = 0;  // recruited: the word at rec_off & rec_mask != 0 in
++    std::vector<u32> rec_chain;           // record rec_index(manager, id) (rec_size each) at [chain] (none: no check)
++    u32 lookup = 0, lookup_mask = 0;      // the player's character of an id: lookup(manager, id, mask) (0: not theirs)
++    u32 find = 0, save_at = 0, block_off = 0, key = 0;  // left out: find([save_at] + block_off, key, 0) + 8
++    u32 level = 0;                        // level(character)
++    u32 moves_n = 0, move_get = 0, move_info = 0, kind_off = 0;  // moves_n(ch, 1), move_get(ch, i, 1), move_info(manager, move)
++    int kind_max = -1;                    // a move kept if [info + kind_off] <= kind_max
++    u32 name = 0;                         // name(character): its UTF-16 name (0: none)
++};
++const Partners &partners();
+ bool cheat_ready(int i);  // its values are there and their conditions hold
+ bool cheat_use(int i);    // a give: written now (false: not ready); a toggle: switched
+ // read from guest memory now, from any thread (runtime flags: as of the last update)
+diff --git a/runtime/services/misc.cpp b/runtime/services/misc.cpp
+index 364d3e1..39eb36f 100644
+--- a/runtime/services/misc.cpp
++++ b/runtime/services/misc.cpp
+@@ -1,6 +1,8 @@
+ // Small services: ptm, ndm, ac, frd, boss, cecd, news, ir, mic, cam, y2r, ldr:ro, soc, ssl, http, ...
+ #include <algorithm>
+ #include <cstring>
++#include <filesystem>
++#include <fstream>
+ #include <map>
+ #include <vector>
+ 
+@@ -186,11 +188,64 @@ struct Ndm : Service {
+     }
+ };
+ 
+-// cecd:u (StreetPass): message boxes kept in memory for the session. Games look for their box at start and create it
+-// when it is missing (OpenAndRead fails, OpenAndWrite + SetData make it), so files written can be read back; nothing
+-// is ever exchanged.
++std::string save_root();
++
++// cecd:u (StreetPass): message boxes kept with the save (savedata/recomp_cecd_<program id>_<path type>.bin, so
++// they go with it into backups), so a box a game
++// made (its "Register for StreetPass") is still there at the next start, as on a 3DS. Games look for their box at
++// start and create it when it is missing (OpenAndRead fails, OpenAndWrite + SetData make it), so files written can be
++// read back; nothing is ever exchanged. A box's program id file (path type 150) is made with the box, as the 3DS
++// does, and an inbox / outbox info file (path types 3 / 4) written by the game gets its size field set, as the 3DS
++// keeps it (the game reads it back and checks it); deleting the box (path type 11) deletes all its files.
+ struct Cecd : Service {
+     using Service::Service;
++    static constexpr u32 MBOX_INFO = 2, INBOX_INFO = 3, OUTBOX_INFO = 4, MBOX_DIR = 11, MBOX_PROGRAM_ID = 150;
++    bool loaded = false;
++    std::string dir() { return save_root() + "/savedata"; }
++    std::string file_name(std::pair<u32, u32> k) {
++        char b[48];
++        snprintf(b, sizeof b, "/recomp_cecd_%08x_%u.bin", k.first, k.second);
++        return dir() + b;
++    }
++    void load() {  // (the first command: the save folder is known by then)
++        if (loaded) return;
++        loaded = true;
++        std::error_code ec;
++        for (const auto &e : std::filesystem::directory_iterator(dir(), ec)) {
++            unsigned prog = 0, type = 0;
++            if (sscanf(e.path().filename().string().c_str(), "recomp_cecd_%8x_%u.bin", &prog, &type) != 2) continue;
++            std::ifstream f(e.path(), std::ios::binary);
++            files[{prog, type}].assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
++        }
++        if (!files.empty()) LOG("[cecd:u] %zu box files read from the save folder\n", files.size());
++    }
++    void store(std::pair<u32, u32> k) {  // (written through: a box changes rarely)
++        std::error_code ec;
++        std::filesystem::create_directories(dir(), ec);
++        auto it = files.find(k);
++        if (it == files.end()) {
++            std::filesystem::remove(file_name(k), ec);
++            return;
++        }
++        std::ofstream f(file_name(k), std::ios::binary | std::ios::trunc);
++        f.write((const char *)it->second.data(), (std::streamsize)it->second.size());
++        if (!f) LOG("[cecd:u] could not write %s\n", file_name(k).c_str());
++    }
++    void wrote(std::pair<u32, u32> k) {
++        std::vector<u8> &f = files[k];
++        if ((k.second == INBOX_INFO || k.second == OUTBOX_INFO) && f.size() >= 0x20 && f[0] == 0x62 && f[1] == 0x62) {
++            const u32 n = (u32)f.size();  // (u16 magic "bb", u16, u32 the info's size: the header + message headers)
++            memcpy(&f[4], &n, 4);
++        }
++        store(k);
++        if (k.second == MBOX_INFO && !files.count({k.first, MBOX_PROGRAM_ID})) {  // the box was made
++            const u64 title = 0x0004000000000000ull | k.first;
++            std::vector<u8> &v = files[{k.first, MBOX_PROGRAM_ID}];
++            v.resize(8);
++            memcpy(v.data(), &title, 8);
++            store({k.first, MBOX_PROGRAM_ID});
++        }
++    }
+     std::shared_ptr<Event> info = make_event(ONESHOT, "cecd info");
+     std::shared_ptr<Event> state = make_event(ONESHOT, "cecd state");
+     std::map<std::pair<u32, u32>, std::vector<u8>> files;  // (program id, path type) -> contents
+@@ -201,6 +256,14 @@ struct Cecd : Service {
+         ipc.set(pos + 1, addr);
+     }
+     void handle(IPC &ipc) override {
++        handle_cmd(ipc);
++        static const bool trace = getenv("RECOMP_CECD_TRACE") != nullptr;  // (debugging: every command and its result)
++        if (trace)
++            LOG("[cecd:u] %08x %08x %08x %08x %08x %08x %08x %08x -> %08x\n", ipc[0], ipc[1], ipc[2], ipc[3], ipc[4],
++                ipc[5], ipc[6], ipc[7], r32(ipc.buf + 4));
++    }
++    void handle_cmd(IPC &ipc) {
++        load();
+         switch (ipc.cmd()) {
+         case 0x000F:  // GetCecInfoEventHandle
+             ipc.ok(1, 2);
+@@ -217,7 +280,10 @@ struct Cecd : Service {
+         case 0x0001: {  // Open(program id, path type, open mode, pid) -> file size
+             cur = {ipc[1], ipc[2]};
+             auto it = files.find(cur);
+-            if (it == files.end() && (ipc[3] & 8)) it = files.emplace(cur, std::vector<u8>{}).first;  // create
++            if (it == files.end() && (ipc[3] & 8)) {  // create
++                it = files.emplace(cur, std::vector<u8>{}).first;
++                wrote(cur);
++            }
+             if (it == files.end()) {
+                 ipc.result(NOT_FOUND, 2);
+                 ipc.set(2, 0);
+@@ -239,12 +305,24 @@ struct Cecd : Service {
+         case 0x0005: {  // Write(size, buffer)
+             const u8 *p = (const u8 *)gptr(ipc[3]);
+             files[cur].assign(p, p + ipc[1]);
++            wrote(cur);
+             ipc.ok(1, 2);
+             reply_buffer(ipc, 2, ipc[1], ipc[3], 0xA);
+             break;
+         }
+         case 0x0008:  // Delete(program id, path type, is outbox, message id size, pid, message id)
+-            files.erase({ipc[1], ipc[2]});
++            if (ipc[2] == MBOX_DIR) {
++                for (auto it = files.begin(); it != files.end();)
++                    if (it->first.first == ipc[1]) {
++                        const auto k = it->first;
++                        it = files.erase(it);
++                        store(k);
++                    } else {
++                        ++it;
++                    }
++            } else if (files.erase({ipc[1], ipc[2]})) {
++                store({ipc[1], ipc[2]});
++            }
+             ipc.ok(1, 2);
+             reply_buffer(ipc, 2, ipc[4], ipc[7], 0xA);
+             break;
+@@ -265,6 +343,7 @@ struct Cecd : Service {
+         case 0x0011: {  // OpenAndWrite(size, program id, path type, open mode, pid, buffer)
+             const u8 *p = (const u8 *)gptr(ipc[8]);
+             files[{ipc[2], ipc[3]}].assign(p, p + ipc[1]);
++            wrote({ipc[2], ipc[3]});
+             ipc.ok(1, 2);
+             reply_buffer(ipc, 2, ipc[1], ipc[8], 0xA);
+             break;

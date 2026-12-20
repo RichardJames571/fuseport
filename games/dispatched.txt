@@ -5,3 +5,6 @@
 0x58a3e8  # may this character learn this move (r0 the character, r1 the move): profile "cheat ... returns" (Learn any Special Move); falls through to
 0x58a424  # may this character learn this move (r0 its move list, r1 the level, r2 the move): the same, as the other callers ask it
 0x591f6c  # is this EX Fusion condition met (r1 the condition, r2 the pair): profile "cheat ... returns" (Fuse without requirements)
+0x3a61c0  # the Freeform Fusion partner list (r1 a copy, r2 1: read again): profile "partners" (Solo Freeform Fusion)
+0x3eaf2c  # a list row filled from an entry (r1): the same (the partner page's rows, called from 0x3d14a8)
+0x425d88  # a partner built from an entry (r1 = entry + 0x18): the same (the partner page's pick, called from 0x3d11e0)

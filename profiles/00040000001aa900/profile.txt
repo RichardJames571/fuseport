@@ -2102,6 +2102,34 @@ cheat "Learn any Special Move" note "Your own character can learn and set every 
 cheat "Fuse without requirements" returns 0x591f6c 1
 cheat "Fuse without requirements" remember
 cheat "Fuse without requirements" note "Any two characters with an EX Fusion can fuse: no level or story requirement. Energy is still needed."
+# Solo Freeform Fusion: Freeform Fusion (StreetPass menu, after "Register for StreetPass") fuses the character you
+# registered with a partner another player's StreetPass brought, so on a PC the partner list is always empty and Fuse
+# stays grey. With this on, the list holds your own recruited characters, each at its own level with its own Special
+# Moves (up to 3); the game builds the picked partner and does the fusion itself (nothing extra in the save). The list
+# is 0x3a61c0(page, copy, read again) (its callers: the Freeform Fusion page 0x3baff4, which greys Fuse when it is
+# empty, and the partner page 0x3d13ac); it reads the StreetPass partners (0x506dbc: up to 5 entries of 0x30 bytes
+# into 0x761f1c, the count at 0x761f18), and the partner page copies them to its object (+0x6ec, room for 5), fills a
+# row from each (0x3eaf2c, from 0x3d14a8; its own call of the list is at 0x3d145c) and builds the picked one (0x425d88(manager, entry + 0x18), from 0x3d11e0).
+# The characters: the manager 0x422ef0()'s roster (+0x308, count +0x310; type byte 1 = a character, id at +4; types
+# 2 and 4 and ids 0x30000 and up are other players' and special slots: one of them froze the list), recruited when
+# the first word of its 16-byte record (index 0x58fff4(manager, id), table [[[[0x6fc1d0]+0x2fc]+0xc]+0xc30], as
+# 0x591378 reads it) is not 0 (it holds the level and EXP), found as the game finds it by id (0x590a70(manager, id,
+# 0xf0ffffff)), less the registered one (game.jprm 9c82d866: 0x12abf0([0x6fd854] + 0x578, key, 0) + 8, found the same
+# way); level 0x58a1f0, moves 0x588cc4(ch, 1) / 0x588a28(ch, i, 1) (the kind check 0x58f0dc the game makes on a
+# StreetPass partner's moves finds none of a character's own move ids, so all set moves are kept); name 0x587be4.
+# Tested with 137 partners (test\ff_test.bat). Needs games/dispatched.txt (0x3a61c0, 0x3eaf2c, 0x425d88).
+cheat "Solo Freeform Fusion" remember
+cheat "Solo Freeform Fusion" note "Freeform Fusion without StreetPass: your own characters are the fusion partners."
+partners "Solo Freeform Fusion" list 0x3a61c0 0x761f18 5 0x3d1460
+partners "Solo Freeform Fusion" row 0x3eaf2c 0x3d14ac
+partners "Solo Freeform Fusion" pick 0x425d88 0x3d11e4
+partners "Solo Freeform Fusion" roster 0x422ef0 0x308 0xffffffff 0x310 1
+partners "Solo Freeform Fusion" recruited 0x58fff4 0x6fc1d0 0x2fc 0xc 0xc30 0 16 0 0xffffffff
+partners "Solo Freeform Fusion" character 0x590a70 0xf0ffffff
+partners "Solo Freeform Fusion" other 0x12abf0 0x6fd854 0x578 0x9c82d866
+partners "Solo Freeform Fusion" level 0x58a1f0
+partners "Solo Freeform Fusion" moves 0x588cc4 0x588a28 0 0 0
+partners "Solo Freeform Fusion" name 0x587be4
 # (The page's "Skip ahead one day" is the runtime's own: the game looks at the date only as it loads the save
 # (0x40833c clears its once-a-day marks, e.g. the Adventure Bonus's bit 8 of the variable at +0xdb0, when the day
 # has changed), so a skipped day shows after saving and restarting with Continue.)
