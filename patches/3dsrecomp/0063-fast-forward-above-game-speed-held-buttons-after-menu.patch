@@ -1,5 +1,5 @@
 diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
-index afc766c..949d6a1 100644
+index afc766c..de24656 100644
 --- a/runtime/frontend.cpp
 +++ b/runtime/frontend.cpp
 @@ -230,6 +230,14 @@ static bool ff_on;                       // fast forward is in effect
@@ -27,17 +27,25 @@ index afc766c..949d6a1 100644
              bool ff_ended = false;
              if (const bool want = ff_input && ffs > g_settings.speed && !paused && !det && !menu::keyboard_open();
                  want != ff_on) {
-@@ -2978,7 +2987,12 @@ void frontend_run() {
+@@ -2978,7 +2987,20 @@ void frontend_run() {
              u16 tx = 0, ty = 0;
              s16 sx, sy;
              poll_input(b, cx, cy, touch, tx, ty, sx, sy);
 -            if (paused || menu::keyboard_open()) b = 0, cx = cy = sx = sy = 0, touch = false;
 +            // A button still held when the menu (or the on-screen keyboard) closes is not a new press: it stays out
 +            // of the game until it is let go (Start held on the title counted as Press Start; B or A held past Esc
-+            // reached the screen behind).
++            // reached the screen behind). The same for a touch (mouse button or finger) held through the close. The
++            // menu closes on a press (a click on Resume, A or Start on a row), so the first frame after it takes
++            // whatever is held then too.
 +            static u32 held_over = 0;
-+            if (paused || menu::keyboard_open()) held_over = b, b = 0, cx = cy = sx = sy = 0, touch = false;
-+            else if (held_over) held_over &= b, b &= ~held_over;
++            static bool touch_over = false, was_blocked = false;
++            if (paused || menu::keyboard_open())
++                was_blocked = true, b = 0, cx = cy = sx = sy = 0, touch = false;
++            else {
++                if (was_blocked) held_over = b, touch_over = touch, was_blocked = false;
++                if (held_over) held_over &= b, b &= ~held_over;
++                if (touch_over) touch_over = touch, touch = false;
++            }
              if (profile::start_gate((b & BTN_START) != 0, paused))  // ("startgate": a title's Press Start)
                  b = 0, cx = cy = sx = sy = 0, touch = false;
              b = profile::start_as(b, paused);  // ("startas": START played as A on a message only A closes)
