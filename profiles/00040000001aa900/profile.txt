@@ -2102,9 +2102,9 @@ cheat "Learn any Special Move" note "Your own character can learn and set every 
 cheat "Fuse without requirements" returns 0x591f6c 1
 cheat "Fuse without requirements" remember
 cheat "Fuse without requirements" note "Any two characters with an EX Fusion can fuse: no level or story requirement. Energy is still needed."
-# Solo Freeform Fusion: Freeform Fusion (StreetPass menu, after "Register for StreetPass") fuses the character you
-# registered with a partner another player's StreetPass brought, so on a PC the partner list is always empty and Fuse
-# stays grey. With this on, the list holds your own recruited characters, each at its own level with its own Special
+# Solo Freeform Fusion (always on, the owner's choice 12-20: no switch): Freeform Fusion (StreetPass menu, after
+# "Register for StreetPass") fuses the character you registered with a partner another player's StreetPass brought,
+# so on a PC the partner list would always be empty and Fuse grey. Here the list holds your own recruited characters, each at its own level with its own Special
 # Moves (up to 3); the game builds the picked partner and does the fusion itself (nothing extra in the save). The list
 # is 0x3a61c0(page, copy, read again) (its callers: the Freeform Fusion page 0x3baff4, which greys Fuse when it is
 # empty, and the partner page 0x3d13ac); it reads the StreetPass partners (0x506dbc: up to 5 entries of 0x30 bytes
@@ -2118,8 +2118,6 @@ cheat "Fuse without requirements" note "Any two characters with an EX Fusion can
 # way); level 0x58a1f0, moves 0x588cc4(ch, 1) / 0x588a28(ch, i, 1) (the kind check 0x58f0dc the game makes on a
 # StreetPass partner's moves finds none of a character's own move ids, so all set moves are kept); name 0x587be4.
 # Tested with 137 partners (test\ff_test.bat). Needs games/dispatched.txt (0x3a61c0, 0x3eaf2c, 0x425d88).
-cheat "Solo Freeform Fusion" remember
-cheat "Solo Freeform Fusion" note "Freeform Fusion without StreetPass: your own characters are the fusion partners."
 partners "Solo Freeform Fusion" list 0x3a61c0 0x761f18 5 0x3d1460
 partners "Solo Freeform Fusion" row 0x3eaf2c 0x3d14ac
 partners "Solo Freeform Fusion" pick 0x425d88 0x3d11e4

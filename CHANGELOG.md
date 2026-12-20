@@ -16,7 +16,7 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 - Widescreen: the Photo Fusion page shows one screen instead of two side by side.
 - The stray "Select" label no longer shows on "Go outside?" and other dialogue boxes.
 - Learning Machine: Trunks' text and name no longer sit on the box's round badge.
-- **Solo Freeform Fusion** (Esc > Cheats, off by default): Freeform Fusion without StreetPass. Your own recruited characters, each at its own level with its own Special Moves, are the fusion partners (#10).
+- **Freeform Fusion works without StreetPass:** your own recruited characters, each at its own level with its own Special Moves, are the fusion partners (#10).
 - StreetPass: leaving the StreetPass menu after registering no longer shows "An error has occurred with StreetPass", and the registration is kept after a restart.
 
 ## 0.5.2

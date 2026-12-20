@@ -1,0 +1,88 @@
+diff --git a/runtime/lang.cpp b/runtime/lang.cpp
+index b7b7dcf..30c0517 100644
+--- a/runtime/lang.cpp
++++ b/runtime/lang.cpp
+@@ -555,13 +555,6 @@ const Entry kTable[] = {
+      "comunque.",
+      "Cualquier pareja de personajes con Fusión EX puede fusionarse sin requisitos de nivel ni de historia. Sigue "
+      "haciendo falta energía."},
+-    {"Solo Freeform Fusion", "Fusion libre en solo", "Freie Fusion solo", "Fusione libera in solitario",
+-     "Fusión libre en solitario"},
+-    {"Freeform Fusion without StreetPass: your own characters are the fusion partners.",
+-     "Fusion libre sans StreetPass : vos propres personnages servent de partenaires de fusion.",
+-     "Freie Fusion ohne StreetPass: Deine eigenen Charaktere sind die Fusionspartner.",
+-     "Fusione libera senza StreetPass: i tuoi personaggi fanno da partner per la fusione.",
+-     "Fusión libre sin StreetPass: tus propios personajes son los compañeros de fusión."},
+     // ---- Advanced
+     {"Texture filtering", "Filtrage des textures", "Texturfilterung", "Filtro delle texture", "Filtrado de texturas"},
+     {"%d× anisotropic", "%d× anisotrope", "%d× anisotrop", "%d× anisotropico", "%d× anisotrópico"},
+diff --git a/runtime/partners.cpp b/runtime/partners.cpp
+index c04fab8..b12e1ba 100755
+--- a/runtime/partners.cpp
++++ b/runtime/partners.cpp
+@@ -1,4 +1,4 @@
+-// Partners from the player's own characters (partners.h). Three of the game's calls are hooked (the profile names
++// Partners from the player's own characters (partners.h), always, or while a cheat entry of that label is on. Three of the game's calls are hooked (the profile names
+ // them; they are dispatched calls, games/<title id>/dispatched.txt):
+ //   list (r0, r1 a copy to fill, r2 1: read the partners again; returns their count): with the cheat on it returns
+ //     the player's own characters instead, as entries in a list of our own in guest memory; the copy and the game's
+@@ -34,9 +34,13 @@ u32 list_at;    // our list in guest memory (kMax entries)
+ u32 count;      // entries in it
+ u32 copy_at;    // the partner page's copy (its row and pick calls point into it), 0: not seen yet
+ 
++// (an entry whose label names a cheat entry follows that entry's On/Off; one with no such entry is always on)
+ bool on() {
+     const profile::Partners &p = profile::partners();
+-    return !p.cheat.empty() && profile::cheat_on(p.cheat);
++    if (p.cheat.empty()) return false;
++    for (const profile::Cheat &ch : profile::cheats())
++        if (ch.label == p.cheat) return ch.on;
++    return true;
+ }
+ 
+ // our list read again from the game (on the game's thread, as it asks for the partners)
+diff --git a/runtime/partners.h b/runtime/partners.h
+index b0d43d9..6269526 100755
+--- a/runtime/partners.h
++++ b/runtime/partners.h
+@@ -1,5 +1,5 @@
+-// Partners from the player's own characters, for games whose profile has "partners" lines: while the profile's
+-// cheat entry is on (Esc > Cheats), a list of partners that would come from other players (Dragon Ball Fusions'
++// Partners from the player's own characters, for games whose profile has "partners" lines: always (or, when the
++// profile has a cheat entry of the same label, while it is on in Esc > Cheats), a list of partners that would come from other players (Dragon Ball Fusions'
+ // Freeform Fusion partners, which arrive by StreetPass on a 3DS) holds the player's own characters instead. The game
+ // builds the picked partner and does the rest itself; nothing is written to the save here.
+ #pragma once
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index e4bd0db..b1ad4b5 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -68,8 +68,9 @@
+ //            recruited <index function> <address> <offset>... <record size> <word offset> <mask> (optional) |
+ //            level <function> |
+ //            moves <count function> <get function> <info function> <kind offset> <max kind> | name <function>
+-//       (runtime/partners.cpp) while the cheat entry <label> is on, the partner list <function> holds the player's
+-//       own characters; all lines but "name" are needed (a bad or missing one: the entry and its partners go).
++//       (runtime/partners.cpp) the partner list <function> holds the player's own characters: always, or while a
++//       cheat entry <label> is on if there is one; all lines but "name" and "recruited" are needed (a missing one:
++//       the partners go, with their cheat entry).
+ //       An entry of the menu's Cheats page; the lines with the same label make one entry. Chosen, it writes each
+ //       number (or the other value's number: e.g. an amount set to its cap) to its value's place in guest memory
+ //       once, if every line's value is there and its condition holds (else the page says it is not available
+@@ -3332,13 +3333,12 @@ bool load() {
+             while (ci < (int)cheat_list.size() && cheat_list[ci].label != partner_cfg.cheat) ci++;
+             bool all = true;
+             for (const char *k : {"list", "row", "pick", "roster", "other", "character", "level", "moves"}) all = all && partner_lines.count(k);
+-            if (ci == (int)cheat_list.size() || !all) {
+-                LOG("[profile] partners \"%s\" left out (%s)\n", partner_cfg.cheat.c_str(),
+-                    all ? "no such cheat entry" : "a line is missing");
++            if (!all) {
++                LOG("[profile] partners \"%s\" left out (a line is missing)\n", partner_cfg.cheat.c_str());
+                 if (ci < (int)cheat_list.size()) drop_cheat(partner_cfg.cheat);
+                 partner_cfg = Partners{};
+             } else {
+-                cheat_list[ci].toggle = true;
++                if (ci < (int)cheat_list.size()) cheat_list[ci].toggle = true;  // (no such entry: always on)
+                 partners::install();
+             }
+         }
