@@ -6,6 +6,12 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
 - The radar and battle bars no longer cover a Zenkai Attack.
 - Fullscreen: no more brief flash of an old picture on some NVIDIA cards.
+- Widescreen: start-up logos and other full-screen pictures keep their shape instead of being stretched.
+- Widescreen: switching it on or off in the settings no longer shows a stretched picture for a moment.
+- Widescreen: the two characters in Photo Fusion stand at the right distance.
+- Smooth motion: button prompts no longer appear or vanish one picture early.
+- Learning Machine: the move lists no longer flash back between two of Trunks' messages.
+- Builder: adding the European languages no longer fails with an "ID" error on some update files (#11).
 
 ## 0.5.2
 
