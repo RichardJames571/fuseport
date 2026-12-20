@@ -12,6 +12,10 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 - Smooth motion: button prompts no longer appear or vanish one picture early.
 - Learning Machine: the move lists no longer flash back between two of Trunks' messages.
 - Builder: adding the European languages no longer fails with an "ID" error on some update files (#11).
+- Widescreen: the Dragon Ball History list reaches the screen edge, with its scroll bar.
+- Widescreen: the Photo Fusion page shows one screen instead of two side by side.
+- The stray "Select" label no longer shows on "Go outside?" and other dialogue boxes.
+- Learning Machine: Trunks' text and name no longer sit on the box's round badge.
 
 ## 0.5.2
 

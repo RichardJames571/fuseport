@@ -169,9 +169,10 @@ value photob = runtime uitop125
 # and its menu page (photo04_t), from its first frame: told by the red F of its title "Photo Fusion" (two points of the
 # F's stem and bar, solid red; white just above the bar), drawn before the bottom screen's backdrop is up and ~25 frames
 # before the menu's list (the system menu, "smenu")
-value pft1 = runtime top_px_87_20
-value pft2 = runtime top_px_91_20
-value pft3 = runtime top_px_91_16
+# (top_pxl_: the title sits by the left edge, so in widescreen it is moved out to the wider picture's edge)
+value pft1 = runtime top_pxl_87_20
+value pft2 = runtime top_pxl_91_20
+value pft3 = runtime top_pxl_91_16
 focus top when mode == 1 and world != 9 and photob == 1 or mode == 1 and world != 9 and pft1 in 0xa00000..0xff3030 and pft2 in 0xa00000..0xff3030 and pft3 in 0xe8e8e8..0xffffff
 # The Multiplayer Room in the game world too (the pause menu's Multiplayer, once unlocked: "Ziku-kan Quest", Local and
 # Online Multiplayer, Change Title): the same layouts as the title's room (uitop rules at the end of the uitop rules),
@@ -317,6 +318,9 @@ focus top when world == 9 and bptr != 0 and bphase != 20
 # the buttons along a side) are moved out to the wider picture's edge, so their gap to it is the 5:3 picture's.
 # "uiwide <layout> <node> left|right|middle" lines below say so for the pieces the runtime's own sorting gets wrong.
 uiwide transforms 0x539c38 0x53a5fc 0x53b7ec 0x53a7e0 0x53aee8
+# (and the draws of a picture and of a window or bar, which leave out one lying wholly past the screen's width, the
+# top screen's at 0x7737c8: a piece moved out past 400 would vanish, Dragon Ball History's scroll bar)
+uiwide cull 0x7737c8 0x54802c 0x547144
 # (the radar's layout sits by the right edge, but its backdrop is the dim backing over the whole screen while the team
 # key is held)
 uiwide btl_map_b.bl Picture_map_back01 middle
@@ -333,9 +337,6 @@ uiwide btl_order_b.bl List_status_enemy01 right
 uiwide btl_order_b.bl Part_btl_order_gauge_maxfusion01_player0 middle
 uiwide btl_order_b.bl Part_btl_order_gauge_maxfusion01_player01 middle
 uiwide btl_order_b.bl Part_btl_order_gauge_maxfusion01_enemy01 middle
-# (Dragon Ball History's list: its scroll bar lies in the last few units before the edge, and moved past the
-# screen's 400 the game does not draw it at all)
-uiwide location_b.bl List_0 middle
 # (Photo Fusion's two characters, photo04_t: they stand where the game puts them in its 3D picture, not by the
 # edges: sorted to the sides they stood 13 units further apart each)
 uiwide photo04_t.bl Null_model_char01 middle
@@ -801,6 +802,12 @@ uitop 0x3fd2e4 gasya02_t.bl keep
 # "smenu": two buttons, Yes from y ~103, against the box): its list (List_0, at 113,-36 of the list's 0.62) moved to
 # 113,-15: Yes and No (x ~270-390) under the box, over the empty right-hand column.
 uinode msg_com02_left01_tb.bl PartRoot_0 86.94 -127.17 0.8235 when gasl == 1
+# Its bar's red/yellow disc (the left end of HorizontalBar_0's own art, not a node of its own) is wholly in sight
+# here (elsewhere the box's left end is off the screen's edge), so it covered the start of the second line and the
+# speaker's name sat on it: the text (Text_0, 271 wide at 3.5,-26 of the bar) at 0.835, its left end moved right of the
+# disc with a small gap (bar x -88 instead of -132, right end 138 as before), and the name (Text_charname at -143,-58) 30 to the right.
+uinode msg_com02_left01_tb.bl Null_message 22 -4.3 0.835 when gasl == 1
+uinode msg_com02_left01_tb.bl Null_charname 30 0 when gasl == 1
 uinode msg_button_select02_b.bl List_0 113 -15 when gasl == 1 and smenu == 1
 uinode gasya_l2_b.bl Null_0 -111.4 2000 when gasl == 1 and smsg == 1 or gasl == 1 and anote == 1 or gasl == 1 and svcmsg == 1
 # after a battle, the EXP screens (bottom) over the victory pose (top): header top left, the team's cards bottom right,
@@ -1800,6 +1807,19 @@ uinode net_result_b.bl List_0 115 14 0.64
 # heading. Battle Preparations (net_ready) and Details (net_top_gp_info): full size, as the game has them.
 uitop 0x3fd2e4 net_ranking_t.bl keep
 uitop 0x3fd2e4 midasi01_tb.bl keep only when world == 9 and bptr == 0
+# The dialogue boxes as the game loads them on the top screen (the field's talks, "Go outside?", "Hey! Want to
+# fight?"; speaker on the left or on the right): rules of their own ("@field"; the same files moved from the bottom
+# screen by the rules above keep theirs). Over a choice the box shows "Select" with an arrow down to the bottom
+# screen's choices; here the choices are above it, top right, with their own star, and the label sat half off the
+# screen's edge on the box's ring: not drawn (the star of a box waiting for A is another node and stays). Also kept
+# out of sight below the screen at all times ("when mode >= 0" always holds: placed again every frame), in case the
+# game shows it again in a box it keeps for a talk and then a choice.
+uitop 0x3fd2e4 msg_com02_left01_tb.bl@field keep
+uihide msg_com02_left01_tb.bl@field Part_msg_com_yajirusi01
+uinode msg_com02_left01_tb.bl@field Part_msg_com_yajirusi01 0 2000 when mode >= 0
+uitop 0x3fd2e4 msg_com02_right01_tb.bl@field keep
+uihide msg_com02_right01_tb.bl@field Part_msg_com_yajirusi01
+uinode msg_com02_right01_tb.bl@field Part_msg_com_yajirusi01 0 2000 when mode >= 0
 uinode net_ranking_t.bl Null_2d -84 4 0.58 when nwifi == 1
 uinode net_ranking_t.bl Window_frame_black 0 2000 when nwifi == 1
 uinode net_top_wifi_b.bl List_0 115 4 0.64

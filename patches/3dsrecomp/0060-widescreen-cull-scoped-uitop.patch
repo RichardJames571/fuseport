@@ -1,0 +1,213 @@
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index b790bb0..22a0e24 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -234,6 +234,10 @@
+ //       were not there (the layout stays on its screen, "uitop<n>" stays 0, its "uinode" / "uihide" rules do not
+ //       reach it). E.g. the same layout used in town and elsewhere, moved only in town. It comes last, after "hide
+ //       when" (whose condition ends where "only when" starts). With "keep" too: kept only while it holds.
++//       "<file>@<tag>" (any word after the '@'): the "uinode" and "uihide" rules written for "<file>@<tag>" act on
++//       the layouts this rule takes, and those for the plain "<file>" do not (nor they on the plain rules' copies):
++//       e.g. the same layout both moved from the bottom screen and kept where the game loads it on the top one,
++//       each copy with rules of its own.
+ //   uinode <layout file> <node> <x> <y> [<scale> [<height scale>]] [when <condition>]
+ //       Once a layout a "uitop" rule moved has been loaded, its node of that name (the first found) is placed at
+ //       x,y of its parent (the game's own position, as the layout's objects give it; logged) and scaled (with a
+@@ -253,6 +257,11 @@
+ //   uiwide transforms <function>...
+ //       Widescreen: the game's functions that work out where a layout's node is on the screen (a node's update calls
+ //       one through the pointer at its +0x164; r0 the node, the result's x at +0x174). Without it nothing below is done.
++//   uiwide cull <width address> <function>...
++//       Widescreen: the game's functions that draw a layout's piece (r0 the node; reached through its vtable) and
++//       leave out one that lies wholly past the screen's right edge, its width read as an int at <width address>
++//       (the top screen's, 400). A piece the widescreen picture moves out to the right edge can lie past 400 and
++//       still be in the wider picture: while such a piece is drawn, that width is the wider picture's.
+ //   uiwide <layout file> <node> left|right|middle
+ //       Widescreen: the top screen's 400 units are shown in the middle of a wider picture, and the pieces of a
+ //       top-screen layout that lie by an edge are moved out to the wider picture's edge by themselves (see
+@@ -517,7 +526,7 @@ void drop_cheat(const std::string &label) {
+ }
+ struct UiPatch { u32 fn, names, index; std::string object, file; u32 off, value; };
+ std::vector<UiPatch> ui_patches;  // (fixed once the profile is loaded)
+-struct UiTop { u32 fn; std::string file; bool place = false; float x = 0, y = 0, scale = 1; int hide = -1; bool keep = false; int only = -1; };
++struct UiTop { u32 fn; std::string file; std::string tag; bool place = false; float x = 0, y = 0, scale = 1; int hide = -1; bool keep = false; int only = -1; };
+ // Text nodes of a hidden "uitop" layout (see ui_top_show): taken out of the game's draw list while hidden (texts_off),
+ // put back once shown again (texts_on), on the game thread as it updates them (their update, virtual +0xc, 0x5415d8).
+ // A text's drawable is at +0x1b0, its "in the draw list" flag +0x7b5 bit 0; the drawable's own virtuals +0xc / +0x10
+@@ -736,7 +745,13 @@ static void forget_texts(const std::vector<UiTopRoot> &live, DeferLog &dl) {
+     });
+     for (auto &[root, n] : gone) dl.add("[profile] uitext: %d noted pieces of layout %08x forgotten (it is gone)\n", n, root);
+ }
+-struct UiNode { std::string file, node; float x, y, scale; bool hide = false; int cond = -1; float scale_y = 0; };  // (scale_y: 0 = scale)
++struct UiNode { std::string file, node; float x, y, scale; bool hide = false; int cond = -1; float scale_y = 0; std::string tag; };  // (scale_y: 0 = scale; tag: see "uitop <file>@<tag>")
++// ("<file>@<tag>" split: the file, and the tag that scopes a rule to one "uitop" rule's copy; no '@': no tag)
++static void split_tag(const std::string &s, std::string &file, std::string &tag) {
++    const size_t at = s.find('@');
++    file = at == std::string::npos ? s : s.substr(0, at);
++    tag = at == std::string::npos ? std::string() : s.substr(at + 1);
++}
+ // "uinode ... when <condition>": a node placed there while the condition holds, back where it was otherwise
+ struct UiLive { u32 root, vt, at; float x, y, sx, sy; const UiNode *rule; bool keep = false; bool heap = false, at_heap = false; };  // (keep: a "uitop ... keep" layout; heap, at_heap: the root's, the node's block checked, see heap_live)
+ std::vector<UiLive> ui_live;  // (game thread adds, the frontend's update moves; under ui_top_roots_m)
+@@ -746,6 +761,8 @@ std::vector<UiNode> ui_nodes;
+ struct UiWide { std::string file, node; int side; };  // "uiwide": -1 left, 0 middle, 1 right
+ std::vector<UiWide> ui_wides;
+ std::vector<u32> wide_fns;  // "uiwide transforms"
++std::vector<u32> wide_cull_fns;  // "uiwide cull": the draws that leave out what lies beyond the screen's width
++u32 wide_cull_width = 0;         // (and where that width is, an int)
+ bool wide_hooked;           // they are hooked (set once, as the profile is loaded)
+ // widescreen: the side a piece from lo to hi (the top screen's 400) belongs to: -1 / 1 if it lies left / right of the
+ // middle with its near edge within 70 of the screen's, else 0 (was: the side it was on before, which it keeps
+@@ -1493,6 +1510,7 @@ bool parse_line(const std::string &line, std::string &err) {
+             return false;
+         }
+         UiTop r{(u32)fn & ~1u, t[2]};
++        split_tag(t[2], r.file, r.tag);
+         r.keep = keep;  // (a layout already on the top screen, left where it is)
+         r.only = only;
+         if (n == 6 && !keep) r.place = true, r.x = (float)atof(t[3].c_str()), r.y = (float)atof(t[4].c_str()), r.scale = (float)atof(t[5].c_str());
+@@ -1521,6 +1539,7 @@ bool parse_line(const std::string &line, std::string &err) {
+             return false;
+         }
+         UiNode u{t[1], t[2], (float)atof(t[3].c_str()), (float)atof(t[4].c_str()), n >= 6 ? (float)atof(t[5].c_str()) : 0.0f};
++        split_tag(t[1], u.file, u.tag);
+         if (n == 7) u.scale_y = (float)atof(t[6].c_str());
+         if (n < t.size() && (u.cond = when(t, n, err)) < 0) return false;
+         ui_nodes.push_back(u);
+@@ -1559,7 +1578,27 @@ bool parse_line(const std::string &line, std::string &err) {
+             err = "expected 'uihide <layout file> <node>...'";
+             return false;
+         }
+-        for (size_t i = 2; i < t.size(); i++) ui_nodes.push_back({t[1], t[i], 0, 0, 0, true});
++        for (size_t i = 2; i < t.size(); i++) {
++            ui_nodes.push_back({t[1], t[i], 0, 0, 0, true});
++            split_tag(t[1], ui_nodes.back().file, ui_nodes.back().tag);
++        }
++        return true;
++    }
++    if (d == "uiwide" && t.size() >= 4 && t[1] == "cull") {  // the draws that leave out a piece beyond the screen
++        s64 at;
++        if (!num(t[2], at) || at <= 0) {
++            err = "expected 'uiwide cull <width address> <function>...'";
++            return false;
++        }
++        wide_cull_width = (u32)at;
++        for (size_t i = 3; i < t.size(); i++) {
++            s64 fn;
++            if (!num(t[i], fn)) {
++                err = "expected 'uiwide cull <width address> <function>...'";
++                return false;
++            }
++            wide_cull_fns.push_back((u32)fn & ~1u);
++        }
+         return true;
+     }
+     if (d == "uiwide" && t.size() >= 3 && t[1] == "transforms") {  // the functions that place a layout's node
+@@ -2476,6 +2515,7 @@ struct WideTag {
+ static std::mutex wide_m;
+ static std::unordered_map<u32, WideTag> wide_tags;         // by node
+ static std::unordered_map<u32, std::string> wide_files;   // a layout's file by its root (for the "uiwide" rules)
++static std::unordered_map<u32, u32> wide_parts;             // a window's or bar's own pictures (not nodes): their node
+ static std::atomic<float> wide_units{0};                   // how far a piece moves, in the screen's 400 (0: not wide)
+ 
+ static u32 ui_parent(u32 n) {
+@@ -2547,6 +2587,24 @@ static void wide_classify(u32 root, float units) {
+                 e.own = true;
+             }
+         }
++        // (a window or bar draws its frame as pictures of its own, not nodes of the tree, at +0x1a8, their count at
++        // +0x1ac; a scroll bar its thumb, such a bar of its own, at +0x1ac: noted for "uiwide cull", which knows
++        // them by the node they belong to)
++        if (top && !wide_cull_fns.empty()) {
++            auto parts_of = [&](u32 bar, u32 owner) {
++                const u32 count = r32(bar + 0x1ac), parts = r32(bar + 0x1a8);
++                if (count > 16 || !readable(parts, count * 4)) return;
++                for (u32 k = 0; k < count; k++)
++                    if (const u32 part = r32(parts + k * 4)) wide_parts[part] = owner;
++            };
++            auto is_bar = [](u32 v) { return v == 0x680 || v == 0x9d4 || v == 0xbd0; };
++            if (wide_parts.size() > 60000) wide_parts.clear();
++            if (is_bar(vt)) parts_of(n, n);
++            if (const u32 thumb = r32(n + 0x1ac); (vt == 0xc6c || vt == 0xdc4) && readable(thumb, 0x1b0) && is_bar(r32(thumb) & 0xfff)) {
++                wide_parts[thumb] = n;
++                parts_of(thumb, n);
++            }
++        }
+         const int me = (int)ns.size();
+         if (par >= 0) e.next = ns[par].kid, ns[par].kid = me;
+         ns.push_back(e);
+@@ -2678,6 +2736,49 @@ static void wide_node_hook(CPU *c) {
+     c->pc = lr;
+ }
+ 
++// (on a game thread: a piece drawn, "uiwide cull"; r0 the node. One moved out to the right by the strip is drawn
++// with the screen's width taken as the wider picture's, so the game does not leave it out for lying past 400.)
++static void wide_cull_hook(CPU *c) {
++    const float units = wide_units.load(std::memory_order_relaxed);
++    if (units <= 0 || !wide_cull_width) return;
++    const u32 n = c->r[0];
++    {
++        std::lock_guard<std::mutex> lock(wide_m);
++        u32 node = n;  // (a window's or bar's own picture: that node's, while it still holds it)
++        if (const auto p = wide_parts.find(n); p != wide_parts.end() && !wide_tags.count(n)) {
++            ReadScope rs;
++            // (the link checked anew: a picture freed with its window and made again for another one is not that
++            // window's any more)
++            auto holds = [&](u32 bar) {
++                if (!readable(bar, 0x1b0)) return false;
++                const u32 count = r32(bar + 0x1ac), parts = r32(bar + 0x1a8);
++                if (count > 16 || !readable(parts, count * 4)) return false;
++                for (u32 k = 0; k < count; k++)
++                    if (r32(parts + k * 4) == n) return true;
++                return false;
++            };
++            const u32 owner = p->second;
++            const u32 ovt = readable(owner, 4) ? r32(owner) & 0xfff : 0;
++            const u32 thumb = (ovt == 0xc6c || ovt == 0xdc4) && readable(owner, 0x1b0) ? r32(owner + 0x1ac) : 0;
++            if ((ovt == 0x680 || ovt == 0x9d4 || ovt == 0xbd0) ? holds(owner) : thumb && (thumb == n || holds(thumb))) node = owner;
++            else wide_parts.erase(p);
++        }
++        const auto it = wide_tags.find(node);
++        if (it == wide_tags.end() || it->second.net <= 0 || it->second.parent != ui_parent(node)) return;
++    }
++    if (!kernel::guest_readable(wide_cull_width, 4)) return;
++    s32 width;
++    memcpy(&width, g_mem + wide_cull_width, 4);
++    if (width != 400) return;  // (not the top screen's as expected: left alone)
++    const s32 wide = 400 + (s32)ceilf(units);
++    const u32 lr = c->r[14];
++    memcpy(g_mem + wide_cull_width, &wide, 4);
++    const u32 result = rt_guest_call(c, c->pc & ~1u, n, c->r[1], c->r[2], c->r[3]);
++    memcpy(g_mem + wide_cull_width, &width, 4);
++    c->r[0] = result;
++    c->pc = lr;
++}
++
+ // (on a game thread, once a top-screen layout is loaded: its file, for the "uiwide" rules)
+ static void wide_note(u32 root, const std::string &file) {
+     if (!root || !wide_hooked) return;
+@@ -2754,8 +2855,10 @@ void ui_top_hook(CPU *c) {
+         if (logged++ < 16) LOG("[profile] uitop: %s on the top screen%s\n", (const char *)(g_mem + name), r.keep ? " (kept)" : "");
+         // the loader is run here, then the layout's root is placed and its "uinode" / "uihide" nodes are set
+         std::vector<const UiNode *> nodes;
++        // (a rule's copy with a tag, "uitop <file>@<tag>", gets only the rules of that tag; one without, only those
++        // without)
+         for (const UiNode &n : ui_nodes)
+-            if (!strcmp(n.file.c_str(), (const char *)(g_mem + name))) nodes.push_back(&n);
++            if (!strcmp(n.file.c_str(), (const char *)(g_mem + name)) && n.tag == r.tag) nodes.push_back(&n);
+         static const bool dump = getenv("RECOMP_UITREE") != nullptr;
+         if ((!r.place && r.hide < 0 && nodes.empty() && !dump) || inside) return plain();
+         const std::string file = (const char *)(g_mem + name);
+@@ -3144,6 +3247,12 @@ bool load() {
+             for (const u32 fn : wide_fns)
+                 if (std::find(hooked.begin(), hooked.end(), fn) == hooked.end())
+                     rt_add_dispatch_hook(fn, wide_node_hook), hooked.push_back(fn), wide_hooked = true;
++        if (!ui_tops.empty() && wide_hooked)
++            for (const u32 fn : wide_cull_fns)
++                if (std::find(hooked.begin(), hooked.end(), fn) == hooked.end()) {
++                    if (rt_try_add_dispatch_hook(fn, wide_cull_hook)) hooked.push_back(fn);
++                    else LOG("[profile] uiwide cull: no free hook for %08x\n", fn);
++                }
+         for (const UiPatch &r : ui_patches)
+             if (std::find(hooked.begin(), hooked.end(), r.fn) == hooked.end()) {
+                 hooked.push_back(r.fn);
