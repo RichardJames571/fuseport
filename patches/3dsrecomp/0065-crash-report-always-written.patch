@@ -1,0 +1,93 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index de24656..b410123 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -2917,6 +2917,9 @@ void frontend_run() {
+         if (touch::take_menu()) menu::toggle();
+         if (touch::take_swap()) swap_screens();
+         update_auto_scale();
++#ifdef _WIN32
++        if (frame_count % 60 == 0) platform::keep_crash_report();
++#endif
+         menu::update();
+         if (menu::is_open() && !paused) touch::reset();  // (fingers lifted while it is open are not seen)
+         paused = menu::is_open();
+diff --git a/runtime/platform.h b/runtime/platform.h
+index d24e4b8..7610355 100644
+--- a/runtime/platform.h
++++ b/runtime/platform.h
+@@ -69,5 +69,7 @@ void set_single_step(void *ucontext, bool on);
+ // A crash (access violation and the like) writes a report through `write` before the process ends: the error, the
+ // module and offset it happened at, the thread's name and the return addresses on its stack (players' bug reports)
+ void install_crash_report(void (*write)(const char *text));
++// puts the crash report's handler back if something replaced it since (cheap: call it every second or so)
++void keep_crash_report();
+ #endif
+ }  // namespace platform
+diff --git a/runtime/platform_win32.cpp b/runtime/platform_win32.cpp
+index a37cf07..982f1cc 100644
+--- a/runtime/platform_win32.cpp
++++ b/runtime/platform_win32.cpp
+@@ -9,7 +9,9 @@
+ #include <stdlib.h>
+ 
+ #include <cstdio>
++#include <csignal>
+ #include <cstring>
++#include <exception>
+ #include <string>
+ 
+ #include "uiview.h"
+@@ -177,17 +179,51 @@ static LONG WINAPI crash_filter(EXCEPTION_POINTERS *ep) {
+     crash_write(stack);
+ #endif
+     crash_write("CRASH: please attach this whole log.txt to a bug report\n");
+-    return crash_previous ? crash_previous(ep) : EXCEPTION_CONTINUE_SEARCH;  // (Windows ends the process as before)
++    // (Windows ends the process as before; a filter that took ours over is only called while its module is loaded)
++    LPTOP_LEVEL_EXCEPTION_FILTER prev = crash_previous;
++    HMODULE pm = nullptr;
++    if (prev && !GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                                    (LPCSTR)(void *)prev, &pm))
++        prev = nullptr;
++    return prev ? prev(ep) : EXCEPTION_CONTINUE_SEARCH;
++}
++
++// abort() and std::terminate end the process without an exception: a line each, so the log does not just stop
++static void crash_abort_signal(int) { if (crash_write) crash_write("CRASH: abort (the program ended itself on an error)\n"); }
++static void crash_terminate() {
++    if (crash_write) crash_write("CRASH: unhandled C++ exception (std::terminate)\n");
++    abort();
+ }
+ 
+ void install_crash_report(void (*write)(const char *text)) {
+     if (crash_write) return;
+     crash_write = write;
+     crash_previous = SetUnhandledExceptionFilter(crash_filter);
++    signal(SIGABRT, crash_abort_signal);
++    std::set_terminate(crash_terminate);
+     ULONG guarantee = 32 * 1024;  // (room on the main thread's stack to report a stack overflow)
+     SetThreadStackGuarantee(&guarantee);
+ }
+ 
++// Windows keeps one unhandled-exception filter per process, and anything loaded later (a graphics driver, an overlay,
++// a crash reporter of another program) can replace or remove ours with its own: a crash then ends the game without a
++// report (seen in a player's log). Called now and then: ours goes back on top, chained to whatever took its place.
++void keep_crash_report() {
++    if (!crash_write) return;
++    LPTOP_LEVEL_EXCEPTION_FILTER now = SetUnhandledExceptionFilter(crash_filter);
++    if (now == crash_filter) return;
++    InterlockedExchangePointer((void *volatile *)&crash_previous, (void *)now);  // (a filter that chains back to ours ends there: the crash is already being reported)
++    static int told;
++    if (told < 3) {
++        told++;
++        char who[MAX_PATH + 32], line[MAX_PATH + 96];
++        if (now) describe_address((uint64_t)(void *)now, who, sizeof who);
++        snprintf(line, sizeof line, "crash report: its handler was %s%s, put back\n", now ? "replaced by " : "removed",
++                 now ? who : "");
++        crash_write(line);
++    }
++}
++
+ }  // namespace platform
+ 
+ namespace uiview {
