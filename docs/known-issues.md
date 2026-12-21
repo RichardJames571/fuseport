@@ -3,13 +3,10 @@
 Everything here is experimental. These are the known gaps of the current build; fixes land as they are made.
 If you run into something that isn't listed, please report it on the [Issues page](https://github.com/RichardJames571/fuseport/issues).
 
-## Fixed in 0.6.0
+## Fixed in 0.6.1
 
-- Freeform Fusion no longer needs StreetPass; leaving the StreetPass menu no longer shows an error.
-- Fast forward did nothing when its setting was at or below the game speed.
-- A button held while the settings menu closed counted as a new press.
-- Widescreen: full-screen pictures were stretched, also for a moment after switching widescreen on.
-- Smooth motion: button prompts could appear or disappear one frame early.
+- Freeform Fusion: Back on the partner list could freeze or crash the game with a lot of characters.
+- A crash could leave a log without its details when another program had replaced the game's crash handler.
 
 ## Widescreen (experimental, off by default)
 

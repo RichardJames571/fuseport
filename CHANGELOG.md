@@ -2,6 +2,11 @@
 
 Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
+## 0.6.1
+
+- **Freeform Fusion:** pressing Back on the "Choose a Fusion Partner" list no longer freezes or crashes the game when you have a lot of characters; every recruited character is still in the list and can be picked (#13).
+- Crash logs: a crash now always writes its details to the log, also when another program (an overlay, a driver, another crash reporter) had replaced the game's crash handler.
+
 ## 0.6.0
 
 - The radar and battle bars no longer cover a Zenkai Attack.
