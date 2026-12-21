@@ -4,7 +4,7 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
 ## 0.6.2
 
-- **The game no longer slows down** on graphics cards where showing a picture on screen takes long (Intel Arc): its speed now follows its own steady clock (#15).
+- **The game no longer slows down on some PCs** (#15). It now keeps its own steady 60 ticks a second; before, our timing waited on the screen every tick, and on some setups it could drop to about 45 ticks a second, so it ran slow and stuttered.
 - Fixed a crash with no details in the log that could happen while the game changed its internal resolution, for example when opening the Warp map (#14).
 
 ## 0.6.1

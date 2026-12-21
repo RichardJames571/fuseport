@@ -5,7 +5,7 @@ If you run into something that isn't listed, please report it on the [Issues pag
 
 ## Fixed in 0.6.2
 
-- The game ran slow and uneven on graphics cards that take long to show a picture (Intel Arc).
+- The game could run slow and uneven on some PCs (its timing waited on the screen).
 - A crash with no log details could happen while the game changed its internal resolution (e.g. opening the Warp map).
 
 ## Fixed in 0.6.1
