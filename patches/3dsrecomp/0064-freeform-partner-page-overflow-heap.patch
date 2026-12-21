@@ -1,0 +1,257 @@
+diff --git a/runtime/kernel.cpp b/runtime/kernel.cpp
+index 1ec319e..98a9e96 100644
+--- a/runtime/kernel.cpp
++++ b/runtime/kernel.cpp
+@@ -610,6 +610,19 @@ static void linear_free_range(u32 a, u32 size) {
+     }
+ }
+ 
++u32 alloc_linear_region(u32 size) {
++    size = (size + 0xFFF) & ~0xFFFu;
++    const u32 a = linear_alloc(size);
++    if (a) add_region(a, size, 3, 5);  // (read/write, private: what guest_readable and QueryMemory look at)
++    return a;
++}
++
++void free_linear_region(u32 addr, u32 size) {
++    size = (size + 0xFFF) & ~0xFFFu;
++    remove_region(addr, size);
++    linear_free_range(addr, size);
++}
++
+ // ---------------------------------------------------------------- SVCs
+ static void wait_on(Thread *t, std::vector<std::shared_ptr<WaitObject>> objs, bool all, s64 timeout, Lock &lk,
+                     CPU *c, bool out_index) {
+diff --git a/runtime/kernel.h b/runtime/kernel.h
+index 7bbafc2..cc5829d 100644
+--- a/runtime/kernel.h
++++ b/runtime/kernel.h
+@@ -17,6 +17,8 @@ using Handle = u32;
+ namespace kernel {
+ std::string save_root();  // <save base>/<title id>: saves, log.txt
+ u32 alloc_linear(u32 size);  // (lock held) linear heap memory for HLE objects the GPU may read (0 if none)
++u32 alloc_linear_region(u32 size);  // (lock held) alloc_linear, entered as guest memory (as ControlMemory does)
++void free_linear_region(u32 addr, u32 size);  // (lock held) give back what alloc_linear_region gave
+ 
+ constexpr u32 RES_OK = 0;
+ constexpr u32 RES_TIMEOUT = 0x09401BFE;
+diff --git a/runtime/partners.cpp b/runtime/partners.cpp
+index b2a1f7f..dff345a 100755
+--- a/runtime/partners.cpp
++++ b/runtime/partners.cpp
+@@ -7,6 +7,17 @@
+ //     instead, so rows past the copy's room show the right characters too.
+ //   pick (r0, r1 the picked entry's character), made by the partner page with the picked row's entry: r1 points into
+ //     our list instead.
++// The partner page makes a row (a layout item, about 38 KB) for every partner it is told about, in the heap that holds
++// the page (the scene's: 25 MB in the spaceship). It was made for 5: with 137 rows that heap was full, an allocation
++// gave 0, and the game crashed a few frames after Back (GitHub #13). So that heap gets an overflow heap of ours
++// (the profile's "heap" line): one of the game's own kind (made by its init function, entered in its heap table like
++// the others) in linear memory (the GPU reads pictures from there), set as the page heap's fallback: the game's
++// allocator tries [heap + 0x10] when a heap is full, and a block is freed into the heap written in its own header, so
++// freeing needs nothing. It is made (once its rows would not fit) when the page asks for its list, and set as the
++// fallback of the page's heap when that has none; it is made afresh only while no heap has it as its fallback (a scene
++// heap's init clears its fallback: that scene, and all it had in ours, is gone), else just shared. Its memory is entered
++// as guest memory, so the profile's layout rules can read what lies in it. The page is never told more rows than the
++// two heaps hold (with room to spare for what comes after: Back's message, the fusion preview).
+ // An entry is the game's (Dragon Ball Fusions 2.2.0, 0x30 bytes): +0x00 the sender's name (12 bytes, then 12 zero
+ // bytes), +0x18 the character's id, +0x1c its level, +0x20 up to 3 Special Moves, +0x2c 0. The characters are the
+ // manager's roster entries of the "owned" type with a plain id whose record says they are recruited, as the game
+@@ -21,6 +32,7 @@
+ #include <vector>
+ 
+ #include "cpu.h"
++#include "kernel.h"
+ #include "profile.h"
+ #include "rt.h"
+ 
+@@ -33,6 +45,10 @@ constexpr u32 kMax = 0x440;  // (the game's roster has room for 0x440 characters
+ u32 list_at;    // our list in guest memory (kMax entries)
+ u32 count;      // entries in it
+ u32 copy_at;    // the partner page's copy (its row and pick calls point into it), 0: not seen yet
++u32 spill_heap;           // our overflow heap's object (guest memory), 0: none yet
++u32 spill_at, spill_size;  // its memory (linear)
++constexpr u32 kSpare = 0x400000;      // heap bytes kept free beyond the rows (Back's message, the fusion preview)
++constexpr u32 kSpillMin = 0x1000000, kSpillMax = 0x4000000;  // our heap's size: 16..64 MiB, as the rows need
+ 
+ // (an entry whose label names a cheat entry follows that entry's On/Off; one with no such entry is always on)
+ bool on() {
+@@ -102,6 +118,84 @@ void build(CPU *c) {
+     if (logged++ < 4) LOG("[partners] %u of the player's characters offered (registered: %08x, %08x)\n", count, other, other_ch);
+ }
+ 
++// the registered heap of the game's kind (no allocator of its own) whose memory holds a, 0: none; the innermost one
++// (a heap's memory can be a block of another: the scene's heap lies in the game's main heap)
++u32 heap_of(u32 a) {
++    const profile::Partners &p = profile::partners();
++    u32 best = 0, best_size = 0xffffffffu;
++    for (u32 i = 0; i < p.heap_slots; i++) {
++        const u32 h = r32(p.heap_table + 4 * i);
++        if (!h || h == spill_heap || r32(h + 0x20)) continue;
++        const u32 lo = r32(h + 0x14), hi = r32(h + 0x18);
++        if (lo && lo <= a && a < hi && hi - lo < best_size) best = h, best_size = hi - lo;
++    }
++    return best;
++}
++
++// a heap's free bytes: its free blocks (tag 0x5555, size at +8, next at +0x10) from its first block's link
++u32 heap_free(u32 h) {
++    u32 t = 0, n = 0;
++    for (u32 b = r32(r32(h + 0x14) + 0x10); b && n < 0x100000 && (r32(b) & 0xffff) == 0x5555; b = r32(b + 0x10), n++) t += r32(b + 8);
++    return t;
++}
++
++// a registered heap other than ours whose fallback is ours (0: none)
++u32 spill_owner() {
++    const profile::Partners &p = profile::partners();
++    for (u32 i = 0; i < p.heap_slots; i++)
++        if (const u32 h = r32(p.heap_table + 4 * i); h && h != spill_heap && r32(h + 0x10) == spill_heap) return h;
++    return 0;
++}
++
++bool registered(u32 h) {
++    const profile::Partners &p = profile::partners();
++    for (u32 i = 0; i < p.heap_slots; i++)
++        if (r32(p.heap_table + 4 * i) == h) return true;
++    return false;
++}
++
++// our overflow heap as heap h's fallback (made, at least want bytes, if no heap has it as its fallback now): the bytes
++// it has free (0: none, or h has a fallback of the game's own)
++u32 spill(CPU *c, u32 h, u32 want) {
++    const profile::Partners &p = profile::partners();
++    const u32 fb = r32(h + 0x10);
++    if (spill_heap && fb == spill_heap) return heap_free(spill_heap);
++    if (fb) return 0;  // (a fallback of the game's own: left alone)
++    if (spill_heap && registered(spill_heap) && spill_owner()) {  // (in use under another heap: shared, never wiped)
++        w32(h + 0x10, spill_heap);
++        LOG("[partners] overflow heap %08x also under heap %08x\n", spill_heap, h);
++        return heap_free(spill_heap);
++    }
++    const u32 size = std::min(std::max((want + 0xfffff) & ~0xfffffu, kSpillMin), kSpillMax);
++    {
++        kernel::Lock lk(kernel::kmutex);
++        if (spill_at && spill_size < size) kernel::free_linear_region(spill_at, spill_size), spill_at = 0;
++        for (u32 s = size; !spill_at && s >= kSpillMin / 4; s /= 2)
++            if ((spill_at = kernel::alloc_linear_region(s))) spill_size = s;
++    }
++    if (!spill_at) {
++        static int said;
++        if (!said++) LOG("[partners] no memory for an overflow heap\n");
++        return 0;
++    }
++    if (!spill_heap) {
++        spill_heap = mem::hle_alloc(0x100, 0x10);
++        memcpy(gptr(spill_heap + 0xc0), "fuseport overflow", 18);
++    }
++    for (u32 i = 0; i < p.heap_slots; i++)  // (its init enters it in the table again)
++        if (r32(p.heap_table + 4 * i) == spill_heap) w32(p.heap_table + 4 * i, 0);
++    memset(gptr(spill_heap), 0, 0xc0);
++    rt_guest_call(c, p.heap_init, spill_heap, spill_at, spill_size, spill_heap + 0xc0);
++    if (!registered(spill_heap)) {  // (the table full: the game would not take our blocks for heap blocks)
++        static int said;
++        if (!said++) LOG("[partners] the game's heap table is full: no overflow heap\n");
++        return 0;
++    }
++    w32(h + 0x10, spill_heap);
++    LOG("[partners] overflow heap %08x (%u MiB at %08x) under heap %08x\n", spill_heap, spill_size >> 20, spill_at, h);
++    return heap_free(spill_heap);
++}
++
+ void list_hook(CPU *c) {
+     if (!on()) {  // (the game's own list from now on: our entries forgotten)
+         count = 0, copy_at = 0;
+@@ -117,8 +211,23 @@ void list_hook(CPU *c) {
+     }
+     if (dst) memcpy(gptr(dst), gptr(list_at), fit * kEntry);
+     // the partner page's copy (its rows and pick come next and point into it); another caller's: none
+-    copy_at = (c->r[14] & ~1u) == p.list_from ? dst : 0;
+-    c->r[0] = count;
++    const bool page = (c->r[14] & ~1u) == p.list_from;
++    copy_at = page ? dst : 0;
++    u32 told = count;  // (the Freeform Fusion page only asks whether there are any)
++    if (page && dst && p.row_bytes) {
++        // its rows: in the page's heap, and ours past it (the page itself in ours: the heap ours is the fallback of)
++        const bool in_ours = spill_heap && dst - spill_at < spill_size;
++        if (const u32 h = in_ours ? spill_owner() : heap_of(dst)) {
++            const u64 need = (u64)count * p.row_bytes + kSpare, own = heap_free(h);
++            const bool linked = spill_heap && r32(h + 0x10) == spill_heap;
++            const u64 room = own + (need > own || linked ? spill(c, h, (u32)std::min<u64>(need, 0xffffffffu)) : 0);
++            const u32 fit = room > kSpare ? (u32)std::min<u64>((room - kSpare) / p.row_bytes, 0xffffffffu) : 0;
++            told = std::min(count, std::max(fit, (u32)p.room));
++            static int logged;
++            if (told < count && logged++ < 4) LOG("[partners] the partner page shows %u of %u (no more room)\n", told, count);
++        }
++    }
++    c->r[0] = told;
+     c->pc = c->r[14];
+ }
+ 
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index 41e904f..174241c 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -67,10 +67,12 @@
+ //            other <find function> <save address> <block offset> <key> | character <lookup function> <mask> |
+ //            recruited <index function> <address> <offset>... <record size> <word offset> <mask> (optional) |
+ //            level <function> |
+-//            moves <count function> <get function> <info function> <kind offset> <max kind> | name <function>
++//            moves <count function> <get function> <info function> <kind offset> <max kind> | name <function> |
++//            heap <heap table> <slots> <heap init function> <row bytes>
+ //       (runtime/partners.cpp) the partner list <function> holds the player's own characters: always, or while a
+-//       cheat entry <label> is on if there is one; all lines but "name" and "recruited" are needed (a missing one:
+-//       the partners go, with their cheat entry).
++//       cheat entry <label> is on if there is one; all lines but "name", "recruited" and "heap" are needed (a missing
++//       one: the partners go, with their cheat entry). "heap": the heap the partner page is made in gets an overflow
++//       heap of ours, so a long list fits (without it the page is told every partner as before).
+ //       An entry of the menu's Cheats page; the lines with the same label make one entry. Chosen, it writes each
+ //       number (or the other value's number: e.g. an amount set to its cap) to its value's place in guest memory
+ //       once, if every line's value is there and its condition holds (else the page says it is not available
+@@ -511,7 +513,7 @@ std::vector<CheatWrite> cheat_writes;
+ struct CheatReturn { int cheat; u32 fn, ret; int reg; u32 off, mask, eq; };
+ std::vector<CheatReturn> cheat_returns;
+ Partners partner_cfg;
+-std::set<std::string> partner_lines;  // the "partners" lines read (all but "name" and "recruited" are needed)
++std::set<std::string> partner_lines;  // the "partners" lines read (all but "name", "recruited" and "heap" are needed)
+ std::set<std::string> cheat_bad;  // labels with a bad line: the whole entry is left out
+ // a bad "cheat" line: its entry goes, with what it writes (later entries move up one)
+ void drop_cheat(const std::string &label) {
+@@ -1439,14 +1441,15 @@ bool parse_line(const std::string &line, std::string &err) {
+         bool ok = true;
+         for (size_t i = 3; i < t.size(); i++) ok = ok && num(t[i], n[i - 3]) && n[i - 3] >= 0 && n[i - 3] <= 0xffffffffLL;
+         const size_t want = k == "list" ? 4 : k == "row" || k == "pick" ? 2 : k == "roster" ? 5 : k == "other" ? 4 : k == "character" ? 2
+-                          : k == "level" || k == "name" ? 1 : k == "moves" ? 5 : 0;
++                          : k == "level" || k == "name" ? 1 : k == "moves" ? 5 : k == "heap" ? 4 : 0;
+         const bool rec = k == "recruited";  // recruited <index function> <address> <offset>... <size> <word offset> <mask>
+         if (!ok || (rec ? n.size() < 5 : !want || n.size() != want)) {
+             err = "expected 'partners \"<label>\" list <function> <count address> <room> <from>', 'row <function> <from>', "
+                   "'pick <function> <from>', 'roster <manager> <array off> <first off> <count off> <owned type>', "
+                   "'other <find> <save address> <block off> <key>', 'character <lookup> <mask>', "
+                   "'recruited <index> <address> <offset>... <size> <word off> <mask>', 'level <function>', "
+-                  "'moves <count> <get> <info> <kind off> <max kind>' or 'name <function>'";
++                  "'moves <count> <get> <info> <kind off> <max kind>', 'name <function>' or "
++                  "'heap <table> <slots> <init> <row bytes>'";
+             return false;
+         }
+         auto u = [&](size_t i) { return (u32)n[i]; };
+@@ -1463,6 +1466,7 @@ bool parse_line(const std::string &line, std::string &err) {
+         if (k == "level") p.level = u(0) & ~1u;
+         if (k == "moves") p.moves_n = u(0) & ~1u, p.move_get = u(1) & ~1u, p.move_info = u(2) & ~1u, p.kind_off = u(3), p.kind_max = (int)n[4];
+         if (k == "name") p.name = u(0) & ~1u;
++        if (k == "heap") p.heap_table = u(0), p.heap_slots = std::min(u(1), 256u), p.heap_init = u(2) & ~1u, p.row_bytes = u(3);
+         p.cheat = label;
+         partner_lines.insert(k);
+         return true;
+diff --git a/runtime/profile.h b/runtime/profile.h
+index 15ac90d..fa08169 100644
+--- a/runtime/profile.h
++++ b/runtime/profile.h
+@@ -249,6 +249,8 @@ struct Partners {
+     u32 moves_n = 0, move_get = 0, move_info = 0, kind_off = 0;  // moves_n(ch, 1), move_get(ch, i, 1), move_info(manager, move)
+     int kind_max = -1;                    // a move kept if [info + kind_off] <= kind_max
+     u32 name = 0;                         // name(character): its UTF-16 name (0: none)
++    u32 heap_table = 0, heap_slots = 0;   // the game's table of its heaps (heap_slots words; 0: no overflow heap)
++    u32 heap_init = 0, row_bytes = 0;     // init(heap, memory, size, name) makes one; a partner page row's bytes
+ };
+ const Partners &partners();
+ bool cheat_ready(int i);  // its values are there and their conditions hold

@@ -2119,7 +2119,9 @@ cheat "Fuse without requirements" note "Any two characters with an EX Fusion can
 # 0xf0ffffff)), less the registered one (game.jprm 9c82d866: 0x12abf0([0x6fd854] + 0x578, key, 0) + 8, found the same
 # way); level 0x58a1f0, moves 0x588cc4(ch, 1) / 0x588a28(ch, i, 1) (the kind check 0x58f0dc the game makes on a
 # StreetPass partner's moves finds none of a character's own move ids, so all set moves are kept); name 0x587be4.
-# The partner page gets at most the first 120 (with 137 rows the game crashed after Back, GitHub #13; patch 0064).
+# The partner page makes a row (about 38 KB) for each partner in the heap that holds it (the scene's, 25 MB in the
+# spaceship; heap table 0x773740, 32 slots, made by 0x119f80(heap, memory, size, name)): with 137 rows it was full and
+# the game crashed after Back (GitHub #13). The "heap" line gives that heap an overflow heap (patch 0064).
 # Tested with 137 partners (test\ff_test.bat). Needs games/dispatched.txt (0x3a61c0, 0x3eaf2c, 0x425d88).
 partners "Solo Freeform Fusion" list 0x3a61c0 0x761f18 5 0x3d1460
 partners "Solo Freeform Fusion" row 0x3eaf2c 0x3d14ac
@@ -2128,6 +2130,7 @@ partners "Solo Freeform Fusion" roster 0x422ef0 0x308 0xffffffff 0x310 1
 partners "Solo Freeform Fusion" recruited 0x58fff4 0x6fc1d0 0x2fc 0xc 0xc30 0 16 0 0xffffffff
 partners "Solo Freeform Fusion" character 0x590a70 0xf0ffffff
 partners "Solo Freeform Fusion" other 0x12abf0 0x6fd854 0x578 0x9c82d866
+partners "Solo Freeform Fusion" heap 0x773740 32 0x119f80 0xa000
 partners "Solo Freeform Fusion" level 0x58a1f0
 partners "Solo Freeform Fusion" moves 0x588cc4 0x588a28 0 0 0
 partners "Solo Freeform Fusion" name 0x587be4
