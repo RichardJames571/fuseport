@@ -3,6 +3,10 @@
 Everything here is experimental. These are the known gaps of the current build; fixes land as they are made.
 If you run into something that isn't listed, please report it on the [Issues page](https://github.com/RichardJames571/fuseport/issues).
 
+## Fixed in 0.6.3
+
+- A crash a couple of seconds after every start on some Intel Arc graphics (seen on an Arc B390 laptop).
+
 ## Fixed in 0.6.2
 
 - The game could run slow and uneven on some PCs (its timing waited on the screen).
