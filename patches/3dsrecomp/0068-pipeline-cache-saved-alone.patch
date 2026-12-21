@@ -1,0 +1,145 @@
+diff --git a/runtime/gpu/vulkan.cpp b/runtime/gpu/vulkan.cpp
+index 97d291a..ce0edeb 100644
+--- a/runtime/gpu/vulkan.cpp
++++ b/runtime/gpu/vulkan.cpp
+@@ -35,6 +35,7 @@
+ #include <functional>
+ #include <memory>
+ #include <mutex>
++#include <shared_mutex>
+ #include <string>
+ #include <thread>
+ #include <unordered_map>
+@@ -640,6 +641,11 @@ VkPipeline p_rcolor = VK_NULL_HANDLE, p_rdepth = VK_NULL_HANDLE;  // MSAA restor
+ VkPipeline p_rdepth_only = VK_NULL_HANDLE, p_rstencil_bit = VK_NULL_HANDLE;  // (without stencil export)
+ VkPipelineCache pcache = VK_NULL_HANDLE;
+ std::mutex pcache_mtx;  // (saving it)
++// Pipelines are built into pcache from several threads at once (the pipeline workers, the vertex kernels, the GPU
++// thread). Reading the cache back to save it while one of them was building made Intel's Windows driver crash at
++// every start (Arc B390, driver 32.0.101.9261, a RecompLauncher report: in vkGetPipelineCacheData). Vulkan allows
++// it, but the save now waits until no build is using the cache: builds share this lock, the save takes it alone.
++std::shared_mutex pcache_use;
+ std::atomic<bool> pcache_dirty{false};
+ std::string pcache_path;
+ VkSampler dummy_sampler;
+@@ -752,7 +758,11 @@ VkPipeline make_pipeline(VkShaderModule vs, VkShaderModule fs, const DrawState *
+     pi.pDynamicState = &dy;
+     pi.layout = g_layout;
+     VkPipeline p = VK_NULL_HANDLE;
+-    const VkResult r = vkCreateGraphicsPipelines(dev, pcache, 1, &pi, nullptr, &p);
++    VkResult r;
++    {
++        std::shared_lock<std::shared_mutex> use(pcache_use);
++        r = vkCreateGraphicsPipelines(dev, pcache, 1, &pi, nullptr, &p);
++    }
+     if (r != VK_SUCCESS) {
+         LOG("gpu vulkan: pipeline creation failed (%d)\n", (int)r);
+         return VK_NULL_HANDLE;
+@@ -761,19 +771,45 @@ VkPipeline make_pipeline(VkShaderModule vs, VkShaderModule fs, const DrawState *
+     return p;
+ }
+ 
+-void save_pipeline_cache() {
+-    std::lock_guard<std::mutex> lk(pcache_mtx);
++// A marker file (.saving) is there while the cache is read back: a crash in the driver leaves it behind. The next
++// start runs without the cache and notes it (.crashed); a later clean save removes that note, so a marker left by
++// quitting at the wrong moment costs one start without the cache. A marker found while the note is still there (a
++// second crash in the same place) turns the cache off on this PC (.off). GPU_PIPELINE_CACHE=1 clears all three.
++std::string pcache_marker() { return pcache_path + ".saving"; }
++std::string pcache_crashed() { return pcache_path + ".crashed"; }
++std::string pcache_off() { return pcache_path + ".off"; }
++// wait=false (the GPU thread): skip this save, and try again next time, if a build is using the cache right now
++void save_pipeline_cache(bool wait = true) {
++    std::unique_lock<std::mutex> lk(pcache_mtx, std::defer_lock);
++    if (wait) lk.lock();
++    else if (!lk.try_lock()) return;  // (another thread is saving it)
+     if (!pcache || pcache_path.empty() || !pcache_dirty.load()) return;
+     pcache_dirty = false;
++    std::vector<u8> data;
+     size_t n = 0;
+-    if (vkGetPipelineCacheData(dev, pcache, &n, nullptr) != VK_SUCCESS || !n) return;
+-    std::vector<u8> data(n);
+-    if (vkGetPipelineCacheData(dev, pcache, &n, data.data()) != VK_SUCCESS) return;
++    std::error_code ec;
++    {
++        std::unique_lock<std::shared_mutex> alone(pcache_use, std::defer_lock);
++        if (wait) alone.lock();
++        else if (!alone.try_lock()) {
++            pcache_dirty = true;
++            return;
++        }
++        if (FILE *m = fopen(pcache_marker().c_str(), "wb")) fclose(m);
++        bool ok = vkGetPipelineCacheData(dev, pcache, &n, nullptr) == VK_SUCCESS && n;
++        if (ok) {
++            data.resize(n);
++            ok = vkGetPipelineCacheData(dev, pcache, &n, data.data()) == VK_SUCCESS;
++        }
++        alone.unlock();
++        std::filesystem::remove(pcache_marker(), ec);
++        if (!ok) return;
++    }
++    std::filesystem::remove(pcache_crashed(), ec);
+     const std::string tmp = pcache_path + ".tmp";
+     if (FILE *f = fopen(tmp.c_str(), "wb")) {
+         fwrite(data.data(), 1, n, f);
+         fclose(f);
+-        std::error_code ec;
+         std::filesystem::rename(tmp, pcache_path, ec);
+     }
+ }
+@@ -1636,9 +1672,31 @@ void pipelines_init() {
+     std::error_code ec;
+     std::filesystem::create_directories(dir, ec);
+     vs_kernels_init();
+-    // the driver's compiled pipelines from earlier runs
+-    {
+-        pcache_path = dir + "/" + tid + ".vkpc";
++    // the driver's compiled pipelines from earlier runs (not after a crash while saving them, see pcache_marker;
++    // GPU_PIPELINE_CACHE=0/1 forces it off or on, and =1 clears those marks)
++    pcache_path = dir + "/" + tid + ".vkpc";
++    bool use_pcache = true;
++    if (const char *e = getenv("GPU_PIPELINE_CACHE")) {
++        use_pcache = atoi(e) != 0;
++        if (use_pcache)
++            for (const std::string &f : {pcache_marker(), pcache_crashed(), pcache_off()})
++                std::filesystem::remove(f, ec);
++        LOG("gpu vulkan: GPU_PIPELINE_CACHE=%s: pipeline cache %s\n", e, use_pcache ? "on" : "off");
++    } else if (std::filesystem::exists(pcache_off(), ec)) {
++        use_pcache = false;
++        LOG("gpu vulkan: pipeline cache off on this PC (the game crashed twice while saving it; "
++            "GPU_PIPELINE_CACHE=1 turns it back on)\n");
++    } else if (std::filesystem::exists(pcache_marker(), ec)) {
++        use_pcache = false;
++        const bool again = std::filesystem::exists(pcache_crashed(), ec);
++        const std::string note = again ? pcache_off() : pcache_crashed();
++        if (FILE *m = fopen(note.c_str(), "wb")) fclose(m);
++        std::filesystem::remove(pcache_marker(), ec);
++        LOG("gpu vulkan: the game stopped while saving the pipeline cache last time: running without it %s\n",
++            again ? "from now on" : "this time");
++    }
++    if (!use_pcache) pcache_path.clear();
++    if (use_pcache) {
+         std::vector<u8> data;
+         if (FILE *f = fopen(pcache_path.c_str(), "rb")) {
+             u8 b[65536];
+@@ -2636,7 +2694,10 @@ VkPipeline build_vs_pipeline(const VsBlob &v) {
+     ci.stage.pName = "main";
+     ci.layout = v_layout;
+     VkPipeline ps = VK_NULL_HANDLE;
+-    if (vkCreateComputePipelines(dev, pcache, 1, &ci, nullptr, &ps) != VK_SUCCESS) ps = VK_NULL_HANDLE;
++    {
++        std::shared_lock<std::shared_mutex> use(pcache_use);
++        if (vkCreateComputePipelines(dev, pcache, 1, &ci, nullptr, &ps) != VK_SUCCESS) ps = VK_NULL_HANDLE;
++    }
+     vkDestroyShaderModule(dev, m, nullptr);
+     return ps;
+ }
+@@ -3284,7 +3345,7 @@ void vk_poll() {
+         static double saved = t;
+         if (t - saved > 30000) {
+             saved = t;
+-            save_pipeline_cache();
++            save_pipeline_cache(false);
+         }
+         last = t;
+     }
