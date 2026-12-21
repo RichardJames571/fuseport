@@ -2119,6 +2119,7 @@ cheat "Fuse without requirements" note "Any two characters with an EX Fusion can
 # 0xf0ffffff)), less the registered one (game.jprm 9c82d866: 0x12abf0([0x6fd854] + 0x578, key, 0) + 8, found the same
 # way); level 0x58a1f0, moves 0x588cc4(ch, 1) / 0x588a28(ch, i, 1) (the kind check 0x58f0dc the game makes on a
 # StreetPass partner's moves finds none of a character's own move ids, so all set moves are kept); name 0x587be4.
+# The partner page gets at most the first 120 (with 137 rows the game crashed after Back, GitHub #13; patch 0064).
 # Tested with 137 partners (test\ff_test.bat). Needs games/dispatched.txt (0x3a61c0, 0x3eaf2c, 0x425d88).
 partners "Solo Freeform Fusion" list 0x3a61c0 0x761f18 5 0x3d1460
 partners "Solo Freeform Fusion" row 0x3eaf2c 0x3d14ac
