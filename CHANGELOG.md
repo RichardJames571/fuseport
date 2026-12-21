@@ -4,7 +4,7 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
 ## Unreleased
 
-- Fixed a crash right at start-up on some Intel Arc graphics (seen on an Arc B390 laptop). The game no longer saves its own copy of the driver's compiled shaders on Intel's Windows driver, which crashed while doing it; the driver keeps its own copy anyway.
+- Fixed a crash right at start-up on some Intel Arc graphics (seen on an Arc B390 laptop). The game saved its copy of the compiled shaders while it was still building new ones into it, and that driver crashed on it; the save now waits until nothing is building. If saving ever crashes anyway, the next start runs without that copy instead of crashing again.
 
 ## 0.6.2
 

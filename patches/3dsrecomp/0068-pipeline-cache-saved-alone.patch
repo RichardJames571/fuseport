@@ -1,0 +1,103 @@
+diff --git a/runtime/gpu/vulkan.cpp b/runtime/gpu/vulkan.cpp
+index 97d291a..00c2401 100644
+--- a/runtime/gpu/vulkan.cpp
++++ b/runtime/gpu/vulkan.cpp
+@@ -35,6 +35,7 @@
+ #include <functional>
+ #include <memory>
+ #include <mutex>
++#include <shared_mutex>
+ #include <string>
+ #include <thread>
+ #include <unordered_map>
+@@ -640,6 +641,11 @@ VkPipeline p_rcolor = VK_NULL_HANDLE, p_rdepth = VK_NULL_HANDLE;  // MSAA restor
+ VkPipeline p_rdepth_only = VK_NULL_HANDLE, p_rstencil_bit = VK_NULL_HANDLE;  // (without stencil export)
+ VkPipelineCache pcache = VK_NULL_HANDLE;
+ std::mutex pcache_mtx;  // (saving it)
++// Pipelines are built into pcache from several threads at once (the pipeline workers, the vertex kernels, the GPU
++// thread). Reading the cache back to save it while one of them was building made Intel's Windows driver crash at
++// every start (Arc B390, driver 32.0.101.9261, a RecompLauncher report: in vkGetPipelineCacheData). Vulkan allows
++// it, but the save now waits until no build is using the cache: builds share this lock, the save takes it alone.
++std::shared_mutex pcache_use;
+ std::atomic<bool> pcache_dirty{false};
+ std::string pcache_path;
+ VkSampler dummy_sampler;
+@@ -752,7 +758,11 @@ VkPipeline make_pipeline(VkShaderModule vs, VkShaderModule fs, const DrawState *
+     pi.pDynamicState = &dy;
+     pi.layout = g_layout;
+     VkPipeline p = VK_NULL_HANDLE;
+-    const VkResult r = vkCreateGraphicsPipelines(dev, pcache, 1, &pi, nullptr, &p);
++    VkResult r;
++    {
++        std::shared_lock<std::shared_mutex> use(pcache_use);
++        r = vkCreateGraphicsPipelines(dev, pcache, 1, &pi, nullptr, &p);
++    }
+     if (r != VK_SUCCESS) {
+         LOG("gpu vulkan: pipeline creation failed (%d)\n", (int)r);
+         return VK_NULL_HANDLE;
+@@ -761,14 +771,27 @@ VkPipeline make_pipeline(VkShaderModule vs, VkShaderModule fs, const DrawState *
+     return p;
+ }
+ 
++// A marker file is there while the cache is read back: a crash in the driver leaves it behind, and the next start
++// then runs without the cache file (the driver keeps its own copy) instead of crashing again
++std::string pcache_marker() { return pcache_path + ".saving"; }
+ void save_pipeline_cache() {
+     std::lock_guard<std::mutex> lk(pcache_mtx);
+     if (!pcache || pcache_path.empty() || !pcache_dirty.load()) return;
+     pcache_dirty = false;
++    std::vector<u8> data;
+     size_t n = 0;
+-    if (vkGetPipelineCacheData(dev, pcache, &n, nullptr) != VK_SUCCESS || !n) return;
+-    std::vector<u8> data(n);
+-    if (vkGetPipelineCacheData(dev, pcache, &n, data.data()) != VK_SUCCESS) return;
++    {
++        std::unique_lock<std::shared_mutex> alone(pcache_use);
++        if (FILE *m = fopen(pcache_marker().c_str(), "wb")) fclose(m);
++        bool ok = vkGetPipelineCacheData(dev, pcache, &n, nullptr) == VK_SUCCESS && n;
++        if (ok) {
++            data.resize(n);
++            ok = vkGetPipelineCacheData(dev, pcache, &n, data.data()) == VK_SUCCESS;
++        }
++        std::error_code ec;
++        std::filesystem::remove(pcache_marker(), ec);
++        if (!ok) return;
++    }
+     const std::string tmp = pcache_path + ".tmp";
+     if (FILE *f = fopen(tmp.c_str(), "wb")) {
+         fwrite(data.data(), 1, n, f);
+@@ -1636,9 +1659,19 @@ void pipelines_init() {
+     std::error_code ec;
+     std::filesystem::create_directories(dir, ec);
+     vs_kernels_init();
+-    // the driver's compiled pipelines from earlier runs
+-    {
+-        pcache_path = dir + "/" + tid + ".vkpc";
++    // the driver's compiled pipelines from earlier runs (not after a crash while saving them; GPU_PIPELINE_CACHE=0/1
++    // forces it off or on, and =1 clears that mark)
++    pcache_path = dir + "/" + tid + ".vkpc";
++    bool use_pcache = !std::filesystem::exists(pcache_marker(), ec);
++    if (!use_pcache)
++        LOG("gpu vulkan: the game crashed while saving the pipeline cache before: running without the cache file "
++            "(the driver keeps its own)\n");
++    if (const char *e = getenv("GPU_PIPELINE_CACHE")) {
++        use_pcache = atoi(e) != 0;
++        if (use_pcache) std::filesystem::remove(pcache_marker(), ec);
++    }
++    if (!use_pcache) pcache_path.clear();
++    if (use_pcache) {
+         std::vector<u8> data;
+         if (FILE *f = fopen(pcache_path.c_str(), "rb")) {
+             u8 b[65536];
+@@ -2636,7 +2669,10 @@ VkPipeline build_vs_pipeline(const VsBlob &v) {
+     ci.stage.pName = "main";
+     ci.layout = v_layout;
+     VkPipeline ps = VK_NULL_HANDLE;
+-    if (vkCreateComputePipelines(dev, pcache, 1, &ci, nullptr, &ps) != VK_SUCCESS) ps = VK_NULL_HANDLE;
++    {
++        std::shared_lock<std::shared_mutex> use(pcache_use);
++        if (vkCreateComputePipelines(dev, pcache, 1, &ci, nullptr, &ps) != VK_SUCCESS) ps = VK_NULL_HANDLE;
++    }
+     vkDestroyShaderModule(dev, m, nullptr);
+     return ps;
+ }
