@@ -1,0 +1,297 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index b410123..175a964 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -221,6 +221,70 @@ static u32 shot_frame = 0, shot_from = 0;  // RECOMP_SHOT every n frames, from R
+ static u64 frame_count = 0;
+ static u64 game_frames = 0;  // new top-screen images (the game's frame rate)
+ static u32 frame_gap[4];  // game frames that came 1, 2, 3, 4+ VBlanks after the one before (stats)
++
++// RECOMP_PACING=1 (tests, real time): how evenly the game's new pictures come. Each new top-screen picture's time
++// since the one before is compared with the cadence (the median of the last 31 such times); one 1.5 times the cadence
++// or more and at least 8 ms over it is a hitch: logged with its length (the log line's frame says when), counted, and
++// summed up every 1800 game frames and when the game ends. A hitch is the PC's ("late") when the VBlanks themselves
++// came late (the picture took longer than the VBlanks it spans, by 8 ms or more: the host stalled), else the game's
++// ("waited": on time VBlanks, the game drew no new picture for that many, as it does when loading).
++namespace pacing {
++static bool on() {
++    static const bool v = getenv("RECOMP_PACING") != nullptr;
++    return v;
++}
++static std::chrono::steady_clock::time_point last;
++static u64 last_vb;
++static u64 late, total_late;
++static double ring[31];
++static int ring_n, ring_i;
++static u64 frames, hitches, total_frames, total_hitches;
++static double worst, over, total_over, total_worst;
++static void report(const char *when) {
++    LOG("[pacing] %s: %llu frames, %llu hitches, %llu of them the PC's (%.1f ms over in all, worst %.1f ms); since start "
++        "%llu frames, %llu hitches, %llu the PC's (%.1f ms over, worst %.1f ms)\n",
++        when, (unsigned long long)frames, (unsigned long long)hitches, (unsigned long long)late, over, worst,
++        (unsigned long long)total_frames, (unsigned long long)total_hitches, (unsigned long long)total_late, total_over,
++        total_worst);
++    frames = hitches = late = 0;
++    worst = over = 0;
++}
++static void frame() {
++    if (!on()) return;
++    const auto t = std::chrono::steady_clock::now();
++    if (last.time_since_epoch().count()) {
++        const double ms = std::chrono::duration<double, std::milli>(t - last).count();
++        frames++;
++        total_frames++;
++        if (ring_n >= 8) {
++            double s[31];
++            std::copy(ring, ring + ring_n, s);
++            std::nth_element(s, s + ring_n / 2, s + ring_n);
++            const double cad = s[ring_n / 2];
++            if (ms >= cad * 1.5 && ms - cad >= 8) {
++                hitches++;
++                total_hitches++;
++                over += ms - cad;
++                total_over += ms - cad;
++                worst = std::max(worst, ms);
++                total_worst = std::max(total_worst, ms);
++                const u64 vb = frame_count - last_vb;
++                const bool pc = ms >= vb * 16.715 + 8;
++                late += pc;
++                total_late += pc;
++                LOG("[pacing] hitch: %.1f ms (cadence %.1f ms), %llu VBlanks: %s\n", ms, cad, (unsigned long long)vb,
++                    pc ? "late (the PC)" : "waited (the game)");
++            }
++        }
++        ring[ring_i] = std::min(ms, 250.0);  // (a pause or loading screen does not make the cadence)
++        ring_i = (ring_i + 1) % 31;
++        ring_n = std::min(ring_n + 1, 31);
++        if (frames >= 1800) report("last 1800 frames");
++    }
++    last = t;
++    last_vb = frame_count;
++}
++}  // namespace pacing
+ static std::atomic<bool> paused;  // the menu is open: no VBlank, no audio frames, no input
+ // Fast forward: while its button is held (ff_input, poll_input_devices) the game runs at the "Fast forward" setting's
+ // speed, without sound; let go, and it is back at the "Game speed" setting at once (frontend_run). g_settings.speed is
+@@ -385,6 +449,7 @@ struct UiTimes {
+     double get, get_max, present, present_max;
+     int frames, vsynced;
+ } ui_times;
++static std::atomic<u64> presents_main;  // presents of the main window (RECOMP_PACING's once-a-second line)
+ static void present_renderer(SDL_Renderer *r) {
+     const auto t0 = std::chrono::steady_clock::now();
+     SDL_RenderPresent(r);
+@@ -395,6 +460,16 @@ static void present_renderer(SDL_Renderer *r) {
+     }();
+     static u64 presents;
+     if (slow_every > 0 && ++presents % slow_every == 0) SDL_Delay(80);
++    // RECOMP_PRESENT_DELAY_MS=<ms> (tests): every present of the main window blocks that much longer, as one does on
++    // some drivers (Intel Arc, GitHub #15: a whole refresh or more), to check that the game's pace does not depend on it
++    static const int delay_ms = [] {
++        const char *s = getenv("RECOMP_PRESENT_DELAY_MS");
++        return s ? std::clamp(atoi(s), 0, 200) : 0;
++    }();
++    if (r == renderer) {
++        if (delay_ms) platform::sleep_ns((u64)delay_ms * 1000000);
++        presents_main.fetch_add(1, std::memory_order_relaxed);
++    }
+     const auto took = std::chrono::steady_clock::now() - t0;
+     const double ms = std::chrono::duration<double, std::milli>(took).count();
+     ui_times.present += ms;
+@@ -551,6 +626,81 @@ static int pip_finger_at(float wx, float wy);
+ static void pip_finger_gesture(int mode, int phase, float x0, float y0, float x1, float y1);
+ static std::atomic<bool> in_background;  // (iOS) the app is not on screen: nothing runs or draws
+ 
++// The VBlank ticker (GitHub #15): in real-time runs the game's VBlanks come from a thread of their own, paced by the
++// high-resolution timer alone, so the game's 60 Hz never waits on a present. Some drivers (Intel Arc) block a present
++// for a whole refresh or more; with the VBlank and the present in one loop, every VBlank then came a present late and
++// the game ran at 44-53 VBlanks a second (slow motion, uneven). The main loop has one pass for each VBlank the ticker
++// has given; passes for VBlanks that came during a slow present do not draw (vb_pending). RECOMP_PRESENT_COUPLED=1 (tests): the
++// old way, the VBlank from the main loop. Deterministic runs always keep the old way (they are paced by the frame
++// work, not by time).
++static std::atomic<bool> ticker_on;
++static std::atomic<u64> vb_ticks;      // VBlanks given so far (either way)
++static std::atomic<u64> vb_gap_max;    // the longest time between two VBlanks since the last RECOMP_PACING line (ns)
++static std::mutex tick_m;
++static std::condition_variable tick_cv;
++static u64 ticks_seen;  // (main loop) the ticker's VBlanks it has had a pass for
++// More VBlanks are waiting (a present took longer than a VBlank): this pass does all but draw, as fast forward's
++// passes do, so the main loop still has one pass per VBlank (input, scripts, profile rules, frame_count...) and
++// catches up at once.
++static bool vb_pending() { return ticker_on && vb_ticks.load(std::memory_order_acquire) > ticks_seen; }
++// one VBlank to the game (the ticker, or the main loop in the old way)
++static void give_vblank() {
++    static steady_clock::time_point last;
++    const auto t = steady_clock::now();
++    if (last.time_since_epoch().count()) {
++        const u64 gap = (u64)std::chrono::duration_cast<nanoseconds>(t - last).count();
++        u64 m = vb_gap_max.load(std::memory_order_relaxed);
++        while (gap > m && !vb_gap_max.compare_exchange_weak(m, gap, std::memory_order_relaxed)) {}
++    }
++    last = t;
++    kernel::gsp_vblank();
++    {
++        std::lock_guard<std::mutex> lk(tick_m);
++        vb_ticks.fetch_add(1, std::memory_order_release);
++    }
++    tick_cv.notify_one();
++}
++static void vblank_ticker() {
++    const nanoseconds frame0(16715000);  // 59.83 Hz (at 100% game speed)
++    auto next = steady_clock::now() + frame0;
++    int last_speed = game_speed();
++    for (;;) {
++        const int sp = game_speed();
++        const nanoseconds frame(16715000ll * 100 / sp);
++        auto now = steady_clock::now();
++        // (slower than before, e.g. fast forward let go: the VBlanks owed from the fast ones are not caught up at the
++        // slower pace; this one counts from now)
++        if (sp < last_speed) next = std::max(next, now);
++        last_speed = sp;
++        if (paused || in_background) {  // (the game waits for VBlank, so it stops while the menu is open)
++            platform::sleep_ns(1000000);
++            next = steady_clock::now() + frame;
++            continue;
++        }
++        if (now < next) {
++            // (a host sleep is late by a timer tick or more: the last 2 ms are spent yielding, so the VBlank comes on
++            // time and a game running a frame per VBlank keeps its whole 16.7 ms)
++            if (next - now > milliseconds(2))
++                platform::sleep_ns((u64)std::chrono::duration_cast<nanoseconds>(next - now - milliseconds(2)).count());
++            else
++                std::this_thread::yield();
++            continue;
++        }
++        // faster than the 3DS: the next VBlank waits until the game has finished its frame (for up to one 3DS frame),
++        // so it never falls behind and plays the same at any speed
++        if (sp > 100 && now < next + frame0 && (kernel::guest_busy() || kernel::gsp_gx_pending())) {
++            std::this_thread::sleep_for(microseconds(100));
++            continue;
++        }
++        const u64 late = (u64)std::chrono::duration_cast<nanoseconds>(now - next).count();
++        kernel::gx_stats.vb_late_max = std::max(kernel::gx_stats.vb_late_max, late);
++        kernel::gx_stats.vb_late_n += late > 1000000;
++        give_vblank();
++        next += frame;
++        if (now > next + frame * 4) next = now + frame;  // (the PC stalled: not caught up)
++    }
++}
++
+ #if TARGET_OS_IOS
+ // Leaving the screen: the menu opens, which pauses the game and saves the settings, so the player comes back to a
+ // paused game; nothing is drawn meanwhile (iOS refuses GPU work from the background). SDL calls this on the main
+@@ -1196,6 +1346,7 @@ static SDL_Texture *upload_screen(SDL_Renderer *r, int screen, ScreenTex &hires,
+         since++;
+         if (ver ? ver != shown[0] : f.addr_left != last_fb) {
+             game_frames++;
++            pacing::frame();
+             frame_gap[std::min(since, 4u) - 1]++;
+             since = 0;
+         }
+@@ -1796,11 +1947,12 @@ static bool shot_due(u64 n) {
+ // fresh: the profile's "image" rules read now (false: an in-between time, even when no in-between picture is there)
+ static int present(int gen = -1, SDL_Texture *top_over = nullptr, bool fresh = true) {
+     static u32 top[400 * 240], bottom[320 * 240];
+-    // faster than the 3DS: draw at most every 12 ms (a display shows no more), except the frames being captured
++    // faster than the 3DS: draw at most every 12 ms (a display shows no more), except the frames being captured;
++    // and no drawing while more VBlanks are waiting (vb_pending)
+     static auto last_drawn = steady_clock::now();
+     static SDL_Texture *last_bottom;
+     const auto t = steady_clock::now();
+-    if (gen < 0 && game_speed() > 100 && t - last_drawn < milliseconds(12) && !shot_due(frame_count + 1)) {
++    if (gen < 0 && ((game_speed() > 100 && t - last_drawn < milliseconds(12)) || vb_pending()) && !shot_due(frame_count + 1)) {
+         frame_count++;
+         g_frame = frame_count;
+         return 2;
+@@ -2661,6 +2813,11 @@ void frontend_run() {
+         std::thread(hid_thread).detach();
+     }
+     std::thread(gpu_thread).detach();
++    if (!det && !getenv("RECOMP_PRESENT_COUPLED")) {
++        ticker_on = true;
++        std::thread(vblank_ticker).detach();
++        LOG("frontend: VBlanks from their own thread\n");
++    }
+     auto frame = nanoseconds(16715000);  // 59.83 Hz (at 100% game speed)
+     auto next_vblank = steady_clock::now() + frame;
+     auto next_time = steady_clock::now();
+@@ -2668,8 +2825,23 @@ void frontend_run() {
+     if (const char *s = getenv("RECOMP_FRAMES")) max_frames = strtoull(s, nullptr, 10);
+     for (;;) {
+         auto now = steady_clock::now();
++        bool vb_behind = false;  // (frame generation: this VBlank came late, fg_tick)
+         if (det) {
+             det_frame_wait();
++        } else if (ticker_on) {
++            // the next VBlank from the ticker; while it gives none (the menu is open), the loop's own timer
++            u64 t;
++            {
++                std::unique_lock<std::mutex> lk(tick_m);
++                const auto until = paused || in_background ? next_vblank : now + milliseconds(50);
++                tick_cv.wait_until(lk, until, [&] { return vb_ticks.load(std::memory_order_acquire) != ticks_seen; });
++                t = vb_ticks.load(std::memory_order_acquire);
++            }
++            now = steady_clock::now();
++            if (t == ticks_seen && now < next_vblank) continue;
++            if (t != ticks_seen) ticks_seen++;  // (one pass per VBlank)
++            vb_behind = t > ticks_seen;
++            next_vblank = now + frame;
+         } else {
+             if (now < next_vblank) {
+                 // (a host sleep is late by a timer tick or more: the last 2 ms are spent yielding, so the VBlank
+@@ -2688,8 +2860,7 @@ void frontend_run() {
+                 continue;
+             }
+         }
+-        bool vb_behind = false;  // (frame generation: this VBlank came late, fg_tick)
+-        if (!det) {
++        if (!det && !ticker_on) {
+             const u64 late = (u64)std::chrono::duration_cast<nanoseconds>(now - next_vblank).count();
+             vb_behind = late > 1500000;
+             kernel::gx_stats.vb_late_max = std::max(kernel::gx_stats.vb_late_max, late);
+@@ -3011,7 +3182,7 @@ void frontend_run() {
+                 std::lock_guard<std::mutex> lk(input_m);
+                 input_now = {b, cx, cy, touch, tx, ty, sx, sy};
+             }
+-            if (!paused) kernel::gsp_vblank();  // the game waits for VBlank, so it stops while the menu is open
++            if (!paused && !ticker_on) give_vblank();  // the game waits for VBlank, so it stops while the menu is open
+             profile::update();
+             quicksave::update(!paused);
+             uiview::keep_filling(renderer);
+@@ -3076,6 +3247,7 @@ void frontend_run() {
+             if (memdump && (std::string(",") + memdump + ",").find("," + std::to_string(frame_count) + ",") != std::string::npos)
+                 kernel::dump_memory(("mem_" + std::to_string(frame_count)).c_str());
+             if (max_frames && frame_count >= max_frames) {
++                if (pacing::on()) pacing::report("at the end");
+                 if (getenv("RECOMP_THREADS")) kernel::dump_threads();
+                 watch_report();
+                 if (getenv("RECOMP_DUMP_DSP")) {
+@@ -3086,8 +3258,10 @@ void frontend_run() {
+                 rt_exit(0);
+             }
+             if (det) det_frame_done();
+-            next_vblank += frame;
+-            if (now > next_vblank + frame * 4) next_vblank = now + frame;
++            if (!ticker_on) {  // (the ticker's own way: next_vblank is set when its VBlank comes)
++                next_vblank += frame;
++                if (now > next_vblank + frame * 4) next_vblank = now + frame;
++            }
+             constexpr u64 kFramesPerSecond = 60;  // (deterministic mode: the shared page's clock once a second)
+             if (det ? frame_count % kFramesPerSecond == 0 : now >= next_time) {
+                 update_shared_page_time();
+@@ -3100,6 +3274,15 @@ void frontend_run() {
+                 last_fg_presented = fg_presented;
+                 last_fg_ticks = fg_ticks;
+                 menu::set_fps((float)gf);
++                if (pacing::on()) {  // VBlanks given, presents and new game pictures in the last second
++                    static u64 last_vb, last_pr;
++                    const u64 vb = vb_ticks.load(), pr = presents_main.load();
++                    LOG("[pacing] second: %llu VBlanks (longest gap %.1f ms), %llu presents, %llu game pictures\n",
++                        (unsigned long long)(vb - last_vb), vb_gap_max.exchange(0) / 1e6, (unsigned long long)(pr - last_pr),
++                        (unsigned long long)gf);
++                    last_vb = vb;
++                    last_pr = pr;
++                }
+                 static const bool say = getenv("RECOMP_STATS") != nullptr;
+                 if (say) LOG("[counter] %s\n", frontend_fps_text((float)gf));
+                 last_game_frames = game_frames;
