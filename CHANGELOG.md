@@ -2,6 +2,10 @@
 
 Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
+## Unreleased
+
+- Fixed a crash right at start-up on some Intel Arc graphics (seen on an Arc B390 laptop). The game no longer saves its own copy of the driver's compiled shaders on Intel's Windows driver, which crashed while doing it; the driver keeps its own copy anyway.
+
 ## 0.6.2
 
 - **The game no longer slows down on some PCs** (#15). It now keeps its own steady 60 ticks a second; before, our timing waited on the screen every tick, and on some setups it could drop to about 45 ticks a second, so it ran slow and stuttered.
