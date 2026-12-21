@@ -1,0 +1,229 @@
+diff --git a/runtime/gpu/gpu.cpp b/runtime/gpu/gpu.cpp
+index f2a5085..2814008 100644
+--- a/runtime/gpu/gpu.cpp
++++ b/runtime/gpu/gpu.cpp
+@@ -677,6 +677,10 @@ bool idle_poll() {
+ void process_command_list(u32 paddr, u32 size_bytes) {
+     ensure_init();
+     hw_poll();
++    if (g_hw && g_hw->change_pending && g_hw->change_pending()) {
++        raster_flush();  // (the open batches are drawn at the old scale first: no batch is open while targets are remade)
++        g_hw->apply_pending();
++    }
+     texcache_new_epoch();
+     g.ds_version = 0;
+     static const double hitch_ms = getenv("GPU_HITCH_MS") ? atof(getenv("GPU_HITCH_MS")) : 0;
+diff --git a/runtime/gpu/pica.h b/runtime/gpu/pica.h
+index c03c875..70646a5 100644
+--- a/runtime/gpu/pica.h
++++ b/runtime/gpu/pica.h
+@@ -573,6 +573,10 @@ struct HwBackend {
+     u64 (*present_image_create)(int w, int h);
+     void (*present_image_destroy)(u64 image);
+     void (*present_hold)(bool on);
++    // (may be null) at the start of a command list: true when it has a change to make with no batch open (a new
++    // internal scale); apply_pending then makes it
++    bool (*change_pending)();
++    void (*apply_pending)();
+     void (*present_images_done)();  // (null: copy_to is complete when it returns)
+ };
+ // set_present_extensions' list (for the backend's init)
+@@ -631,6 +635,7 @@ void vtx_finish_jobs();
+ void raster_prepare_vertex(const DrawState &ds, const OutVertex &v, SV &sv, u32 &outcode);
+ void raster_triangle_sv(const DrawState *ds, const SV &a, const SV &b, const SV &c);
+ void raster_flush();
++bool raster_drawing_batch();  // (inside a batch's hw_flush: raster_flush must not be called)
+ void raster_end_list();
+ void raster_flush_touching(u32 addr, u32 size);
+ void raster_init();
+diff --git a/runtime/gpu/raster.cpp b/runtime/gpu/raster.cpp
+index 1e85fd3..ed3473e 100644
+--- a/runtime/gpu/raster.cpp
++++ b/runtime/gpu/raster.cpp
+@@ -1630,9 +1630,43 @@ void raster_end_list() {
+         raster_flush();
+ }
+ 
++// Re-entry: drawing a batch (hw_flush) must never draw batches itself (raster_flush*): the outer flush still loops
++// over the parked batches and reads the one it draws (GitHub #14: a texture decoded again inside vk_flush after an
++// internal scale change called raster_flush, which drew and cleared `parked` under the outer loop: use after free).
++// Such a call does nothing: on the hardware path the only caller is the texture cache's "draw what used the old
++// texels first", and every batch reads its textures when it is drawn anyway. Logged (5 times);
++// RECOMP_ASSERT_REENTRY=1: logged and the game stopped (for tests).
++static int in_hw_flush = 0;
++#define REENTRY_CHECK(who)              \
++    do {                                \
++        if (reentered(who)) return;     \
++    } while (0)
++static bool reentered(const char *who) {
++    if (!in_hw_flush) return false;
++    static const bool assert_on = getenv("RECOMP_ASSERT_REENTRY") != nullptr;
++    static u64 count = 0;
++    count++;
++    if (assert_on || count <= 5 || (count & (count - 1)) == 0)  // (5 times, then at every power of two)
++        LOG("gpu: %s called while a batch is being drawn (re-entry, refused; %llu so far)\n", who,
++            (unsigned long long)count);
++    if (assert_on) {
++        LOG("gpu: RECOMP_ASSERT_REENTRY: stopping\n");
++        fflush(nullptr);
++        abort();
++    }
++    return true;
++}
++
+ // a hardware batch is drawn; the texture cache is told what it wrote
+ static void flush_batch(const RTConfig &rt, const MBatch &mb, bool uses_depth) {
+-    hw_flush(rt, mb);
++    struct Drawing {  // (also when hw_flush throws)
++        Drawing() { in_hw_flush++; }
++        ~Drawing() { in_hw_flush--; }
++    };
++    {
++        Drawing d;
++        hw_flush(rt, mb);
++    }
+     if (rt.color_addr) texcache_invalidate(rt.color_addr, color_bytes_of(rt));
+     if (rt.depth_addr && uses_depth) texcache_invalidate(rt.depth_addr, depth_bytes_of(rt));
+ }
+@@ -1701,7 +1735,10 @@ static void flush_current() {
+     g.ds_version = 0;
+ }
+ 
++bool raster_drawing_batch() { return in_hw_flush > 0; }
++
+ void raster_flush() {
++    REENTRY_CHECK("raster_flush");
+     vtx_finish_jobs();
+     for (Parked &p : parked) flush_batch(p.rt, p.mb, p.uses_depth);
+     parked.clear();
+@@ -1713,6 +1750,7 @@ void raster_flush() {
+ // stay open (open batches share no memory, so the order they are drawn in does not matter), and go on taking the
+ // draws of the lists that follow.
+ void raster_flush_touching(u32 addr, u32 size) {
++    REENTRY_CHECK("raster_flush_touching");
+     if (!use_hw || (u64)addr + size > UINT32_MAX) {
+         raster_flush();
+         return;
+diff --git a/runtime/gpu/texture.cpp b/runtime/gpu/texture.cpp
+index 5ed7e55..5ddaa35 100644
+--- a/runtime/gpu/texture.cpp
++++ b/runtime/gpu/texture.cpp
+@@ -195,7 +195,9 @@ const TexEntry *texcache_get(u32 addr, u32 w, u32 h, u32 fmt, u32 levels) {
+     u64 hv = hash_mem(p, e.size);
+     const bool decode = hv != e.hash || e.lv.empty();
+     if (decode) {
+-        if (!e.lv.empty()) raster_flush();  // (the draws batched with what it held are drawn first)
++        // (the draws batched with what it held are drawn first; not when the backend itself asks while drawing a batch
++        // (vulkan.cpp: a surface sampled from guest memory), as every batch reads its textures when it is drawn: GitHub #14)
++        if (!e.lv.empty() && !raster_drawing_batch()) raster_flush();
+         const double t0 = now_ms();
+         for (auto &l : e.lv) total_bytes -= l.data.size() * 4;
+         e.lv.resize(levels);
+@@ -224,7 +226,7 @@ const TexEntry *texcache_get(u32 addr, u32 w, u32 h, u32 fmt, u32 levels) {
+             }
+         }
+         const bool hide = texpack::is_hidden(p, l0, w, h, fmt, e.lv[0].data.data());
+-        if (hide != e.hidden || hide) raster_flush();
++        if ((hide != e.hidden || hide) && !raster_drawing_batch()) raster_flush();
+         e.hidden = hide;
+         if (hide)
+             for (auto &l : e.lv) std::fill(l.data.begin(), l.data.end(), 0u);
+diff --git a/runtime/gpu/vulkan.cpp b/runtime/gpu/vulkan.cpp
+index 0643dec..97d291a 100644
+--- a/runtime/gpu/vulkan.cpp
++++ b/runtime/gpu/vulkan.cpp
+@@ -2577,6 +2577,7 @@ void apply_scale(u32 ns) {
+             if (r->depth) write_back_depth(*r);
+             else write_back_color(*r);
+         }
++    const size_t dropped = rts.size();
+     rts.clear();
+     scratch_depth.clear();
+     snaps.clear();
+@@ -2584,13 +2585,22 @@ void apply_scale(u32 ns) {
+         std::lock_guard<std::mutex> lk(disp_mtx);
+         disp_free.clear();
+     }
+-    LOG("gpu vulkan: internal scale %u -> %u\n", S, ns);
++    LOG("gpu vulkan: internal scale %u -> %u (%zu targets remade)\n", S, ns, dropped);
+     if (tf_mode && (S > 2) != (ns > 2)) tf_drop_all();  // upscale factors follow the scale (tf_factor)
+     S = ns;
+ }
+ }  // namespace
+ 
+ void vk_set_scale(int s) { want_scale = (u32)std::clamp<int>(s, 1, (int)scale_cap); }
++// (between command lists, no batch open: gpu.cpp; it was made inside vk_flush, where a surface sampled from guest
++// memory afterwards could re-enter raster_flush: GitHub #14)
++bool vk_change_pending() {
++    const u32 ws = want_scale.load();
++    return active && ws && ws != S;
++}
++void vk_apply_pending() {
++    if (const u32 ws = want_scale.load(); active && ws && ws != S) apply_scale(ws);
++}
+ int vk_scale() { return active ? (int)(want_scale.load() ? want_scale.load() : S) : 0; }
+ bool vk_scale_is_auto() { return active && !scale_fixed; }
+ int vk_max_scale() { return active ? (int)scale_cap : 4; }
+@@ -2995,7 +3005,6 @@ void vk_flush(const RTConfig &rt, const MBatch &mb) {
+     }
+     const double t0 = g_stats ? now_ms() : 0;
+     flushes++;
+-    if (const u32 ws = want_scale.load(); ws && ws != S) apply_scale(ws);
+     if (const int wf = want_filter.load(); wf != tf_mode) {
+         LOG("gpu vulkan: texture filter %s -> %s\n", vk_texture_filter_name(tf_mode), vk_texture_filter_name(wf));
+         tf_mode = wf;
+@@ -3247,6 +3256,12 @@ void vk_flush(const RTConfig &rt, const MBatch &mb) {
+ void vk_poll() {
+     if (!active) return;
+     reap();
++    {  // GPU_SCALE_FLIP=<n> (tests): the internal scale is changed every n polls, 2 -> 3 -> 4 -> 2 ... (as auto scale
++       // does, rarely, in play)
++        static const u32 flip = getenv("GPU_SCALE_FLIP") ? (u32)atoi(getenv("GPU_SCALE_FLIP")) : 0;
++        static u32 polls = 0, step = 0;
++        if (flip && ++polls % flip == 0) want_scale = std::min<u32>(2 + step++ % 3, scale_cap);
++    }
+     static double last = now_ms();
+     const double t = now_ms();
+     if (t - last >= 2000) {
+@@ -3718,8 +3733,9 @@ void fg_copy_to_present(VkCommandBuffer cb, const Buf &b, u64 image, u32 w, u32
+                   VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+ }
+ // fn's ScreenImage for a view of a display buffer (copy_to only when presenting on this device)
+-void view_pixels(const BufP &buf, u32 dw, u64 tl, const DisplayView<DisplayImage> &v, const std::function<void(const ScreenImage &)> &fn) {
+-    ScreenImage si{(const u32 *)buf->p + (size_t)v.y0 * dw + v.x0, (int)v.w, (int)v.h, (int)dw, {}, v.d->wk};
++// (wk: the image's widescreen factor, read under disp_mtx: v.d may be replaced meanwhile)
++void view_pixels(const BufP &buf, u32 dw, u64 tl, float wk, const DisplayView<DisplayImage> &v, const std::function<void(const ScreenImage &)> &fn) {
++    ScreenImage si{(const u32 *)buf->p + (size_t)v.y0 * dw + v.x0, (int)v.w, (int)v.h, (int)dw, {}, wk};
+     if (present_ok) si.copy_to = [&](u64 image) { return copy_view(*buf, dw, v, tl, image); };
+     fn(si);
+ }
+@@ -3805,6 +3821,7 @@ u64 vk_use_display_image(u32 fb_paddr, u32 stride, u32 lines, u64 have, const st
+     BufP buf;
+     u32 dw;
+     u64 tl;
++    float wk;
+     {
+         std::unique_lock<std::mutex> lk(disp_mtx);
+         if (!displays.view(fb_paddr, stride, lines, v)) return 0;
+@@ -3820,10 +3837,11 @@ u64 vk_use_display_image(u32 fb_paddr, u32 stride, u32 lines, u64 have, const st
+         wait_value(tl);
+         buf = v.d->buf;
+         dw = v.d->w;
++        wk = v.d->wk;
+         disp_reading.push_back(buf.get());
+     }
+     buf->invalidate();
+-    view_pixels(buf, dw, tl, v, fn);
++    view_pixels(buf, dw, tl, wk, v, fn);
+     std::lock_guard<std::mutex> lk(disp_mtx);
+     for (size_t i = 0; i < disp_reading.size(); i++)
+         if (disp_reading[i] == buf.get()) {
+@@ -3929,6 +3947,8 @@ const HwBackend *vulkan_backend() {
+         .present_image_create = vk_present_image_create,
+         .present_image_destroy = vk_present_image_destroy,
+         .present_hold = vk_present_hold,
++        .change_pending = vk_change_pending,
++        .apply_pending = vk_apply_pending,
+     };
+     return &b;
+ }
