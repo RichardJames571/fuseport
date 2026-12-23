@@ -668,6 +668,8 @@ def link(cc, objs, dll, work):
 def assemble(out, game_dir):
     # the edition's own files: its profile (one screen, HUD, 60 fps rules), button prompts for other controllers
     shutil.copy(os.path.join(HERE, "profile.txt"), os.path.join(game_dir, "profile.txt"))
+    # the kinds of draws the game is known to make, so that the first start prepares them ahead (numbers only)
+    shutil.copy(os.path.join(HERE, "pipelines.bin"), os.path.join(game_dir, "pipelines.bin"))
     g = os.path.join(game_dir, "glyphs")
     shutil.rmtree(g, ignore_errors=True)
     if os.path.isdir(os.path.join(HERE, "glyphs")):
@@ -1349,7 +1351,7 @@ def add_languages(path, out):
 
 
 def build_stamp():
-    files = [os.path.join(HERE, n) for n in ("builder.py", "languages.py", "dispatched.txt", "profile.txt", "game_module.def",
+    files = [os.path.join(HERE, n) for n in ("builder.py", "languages.py", "dispatched.txt", "profile.txt", "pipelines.bin", "game_module.def",
                                               os.path.join("include", "cpu.h"), os.path.join("lib", "libfuseport.dll.a"))]
     files += sorted(set(glob.glob(os.path.join(HERE, "include", "*.h"))) - set(files))  # (every header shipped)
     files += sorted(glob.glob(os.path.join(HERE, "app", "*")))

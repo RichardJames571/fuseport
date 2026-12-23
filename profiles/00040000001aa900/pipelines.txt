@@ -1,0 +1,12 @@
+pipelines.bin: the kinds of draws the game is known to make, so that the first start prepares them ahead.
+
+136 entries, each a description of the graphics state of a draw in this runtime's own form (fs_key in
+runtime/gpu/fsgen.cpp of the patched 3dsrecomp): which texture units, colour combiner stages, lights, fog, tests and
+blending are on and how they are set. No shader, no program, no texture and nothing else out of the game's files, and
+nothing about the computer they were recorded on.
+
+Where they come from: the runtime notes each kind of draw it meets while the game is played, in its own list
+(shadercache/<title id>.bin in the save folder). These are the same 136 entries as in one such list, sorted.
+
+Format, little endian: "PKEY", u32 version (1), then for each entry a u32 size in bytes and that many bytes of u32 words.
+A list of another version is not read, and an entry that does not decode to itself is left out.

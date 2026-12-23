@@ -5,6 +5,21 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 ## 0.6.3
 
 - Fixed a crash right at start-up on some Intel Arc graphics (seen on an Arc B390 laptop). The game saved its copy of the compiled shaders while it was still building new ones into it, and that driver crashed on it; the save now waits until nothing is building. If saving ever crashes anyway, the next start runs without that copy instead of crashing again (and after a second such crash it stays off on that PC).
+- Loading a quick save no longer closes the game when its folder has a space in its name (for example "My Games"). If the game ever fails to start again by itself, it now says so.
+- The Fill all Energy cheat now works anywhere once a save is loaded, also in the middle of a battle. Before, it could say "try again in the field".
+- Motion at 30 fps should be more even on graphics cards that are slow to show each picture (#15). This is about the choppier fights some players saw since 0.6.2. We could only test it with a simulated slow card, so please tell us how it runs for you.
+- Status words such as "Unseal" no longer stay on screen during attack scenes after you hold the button that shows both teams (#15).
+- Widescreen with Smooth motion: switching widescreen on or off no longer shows a picture or two in the wrong shape.
+- The battle menu no longer vanishes for the rest of a turn when the button that shows both teams (LB / C) is held as the menu opens or closes (#8).
+- A fighter's name plate no longer stays in a corner after you hold that button.
+- Smooth motion is more even on graphics cards that are slow to show each picture, and turns itself down when a card cannot keep up.
+- The game now prepares the effects it is known to use at start-up, so the first minutes after installing (or after a graphics driver update) should be a little smoother.
+- Messages that name a button now show the button you really press, on a controller or the keyboard (also German, French and other keyboard layouts), instead of the 3DS one.
+- The "Teams" label no longer covers "No" on the question about running from a battle.
+- The Back button's red shadow no longer sticks out behind the button shown in its place.
+- If an effect ever crashes the graphics driver, the game no longer remembers it and builds it again at every start; after two start-up crashes in a row over remembered effects, it starts with a fresh list.
+- Builder: the last lines of a page are no longer cut off in a small window.
+- The log from before a restart (a quick load, or "Restart game") is now always kept as log.txt.prev, and the log says how busy the graphics card is, to help with speed reports.
 
 ## 0.6.2
 

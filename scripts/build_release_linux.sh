@@ -196,6 +196,7 @@ cp "$HERE/builder/linux/launcher_setup.sh" "$OUT/builder/"
 chmod 755 "$OUT/builder/launcher_setup.sh"
 cp "$HERE/games/dispatched.txt" "$OUT/builder/dispatched.txt"
 cp "$HERE/profiles/00040000001aa900/profile.txt" "$OUT/builder/profile.txt"
+cp "$HERE/profiles/00040000001aa900/pipelines.bin" "$OUT/builder/pipelines.bin"
 # (the committed pictures ship as they are, as in scripts/build_release.sh; REDRAW=1 draws them again first)
 [ -z "${REDRAW:-}" ] || python3 "$HERE/tools/make_glyphs.py" > /dev/null
 cp -r "$HERE/profiles/00040000001aa900/glyphs" "$OUT/builder/glyphs"
@@ -269,16 +270,13 @@ for f in AppRun FuseportBuilder recomplauncher.json lib/libSDL3.so.0 fuseport-bu
          builder/recomp/tools/extract.py \
          builder/recomp/tools/ctrcrypto.py builder/recomp/tools/__init__.py builder/recomp/tools/recomp/gen.py \
          builder/ui/builder.rml builder/ui/builder.rcss builder/ui/fonts/Inter-Regular.otf builder/profile.txt \
-         builder/dispatched.txt; do
+         builder/dispatched.txt builder/pipelines.bin; do
   [ -e "$OUT/$f" ] || { echo "release check failed: $f is missing" >&2; exit 1; }
 done
 if [ -e "$OUT/fuseport" ]; then
   echo "release check failed: $OUT/fuseport exists" >&2; exit 1
 fi
-if find "$OUT" -iname '*.bin' -o -iname 'code_*.c' -o -iname 'table.c' -o -iname '*.3ds' -o -iname '*.cia' -o -iname 'romfs*' \
-   -o -iname 'dof.so' | grep -q .; then
-  echo "release check failed: game data or generated code in $OUT" >&2; exit 1
-fi
+bash "$HERE/scripts/no_game_data.sh" "$OUT"
 if strings "$OUT/builder/app/fuseport" | grep -q 'f_00100000'; then
   echo "release check failed: the app contains game code" >&2; exit 1
 fi

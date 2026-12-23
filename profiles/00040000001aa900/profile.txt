@@ -379,12 +379,13 @@ uinode btl_order_b.bl HorizontalBar_btl_order_terms_back01 52 -600 0.5
 uinode btl_order_b.bl HorizontalBar_btl_order_terms_back01 52 -82 0.5 when teamkey == 1
 uinode btl_order_b.bl HorizontalBar_btl_order_terms_back01 52 -600 0.5 when teamkey == 0
 # under the radar, the team key's prompt (tools/make_prompts.py): the key, or the gamepad's team key as the pad in
-# use names it, while the battle HUD is drawn and the teams are not shown
+# use names it, while the battle HUD is drawn and the teams are not shown (and no question is open: its last answer lies there)
 value bhud = runtime uitop1
-image ui/teams_key.png at 346 57 52 when bhud == 1 and gamepad == 0 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18 or bhud == 1 and padkind == 0 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18
-image ui/teams_xbox.png at 345 57 55 when bhud == 1 and gamepad == 1 and padkind == 1 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18
-image ui/teams_playstation.png at 344 57 56 when bhud == 1 and gamepad == 1 and padkind == 2 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18
-image ui/teams_nintendo.png at 344 57 56 when bhud == 1 and gamepad == 1 and padkind == 3 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18
+# (the key at the US C: "key C" takes the picture with the letter the keyboard's layout has there)
+image ui/teams_key.png key C at 346 57 52 when bhud == 1 and gamepad == 0 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18 and choice == 0 or bhud == 1 and padkind == 0 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18 and choice == 0
+image ui/teams_xbox.png at 345 57 55 when bhud == 1 and gamepad == 1 and padkind == 1 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18 and choice == 0
+image ui/teams_playstation.png at 344 57 56 when bhud == 1 and gamepad == 1 and padkind == 2 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18 and choice == 0
+image ui/teams_nintendo.png at 344 57 56 when bhud == 1 and gamepad == 1 and padkind == 3 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18 and choice == 0
 # dialogue choices ("Go outside?" Yes / No, "It's on!" / "Another time."): the game's own list of choices, drawn by
 # the game on the top screen (its layout is loaded for the top screen), top right, without its black backdrop and the
 # sun behind it; it still takes the D-pad and A as on the bottom screen. "choice" (at the top) is 1 while it is shown.
@@ -1210,6 +1211,46 @@ focus top when world == 9 and wishl == 1 or world == 9 and wish == 1
 # alone while the orb (barrier_b, moved to the top screen) is up. "bar": 1 while it is.
 value bar = runtime uitop109
 focus top when world == 9 and bar == 1
+
+# words of the game's own messages that one screen makes untrue: the 3DS's touch / bottom / upper screen is the screen
+# here, and there is no HOME button (its other buttons are never named in words, only by icons: glyphs). In order:
+# the battle tutorial (radar, affinity, types), the timespace holes, the turn line, the QR Codes, the save ("always":
+# in the Classic 3DS layout too, which has a lower screen, but no HOME button either)
+value msgs = u32 0x6fe9b8 > 4 > 0
+msgword msgs "look down at the touch screen" "look at the screen" b219b2bd
+msgword msgs "in the upper-right corner of the\ntouch screen" "at the top of the\nscreen" 926c2edb
+# (the Italian line before the English one, whose words it holds)
+msgword msgs "volti sul\ntouch screen" "volti\nsullo schermo" 0c08bb78
+msgword msgs "touch screen" "screen" 0c08bb78
+msgword msgs "bottom screen" "screen" 700e264e 861b9911
+msgword msgs "upper screen" "screen" c08ae3e2 056988a1 48771887 77c8cd7e c4a622ca
+msgword always msgs "Press </4><7=12><4=0.95,1> to return to HOME Menu." "You can close the game now." de3ebddb
+msgword msgs "oben rechts\nauf dem Touchscreen" "oben\nauf dem Bildschirm" 926c2edb
+msgword msgs "Touchscreen" "Bildschirm" b219b2bd 0c08bb78
+msgword msgs "unteren Bild" "Bild" 700e264e 861b9911
+msgword msgs "oberen Bildschirm" "Bildschirm" c08ae3e2 056988a1 48771887 77c8cd7e c4a622ca
+msgword always msgs "Drücke </4><7=12><4=0.7,1>, um zum HOME-Menü zurückzukehren." "Du kannst das Spiel jetzt beenden." de3ebddb
+msgword msgs "dans le coin supérieur droit\nde l'écran tactile" "en haut\nde l'écran" 926c2edb
+msgword msgs "écran tactile" "écran" b219b2bd 0c08bb78
+msgword msgs "écran inférieur" "écran" 700e264e 861b9911
+msgword msgs "écran supérieur" "écran" c08ae3e2 056988a1 48771887 77c8cd7e c4a622ca
+msgword always msgs "Appuie sur </4><7=12><4=0.7,1> pour retourner au Menu HOME." "Tu peux maintenant quitter le jeu." de3ebddb
+msgword msgs "de la esquina superior\nderecha de la pantalla táctil" "de la parte superior\nde la pantalla" 926c2edb
+msgword msgs "pantalla táctil" "pantalla" b219b2bd 0c08bb78 700e264e 861b9911
+msgword msgs "pantalla superior" "pantalla" c08ae3e2 056988a1 48771887 77c8cd7e c4a622ca
+msgword always msgs "Presiona </4><7=12><4=0.8,1> para volver al Menú HOME." "Ya puedes cerrar el juego." de3ebddb
+msgword msgs "In basso sul touch screen" "Sullo schermo" b219b2bd
+msgword msgs "nell'angolo in\nalto a destra del touch screen" "in\nalto sullo schermo" 926c2edb
+msgword msgs "schermo inferiore" "schermo" 700e264e 861b9911
+msgword msgs "schermo\nsuperiore per" "schermo\nper" c08ae3e2
+msgword msgs "schermo superiore" "schermo" 056988a1 48771887 77c8cd7e c4a622ca
+msgword always msgs "Premi </4><7=12><4=0.8,1> per ritornare al Menu HOME." "Ora puoi chiudere il gioco." de3ebddb
+# (the hint on the map of the lower screen, seen when that screen is shown: Tab, the two-screen layouts, Classic)
+msgword always msgs "Tap Touch Screen" "Click the Map" e6f7a299
+msgword always msgs "Touchscreen antippen" "Karte anklicken" e6f7a299
+msgword always msgs "Touche l'écran tactile pour" "Clique sur la carte pour" e6f7a299
+msgword always msgs "Tocar pantalla táctil" "Clic en el mapa" e6f7a299
+msgword always msgs "Tocca il touch screen" "Clicca sulla mappa" e6f7a299
 
 # No flash of both screens between pages. A notice or a page of a one-screen menu comes and goes in steps: its top
 # layout first, its text or list a second later, and at the end the other way round ("<name> has become your ally!",
@@ -2057,7 +2098,10 @@ quicksave withdraw qsreq
 # reach, once, when chosen; the game keeps them in its save the next time it saves.
 # Energy: the game's variables ([[0x6fdc04]+0x5100], words; the game keeps each at most 999): what is held of each
 # colour at +0x147c (Red, Blue, Purple, Yellow, Green, as the pause menu lists them), what can be held at +0x14a4
-# (it grows with the allies recruited). Filled to what can be held, out of battle.
+# (it grows with the allies recruited). Filled to what can be held, in every scene but the boot logos, the opening
+# and the title (its "scene" numbers: see the top), in battle too (a battle's own energy is added at its end, and the
+# game itself caps each at 999). Not "world == 9 and bptr == 0" as before 0.6.3: a player was refused wherever they
+# tried, a battle among them (RecompLauncher).
 value e_red = u32 0x6fdc04 > 0x5100 > 0x147c
 value e_blue = u32 0x6fdc04 > 0x5100 > 0x1480
 value e_purple = u32 0x6fdc04 > 0x5100 > 0x1484
@@ -2068,17 +2112,17 @@ value e_blue_max = u32 0x6fdc04 > 0x5100 > 0x14a8
 value e_purple_max = u32 0x6fdc04 > 0x5100 > 0x14ac
 value e_yellow_max = u32 0x6fdc04 > 0x5100 > 0x14b0
 value e_green_max = u32 0x6fdc04 > 0x5100 > 0x14b4
-cheat "Fill all Energy" e_red = e_red_max when world == 9 and bptr == 0
-cheat "Fill all Energy" e_blue = e_blue_max when world == 9 and bptr == 0
-cheat "Fill all Energy" e_purple = e_purple_max when world == 9 and bptr == 0
-cheat "Fill all Energy" e_yellow = e_yellow_max when world == 9 and bptr == 0
-cheat "Fill all Energy" e_green = e_green_max when world == 9 and bptr == 0
+cheat "Fill all Energy" e_red = e_red_max when scene != 25 and scene != 33 and scene != 34 and scene != 35
+cheat "Fill all Energy" e_blue = e_blue_max when scene != 25 and scene != 33 and scene != 34 and scene != 35
+cheat "Fill all Energy" e_purple = e_purple_max when scene != 25 and scene != 33 and scene != 34 and scene != 35
+cheat "Fill all Energy" e_yellow = e_yellow_max when scene != 25 and scene != 33 and scene != 34 and scene != 35
+cheat "Fill all Energy" e_green = e_green_max when scene != 25 and scene != 33 and scene != 34 and scene != 35
 cheat "Fill all Energy" note "Each colour filled up to what your team can carry (recruit more of a race to carry more)."
 # Play Coins: the console's own count (gamecoin.dat, read once as the game starts) and the game's copy of it (u16, the
 # one the Special Move Learning Machine shows and spends from, writing the file back as it does); 300 is a 3DS's most.
 value pcoins = u16 0x6fe560
 cheat "Play Coins: 300" playcoins 300
-cheat "Play Coins: 300" pcoins = 300 when world == 9
+cheat "Play Coins: 300" pcoins = 300 when scene != 25 and scene != 33 and scene != 34 and scene != 35
 cheat "Play Coins: 300" note "The console's Play Coins, spent at the Special Move Learning Machine, set to the most a 3DS holds."
 # Learn any Special Move: each character may learn only the moves of its own list (battle/pac/
 # chara_ex_skill_learn_param.bin: 16 per character, each from a level), and the player's own character after a battle

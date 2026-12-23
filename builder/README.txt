@@ -119,6 +119,11 @@ Keys:
   F2                              cycle the screen layouts (remembered)
   F4                              texture pack off / on
 
+  The keys go by their place on a US keyboard. On a German keyboard the key
+  for Z is the one marked Y; on a French one the keys for Z, A, W and Q are
+  the ones marked W, Q, Z and A. The buttons the game shows have the letters
+  of your keyboard.
+
 The 60 fps, texture pack, flight speed, skip intro and restore swords
 switches are also in the settings menu.
 

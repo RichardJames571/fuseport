@@ -104,6 +104,7 @@ fi
 mkdir -p generated data
 ln -sfn "$W/game" data/dof
 cp "$HERE/profiles/00040000001aa900/profile.txt" "$W/game/profile.txt"  # one-screen play
+cp "$HERE/profiles/00040000001aa900/pipelines.bin" "$W/game/pipelines.bin"  # known pipelines, built ahead
 # (made again when the list of functions the runtime hooks changes)
 if [ ! -f generated/dof/table.c ] || ! cmp -s "$HERE/games/dispatched.txt" generated/dof/dispatched.txt; then
   python3 -m tools.recomp.gen data/dof generated/dof --dispatched "$HERE/games/dispatched.txt"

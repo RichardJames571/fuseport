@@ -1,0 +1,65 @@
+diff --git a/runtime/core.cpp b/runtime/core.cpp
+index edd2e57..e8c0523 100644
+--- a/runtime/core.cpp
++++ b/runtime/core.cpp
+@@ -18,6 +18,7 @@ u8 *g_mem;
+ int g_verbose;
+ static std::mutex log_mutex;
+ static FILE *log_file;
++static std::string log_path;
+ void (*g_fatal_hook)(const char *msg);
+ void watch_report();
+ 
+@@ -43,12 +44,25 @@ void rt_log_open(const std::string &path) {
+ #endif
+     rename(path.c_str(), (path + ".prev").c_str());
+     log_file = fopen(path.c_str(), "w");
++    log_path = path;
+ #ifdef _WIN32
+     platform::install_crash_report(log_crash);
+     if (getenv("RECOMP_CRASH_TEST")) *(volatile int *)nullptr = 0;  // (checks the report)
+ #endif
+ }
+ 
++// the program is about to be started again: the log let go of first (Windows: while it is open the new process can
++// neither move it to .prev nor keep it from being wiped), or taken up again where it ended, should the start fail
++void rt_log_pause(bool pause) {
++    std::lock_guard<std::mutex> lk(log_mutex);
++    if (pause && log_file) {
++        fclose(log_file);
++        log_file = nullptr;
++    } else if (!pause && !log_file && !log_path.empty()) {
++        log_file = fopen(log_path.c_str(), "a");
++    }
++}
++
+ void rt_log(const char *fmt, ...) {
+     std::lock_guard<std::mutex> lk(log_mutex);
+     char msg[2048];
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index 5bdf502..c2baf4a 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -1058,8 +1058,10 @@ extern std::string g_start_game;  // main.cpp: (multi-game app) the game playing
+     LOG("frontend: restarting\n");
+     unsetenv("RECOMP_INPUT");  // a test script runs once
+     if (g_exit_hook) g_exit_hook();
++    rt_log_pause(true);
+     if (const std::string exe = platform::exe_path(); !exe.empty()) execv(exe.c_str(), g_argv);
+     const int err = errno;
++    rt_log_pause(false);
+ #ifdef _WIN32
+     LOG("frontend: the new process could not be started (Windows error %lu)\n", win_reexec_error());
+ #endif
+diff --git a/runtime/rt.h b/runtime/rt.h
+index de3e2a3..9c19ee7 100644
+--- a/runtime/rt.h
++++ b/runtime/rt.h
+@@ -9,6 +9,7 @@
+ #include "cpu.h"
+ 
+ void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
++void rt_log_pause(bool pause);
+ [[noreturn]] void rt_fatal(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+ // Ends the process at once (_exit), writing the execution profile first in an instrumented build (tools/pgo.py).
+ [[noreturn]] void rt_exit(int code);

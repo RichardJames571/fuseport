@@ -31,6 +31,10 @@ PROMPTS = {  # file -> (key label, action)
     "teams_nintendo.png": ("ZL", "Teams"),
 }
 
+# (the key is found by its place: the letter a keyboard's layout can have there instead, and a key without one for
+# any other character; the profile's "key C" picks the picture)
+KEYS = {"teams_key%s.png" % (c.lower() if c != " " else "blank"): (c, "Teams") for c in " ABDEFGHIJKLMNOPQRSTUVWXYZ"}
+
 START_H = 18  # the title screen's banner: height on the top screen
 START = {  # file -> key kind
     "press_start_key.png": "key",
@@ -75,6 +79,10 @@ def prompt(key, action):
     d.text((tx - al, (h - rh) / 2 - rt), action, font=f_act, fill=(255, 255, 255, 255),
            stroke_width=int(h * 0.07), stroke_fill=(20, 20, 30, 255))
     return im.resize((max(1, w // SS), H * UP), Image.LANCZOS)
+
+
+def small(im):  # the same picture with a palette of 64 colours: a fifth of the file
+    return im.quantize(64, method=Image.Quantize.FASTOCTREE, kmeans=4, dither=Image.Dither.NONE)
 
 
 def start_key(d, kind, x0, h, f_key):
@@ -172,6 +180,9 @@ def main():
         im = label(text)
         im.save(os.path.join(OUT, name))
         print(name, "%dx%d" % im.size, "(%.1f bottom-screen pixels wide)" % (im.size[0] / UP))
+    for lg, action in [("", "Teams")] + list(TEAMS.items()):
+        for name, (key, _) in KEYS.items():
+            small(prompt(key, action)).save(os.path.join(OUT, name.replace(".png", "_%s.png" % lg if lg else ".png")), optimize=True)
     for name, (key, action) in PROMPTS.items():
         im = prompt(key, action)
         im.save(os.path.join(OUT, name))

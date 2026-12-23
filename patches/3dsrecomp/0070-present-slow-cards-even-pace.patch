@@ -1,0 +1,310 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index dbd7f3e..038916b 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -285,6 +285,30 @@ static void frame() {
+     last = t;
+     last_vb = frame_count;
+ }
++// How long each of the game's pictures stayed on screen: from the end of the present that showed it to the end of the
++// one that showed the next. One 8 ms or more off the median is a picture seen a refresh too long or too short, which
++// frame() above does not see when it comes from the presents. Summed up every 300 pictures.
++static u64 bottom_new, bottom_shown, bottom_late;  // the bottom screen's new pictures, those presented, their VBlanks late
++static void shown() {
++    if (!on()) return;
++    static std::chrono::steady_clock::time_point before;
++    static std::vector<double> ms;
++    const auto t = std::chrono::steady_clock::now();
++    if (before.time_since_epoch().count()) ms.push_back(std::chrono::duration<double, std::milli>(t - before).count());
++    before = t;
++    if (ms.size() < 300) return;
++    std::vector<double> s = ms;
++    std::nth_element(s.begin(), s.begin() + s.size() / 2, s.end());
++    const double med = s[s.size() / 2];
++    double sum = 0, var = 0;
++    int off = 0;
++    for (const double v : ms) sum += v, off += std::fabs(v - med) >= 8;
++    const double mean = sum / ms.size();
++    for (const double v : ms) var += (v - mean) * (v - mean);
++    LOG("[shown] %d pictures: on screen mean %.1f ms, stdev %.1f, median %.1f, %d off by 8+ ms\n", (int)ms.size(), mean,
++        std::sqrt(var / ms.size()), med, off);
++    ms.clear();
++}
+ }  // namespace pacing
+ static std::atomic<bool> paused;  // the menu is open: no VBlank, no audio frames, no input
+ // Fast forward: while its button is held (ff_input, poll_input_devices) the game runs at the "Fast forward" setting's
+@@ -450,6 +474,7 @@ struct UiTimes {
+     double get, get_max, present, present_max;
+     int frames, vsynced;
+ } ui_times;
++static double pass_present_ms;  // the presents of this pass of present()
+ static std::atomic<u64> presents_main;  // presents of the main window (RECOMP_PACING's once-a-second line)
+ static void present_renderer(SDL_Renderer *r) {
+     const auto t0 = std::chrono::steady_clock::now();
+@@ -474,6 +499,7 @@ static void present_renderer(SDL_Renderer *r) {
+     const auto took = std::chrono::steady_clock::now() - t0;
+     const double ms = std::chrono::duration<double, std::milli>(took).count();
+     ui_times.present += ms;
++    pass_present_ms += ms;
+     ui_times.present_max = std::max(ui_times.present_max, ms);
+     ui_times.vsynced += vsync != 0;
+     if (!vsync || t0 < vsync_settle_until) return;  // (not judged: see vsync_settle_until)
+@@ -515,6 +541,7 @@ static ScreenTex hi_top, hi_bottom, hi_bottom2;
+ // hi_top (fg_skip_copy, set around upload_screen); hi_top_stale: hi_top does not hold the image shown_ver says
+ static bool fg_skip_copy, hi_top_stale;
+ static SDL_Texture *tex_bottom2;
++static bool upload_new;   // upload_screen's last picture is not the one it gave before
+ static u64 shown_ver[2];  // display image versions already uploaded (per screen)
+ // the bottom screen's picture: how much of it the game drew (alpha of its render target, sampled on a grid);
+ // with its background hidden by the profile ("set"), what is left floats over the top screen
+@@ -1360,10 +1387,21 @@ static SDL_Texture *upload_screen(SDL_Renderer *r, int screen, ScreenTex &hires,
+         }
+     }
+     if (screen == 0) last_fb = f.addr_left;
++    static u64 last_sum[2];  // (guest memory has no versions: told by the picture itself)
++    upload_new = ver && ver != shown[screen];
+     shown[screen] = ver;
+-    if (ver) return hires.tex;
++    if (ver) {
++        last_sum[screen] = 0;
++        return hires.tex;
++    }
+     if (screen == 0) top_pic_k = gpu::wide_k_frame.load(std::memory_order_relaxed);  // (a picture from guest memory: as the last frame was drawn)
+     convert_fb(f, width, buf);
++    if (ticker_on) {
++        u64 sum = 1469598103934665603ull;
++        for (int i = 0; i < width * 240; i++) sum = (sum ^ buf[i]) * 1099511628211ull;
++        upload_new = sum != last_sum[screen];
++        last_sum[screen] = sum;
++    }
+     int pitch = width;
+     if (screen == 0) sample_points(0, buf, width, 240, pitch);
+     const u32 *pic = screen == 1 ? bottom_stats(buf, width, 240, pitch) : buf;  // (opaque: no alpha in guest memory)
+@@ -1949,6 +1987,71 @@ static bool shot_due(u64 n) {
+     return winshot && (std::string(",") + winshot + ",").find("," + std::to_string(n) + ",") != std::string::npos;
+ }
+ 
++// Presents that take about a VBlank (GitHub #15 again): with one every VBlank, half of them showing the same pictures
++// once more (the game draws one every second VBlank at 30 fps), the main loop had no break. It fell a little further
++// behind with each until it left a VBlank out, and the picture due then came one late: about one picture in six stayed
++// a refresh too long or too short. So while presents are that slow, a VBlank without a new picture is not presented, and
++// the loop is free when the next one comes. At most one VBlank in a row, or two when a pass takes much longer than a
++// VBlank (what is drawn over the game still moves when its pictures stand still); never while the menu, a keyboard or
++// the map is open or something fades by drawn frames, sped up, or with frame generation (fg_tick has its own times).
++// RECOMP_PRESENT_REPEATS=1 (tests): every VBlank, as before.
++namespace repeats {
++static int score;      // passes whose presents took most of a VBlank count up, others down
++static bool slow;      // presents are slow: repeats are left out
++static int left_out;   // VBlanks since the last one drawn
++static double avg_ms;  // what a whole drawn pass takes
++static u64 played;     // VBlanks judged so far (not the menu's, nor sped up ones): the times below are in these
++static u64 slow_at;    // the last time presents were found slow
++static u64 quick_at;   // when every VBlank was last tried again
++constexpr u64 kHold = 30 * 60, kHoldMax = 8 * 60 * 60, kQuick = 60 * 60;
++static u64 hold = kHold;  // presents quick for this long: every VBlank is tried again
++static double vblank_ms() { return 1671.5 / game_speed(); }
++static bool judged() { return ticker_on && !paused && !fg_tex_n && game_speed() <= 100; }
++static void skipped() {  // a VBlank not drawn
++    left_out++;
++    played += judged();
++}
++// A pass was drawn: its length, and the time in the presents alone (a pass also waits for the game's GPU work, which
++// can be long on a PC whose presents are quick). Some drivers are only slow when every VBlank is presented, so they
++// look quick as soon as repeats are left out: when trying again turns out wrong within a minute, the next try waits
++// twice as long.
++static void drawn(double pass_ms, double present_ms) {
++    left_out = 0;
++    if (!judged()) return;
++    played++;
++    if (steady_clock::now() < vsync_settle_until) return;
++    pass_ms = std::min(pass_ms, 3 * vblank_ms());
++    avg_ms += avg_ms ? (pass_ms - avg_ms) / 16 : pass_ms;
++    constexpr int kEnough = 16;
++    score = std::clamp(score + (present_ms > 0.8 * vblank_ms() ? 1 : -1), 0, 2 * kEnough);
++    if (score >= kEnough) {
++        slow_at = played;
++        if (slow) return;
++        slow = true;
++        hold = quick_at && played - quick_at < kQuick ? std::min(hold * 2, kHoldMax) : kHold;
++        LOG("frontend: presents are slow (%.0f ms, a pass %.0f ms): only new pictures are presented\n", present_ms, avg_ms);
++    } else if (slow && played - slow_at > hold) {
++        slow = false;
++        score = 0;
++        quick_at = played;
++        LOG("frontend: presents are quick (%.0f ms, a pass %.0f ms): every VBlank is presented again\n", present_ms, avg_ms);
++    }
++}
++// this VBlank has no new picture: leave it out?
++static bool leave_out() {
++    static const bool off = [] {
++        const char *s = getenv("RECOMP_PRESENT_REPEATS");
++        return s && atoi(s);
++    }();
++    if (off || !slow || !judged() || menu::is_open() || menu::keyboard_open() || onescreen::overlay_open() ||
++        onescreen::fading() || stacks::fading())
++        return false;
++    // (as many as it takes for the pass to be over, or nearly, when the next picture comes)
++    const int most = avg_ms - 6 > vblank_ms() ? 2 : 1;
++    return left_out < most;
++}
++}  // namespace repeats
++
+ // gen >= 0 (frame generation): the window drawn once more with the top screen's in-between picture `gen` instead of a
+ // new image, everything else as it was last drawn; not a frame of the game's (no counting, no captures). Returns
+ // upload_gen's answer for it (2: presented); for the frame itself (gen < 0), 2.
+@@ -1961,13 +2064,18 @@ static int present(int gen = -1, SDL_Texture *top_over = nullptr, bool fresh = t
+     static SDL_Texture *last_bottom;
+     const auto t = steady_clock::now();
+     if (gen < 0 && ((game_speed() > 100 && t - last_drawn < milliseconds(12)) || vb_pending()) && !shot_due(frame_count + 1)) {
++        repeats::skipped();
+         frame_count++;
+         g_frame = frame_count;
+         return 2;
+     }
++    pass_present_ms = 0;
+     // (gen == -2, frame generation: only gets the frame's images ready, ahead of its time; the next call draws them)
+     static SDL_Texture *ready_top, *ready_bottom;
+     static bool ready;
++    // new pictures not presented yet (the bottom screen's: since frame_count new_bottom_at); the last new top one's time
++    static bool new_top, new_bottom;
++    static u64 new_top_at, new_bottom_at;
+     SDL_Texture *t_top, *t_bottom;
+     if (gen >= 0) {
+         if (window2 || !last_bottom) return 0;
+@@ -1994,11 +2102,17 @@ static int present(int gen = -1, SDL_Texture *top_over = nullptr, bool fresh = t
+         if (!fg_frame && hi_top_stale && !fg_hold) shown_ver[0] = 0;  // (hi_top is needed again: its image is copied after all)
+         fg_skip_copy = fg_frame != nullptr;
+         t_top = upload_screen(renderer, 0, hi_top, tex_top, top);
++        if (upload_new) new_top = true, new_top_at = frame_count;
+         fg_skip_copy = false;
+         if (fg_frame && t_top == hi_top.tex) t_top = fg_frame;
+         else if (fg_hold && hi_top_stale && t_top == hi_top.tex) t_top = fg_last_top;
+         t_bottom = window2 ? upload_screen(renderer2, 1, hi_bottom2, tex_bottom2, bottom)
+                            : upload_screen(renderer, 1, hi_bottom, tex_bottom, bottom);
++        if (upload_new) {
++            if (!new_bottom) new_bottom_at = frame_count;
++            new_bottom = true;
++            pacing::bottom_new++;
++        }
+         last_bottom = window2 ? nullptr : t_bottom;
+         gpu::present_images_done();
+         const double ms = std::chrono::duration<double, std::milli>(steady_clock::now() - t).count();
+@@ -2011,6 +2125,19 @@ static int present(int gen = -1, SDL_Texture *top_over = nullptr, bool fresh = t
+             ready = true;
+             return 2;
+         }
++        // (which screens are in sight: as last placed. While the top one's pictures keep coming, the bottom one's go with
++        // them, a VBlank late when they come in between: presented on their own they would fill every VBlank again)
++        const bool top_seen = placement.top.w > 0, bottom_seen = window2 || placement.bottom.w > 0;
++        const bool due = (new_top && top_seen) || (new_bottom && bottom_seen && !(top_seen && frame_count - new_top_at <= 3));
++        if (!due && !shot_due(frame_count + 1) && !g_winshot_request && repeats::leave_out()) {
++            place_screens();  // (its fades step once a VBlank)
++            repeats::skipped();
++            ui_times.frames--;  // (the [stats] averages are of the presented ones)
++            ui_times.get -= ms;
++            frame_count++;
++            g_frame = frame_count;
++            return 2;
++        }
+     }
+     if (gen == -1) {  // (top_over, frame generation: an in-between picture is due with this present, not the frame yet)
+         if (top_over) t_top = top_over;
+@@ -2193,6 +2320,11 @@ static int present(int gen = -1, SDL_Texture *top_over = nullptr, bool fresh = t
+     }
+     write_window_shot(renderer, "window");
+     present_renderer(renderer);
++    repeats::drawn(std::chrono::duration<double, std::milli>(steady_clock::now() - t).count(), pass_present_ms);
++    if (new_top && !top_over) pacing::shown();
++    if (!top_over) new_top = false;
++    if (new_bottom) pacing::bottom_shown++, pacing::bottom_late += frame_count - new_bottom_at;
++    new_bottom = false;
+     frame_count++;
+     g_frame = frame_count;
+     if (shot_frame && frame_count >= shot_from && frame_count % shot_frame == 0) {
+@@ -3285,9 +3417,12 @@ void frontend_run() {
+                 if (pacing::on()) {  // VBlanks given, presents and new game pictures in the last second
+                     static u64 last_vb, last_pr;
+                     const u64 vb = vb_ticks.load(), pr = presents_main.load();
+-                    LOG("[pacing] second: %llu VBlanks (longest gap %.1f ms), %llu presents, %llu game pictures\n",
++                    LOG("[pacing] second: %llu VBlanks (longest gap %.1f ms), %llu presents, %llu game pictures, %llu of %llu bottom pictures "
++                        "(%llu VBlanks late in all)\n",
+                         (unsigned long long)(vb - last_vb), vb_gap_max.exchange(0) / 1e6, (unsigned long long)(pr - last_pr),
+-                        (unsigned long long)gf);
++                        (unsigned long long)gf, (unsigned long long)pacing::bottom_shown, (unsigned long long)pacing::bottom_new,
++                        (unsigned long long)pacing::bottom_late);
++                    pacing::bottom_new = pacing::bottom_shown = pacing::bottom_late = 0;
+                     last_vb = vb;
+                     last_pr = pr;
+                 }
+diff --git a/runtime/onescreen.cpp b/runtime/onescreen.cpp
+index d47bdf1..ef3557b 100644
+--- a/runtime/onescreen.cpp
++++ b/runtime/onescreen.cpp
+@@ -1074,8 +1074,10 @@ void rounded_rect(SDL_Renderer *r, SDL_Texture *t, const SDL_FRect &d, float rad
+ 
+ // the map without one-screen play: the bottom screen's map, large and centred over the dimmed top screen, in a
+ // rounded frame, with its title and what the inputs do along the top
++static float lite_t, shown_t;  // how far the overlays have eased in, a step per drawn frame (draw_lite_map, draw)
++bool fading() { return on ? shown_t > 0 : lite && lite_t > 0; }
+ static void draw_lite_map(SDL_Renderer *r, SDL_Texture *bottom, float px) {
+-    static float t;  // eases in and out
++    float &t = lite_t;
+     static profile::MapArea last;
+     const profile::MapArea *a = map_area();
+     if (overlay == MAP && a) {
+@@ -1152,7 +1154,6 @@ void draw(SDL_Renderer *r, SDL_Texture *bottom, float px) {
+     SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
+     // overlays ease in and out (drawn while they fade after closing): e, their opacity and growth
+     static Overlay shown = NONE;
+-    static float shown_t;
+     if (overlay != NONE) {
+         shown = overlay;
+         if (!frontend_inbetween()) shown_t = std::min(1.0f, shown_t + 0.14f);
+diff --git a/runtime/onescreen.h b/runtime/onescreen.h
+index 2a8488f..0cbee3c 100644
+--- a/runtime/onescreen.h
++++ b/runtime/onescreen.h
+@@ -27,6 +27,7 @@ bool active();
+ // each frame, after set_state(): the map alone may open, without one-screen play (the top screen shown alone and
+ // the profile binding an input to "map")
+ void set_lite(bool on);
++bool fading();        // one of them shows or is still fading out (by drawn frames)
+ bool overlay_open();  // the hub, the map or the tool ring is up (it takes the game's input)
+ bool busy();          // an overlay is playing inputs on the game (the panel stays hidden)
+ void toggle_hub();    // the hub, from the screen-swap button (Tab, the right stick's click, the touch button)
+diff --git a/runtime/stacks.cpp b/runtime/stacks.cpp
+index 8976199..6228b8a 100644
+--- a/runtime/stacks.cpp
++++ b/runtime/stacks.cpp
+@@ -250,16 +250,17 @@ void save_written(const std::string &path) {
+     std::rename(tmp.c_str(), f.c_str());
+ }
+ 
++constexpr int kSettleFrames = 12, kFadeFrames = 6;
++static int shown_frames;
++bool fading() { return !profile::stacks().kinds.empty() && shown_frames > 0 && shown_frames < kSettleFrames + kFadeFrames; }
+ void draw(SDL_Renderer *r, const SDL_FRect &d, float px, float alpha) {
+     const profile::Tools &t = profile::tools();
+     const profile::Stacks &st = profile::stacks();
+     // once the pockets (or a page like them) have settled: not while they slide in
+-    constexpr int kSettleFrames = 12;
+-    static int shown_frames;
+     const bool shown = profile::cond(t.open_cond) || (st.shown_cond >= 0 && profile::cond(st.shown_cond));
+     if (!frontend_inbetween()) shown_frames = shown ? shown_frames + 1 : 0;
+     if (st.kinds.empty() || !d.w || alpha <= 0 || (int)t.slots.size() < kSlots || shown_frames < kSettleFrames) return;
+-    alpha *= std::min(1.0f, (shown_frames - kSettleFrames + 1) / 6.0f);
++    alpha *= std::min(1.0f, (shown_frames - kSettleFrames + 1) / (float)kFadeFrames);
+     int n[kSlots];
+     counts(n);
+     const float k = d.w / 320;  // render units per bottom-screen pixel
+diff --git a/runtime/stacks.h b/runtime/stacks.h
+index 4d0a8c1..de8e589 100644
+--- a/runtime/stacks.h
++++ b/runtime/stacks.h
+@@ -15,5 +15,6 @@ void save_written(const std::string &path);
+ // over the bottom screen (d: where it is drawn, px: window pixels per render unit): the stacks' counts on their
+ // pockets while the pockets are open
+ void draw(SDL_Renderer *r, const SDL_FRect &d, float px, float alpha);
++bool fading();  // they are settling or fading in (by drawn frames)
+ 
+ }  // namespace stacks

@@ -1,0 +1,435 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index 8766be9..7eec45b 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -285,10 +285,33 @@ static void frame() {
+     last = t;
+     last_vb = frame_count;
+ }
++// Every top-screen picture put on screen, the in-between ones of Smooth motion too: each belongs to a moment (in
++// VBlanks: a game picture's is the VBlank the game swapped to it, an in-between one's lies between two of those). The
++// time from that moment to the end of its present should stay the same; one that changed by 6 ms or more from the
++// picture before is a visible step in the motion. Summed up every 600 pictures.
++static double fg_from, fg_to;       // the moments of the two game pictures the in-between ones lie between
++static void moment(double vblank, bool inbetween) {
++    if (!on()) return;
++    static double before;
++    static int n, n_in, uneven;
++    static std::chrono::steady_clock::time_point t0, start;
++    const auto t = std::chrono::steady_clock::now();
++    if (!n && !start.time_since_epoch().count()) t0 = start = t;
++    const double lag = std::chrono::duration<double, std::milli>(t - t0).count() - vblank * 16.715;
++    n++;
++    n_in += inbetween;
++    uneven += std::fabs(lag - before) >= 6;
++    before = lag;
++    if (n < 600) return;
++    LOG("[shown] all: %d pictures, %d of them in-between, %.1f a second, %d uneven by 6+ ms\n", n, n_in,
++        n * 1000 / std::chrono::duration<double, std::milli>(t - start).count(), uneven);
++    n = n_in = uneven = 0;
++    start = t;
++}
++static u64 bottom_new, bottom_shown, bottom_late;  // the bottom screen's new pictures, those presented, their VBlanks late
+ // How long each of the game's pictures stayed on screen: from the end of the present that showed it to the end of the
+ // one that showed the next. One 8 ms or more off the median is a picture seen a refresh too long or too short, which
+ // frame() above does not see when it comes from the presents. Summed up every 300 pictures.
+-static u64 bottom_new, bottom_shown, bottom_late;  // the bottom screen's new pictures, those presented, their VBlanks late
+ static void shown() {
+     if (!on()) return;
+     static std::chrono::steady_clock::time_point before;
+@@ -475,6 +498,8 @@ struct UiTimes {
+     int frames, vsynced;
+ } ui_times;
+ static double pass_present_ms;  // the presents of this pass of present()
++static double presents_ms, present_longest;  // all presents so far (any window; each 34 ms at most), and the longest since the last look
++static u64 presents_n;
+ static std::atomic<u64> presents_main;  // presents of the main window (RECOMP_PACING's once-a-second line)
+ static void present_renderer(SDL_Renderer *r) {
+     const auto t0 = std::chrono::steady_clock::now();
+@@ -486,6 +511,12 @@ static void present_renderer(SDL_Renderer *r) {
+     }();
+     static u64 presents;
+     if (slow_every > 0 && ++presents % slow_every == 0) SDL_Delay(80);
++    // RECOMP_TEST_STALL=<frame>:<ms>: one present, once, takes that much longer (alt-tab, a new swapchain...)
++    static const char *stall = getenv("RECOMP_TEST_STALL");
++    if (stall && r == renderer && frame_count >= strtoull(stall, nullptr, 10)) {
++        SDL_Delay(strchr(stall, ':') ? (Uint32)atoi(strchr(stall, ':') + 1) : 2000);
++        stall = nullptr;
++    }
+     // RECOMP_PRESENT_DELAY_MS=<ms> (tests): every present of the main window blocks that much longer, as one does on
+     // some drivers (Intel Arc, GitHub #15: a whole refresh or more), to check that the game's pace does not depend on it
+     static const int delay_ms = [] {
+@@ -500,6 +531,9 @@ static void present_renderer(SDL_Renderer *r) {
+     const double ms = std::chrono::duration<double, std::milli>(took).count();
+     ui_times.present += ms;
+     pass_present_ms += ms;
++    presents_ms += std::min(ms, 34.0);  // (one long stall is not many slow presents)
++    presents_n++;
++    present_longest = std::max(present_longest, ms);
+     ui_times.present_max = std::max(ui_times.present_max, ms);
+     ui_times.vsynced += vsync != 0;
+     if (!vsync || t0 < vsync_settle_until) return;  // (not judged: see vsync_settle_until)
+@@ -666,6 +700,7 @@ static std::atomic<u64> vb_ticks;      // VBlanks given so far (either way)
+ static std::atomic<u64> vb_gap_max;    // the longest time between two VBlanks since the last RECOMP_PACING line (ns)
+ static std::mutex tick_m;
+ static std::condition_variable tick_cv;
++static std::atomic<u64> swaps, swap_tick;  // the game's new top pictures (swaps) so far, the VBlank of the last one
+ static u64 ticks_seen;  // (main loop) the ticker's VBlanks it has had a pass for
+ // More VBlanks are waiting (a present took longer than a VBlank): this pass does all but draw, as fast forward's
+ // passes do, so the main loop still has one pass per VBlank (input, scripts, profile rules, frame_count...) and
+@@ -686,6 +721,12 @@ static void give_vblank() {
+         std::lock_guard<std::mutex> lk(tick_m);
+         vb_ticks.fetch_add(1, std::memory_order_release);
+     }
++    static u32 fb;
++    if (const kernel::FramebufferInfo f = kernel::gsp_framebuffer(0); f.addr_left != fb) {
++        fb = f.addr_left;
++        swap_tick = vb_ticks.load();
++        swaps++;
++    }
+     tick_cv.notify_one();
+ }
+ static void vblank_ticker() {
+@@ -1415,6 +1456,7 @@ static ScreenTex fg_tex[2][8];
+ static int fg_tex_n;  // textures per set (0: none)
+ static float fg_set_k[2] = {1, 1};  // the widescreen factor each set's pictures were drawn with
+ static SDL_Texture *fg_last_top;  // the picture last shown from them (null: none, or they are gone)
++static bool fg_ready;  // present(-2) has the next present's images: the top one can be one of these
+ static int fg_backoff;  // pictures per frame taken off because the GPU could not keep up (fg_tick)
+ static std::chrono::steady_clock::time_point fg_backoff_at;  // when the last one was (tried again five minutes later)
+ static bool fg_inbetween;  // an in-between picture is being drawn (frontend_inbetween)
+@@ -1436,6 +1478,7 @@ static void fg_drop_textures() {
+             if (t.tex || t.image) drop_screen_tex(t);
+     fg_tex_n = 0;
+     fg_last_top = nullptr;
++    fg_ready = false;
+ }
+ // makes them (again when the top screen's texture changed); false: not possible now
+ static bool fg_textures(int n) {
+@@ -1996,7 +2039,7 @@ static bool shot_due(u64 n) {
+ // the loop is free when the next one comes. At most one VBlank in a row, or two when a pass takes much longer than a
+ // VBlank (what is drawn over the game still moves when its pictures stand still); never while the menu, a keyboard or
+ // the map is open or something fades by drawn frames, sped up, or with frame generation (fg_tick has its own times).
+-// RECOMP_PRESENT_REPEATS=1 (tests): every VBlank, as before.
++// RECOMP_PRESENT_REPEATS=1 (tests): every VBlank, as before (and Smooth motion without fg_limit).
+ namespace repeats {
+ static int score;      // passes whose presents took most of a VBlank count up, others down
+ static bool slow;      // presents are slow: repeats are left out
+@@ -2039,13 +2082,16 @@ static void drawn(double pass_ms, double present_ms) {
+         LOG("frontend: presents are quick (%.0f ms, a pass %.0f ms): every VBlank is presented again\n", present_ms, avg_ms);
+     }
+ }
+-// this VBlank has no new picture: leave it out?
+-static bool leave_out() {
+-    static const bool off = [] {
++static bool off() {
++    static const bool v = [] {
+         const char *s = getenv("RECOMP_PRESENT_REPEATS");
+         return s && atoi(s);
+     }();
+-    if (off || !slow || !judged() || menu::is_open() || menu::keyboard_open() || onescreen::overlay_open() ||
++    return v;
++}
++// this VBlank has no new picture: leave it out?
++static bool leave_out() {
++    if (off() || !slow || !judged() || menu::is_open() || menu::keyboard_open() || onescreen::overlay_open() ||
+         onescreen::fading() || stacks::fading())
+         return false;
+     // (as many as it takes for the pass to be over, or nearly, when the next picture comes)
+@@ -2066,6 +2112,8 @@ static int present(int gen = -1, SDL_Texture *top_over = nullptr, bool fresh = t
+     static SDL_Texture *last_bottom;
+     const auto t = steady_clock::now();
+     if (gen < 0 && ((game_speed() > 100 && t - last_drawn < milliseconds(12)) || vb_pending()) && !shot_due(frame_count + 1)) {
++        fg_ready = false;  // (got again, from what is there then)
++        if (gen == -2) return 2;  // (the VBlank is counted by its own present)
+         repeats::skipped();
+         frame_count++;
+         g_frame = frame_count;
+@@ -2074,10 +2122,10 @@ static int present(int gen = -1, SDL_Texture *top_over = nullptr, bool fresh = t
+     pass_present_ms = 0;
+     // (gen == -2, frame generation: only gets the frame's images ready, ahead of its time; the next call draws them)
+     static SDL_Texture *ready_top, *ready_bottom;
+-    static bool ready;
+     // new pictures not presented yet (the bottom screen's: since frame_count new_bottom_at); the last new top one's time
+     static bool new_top, new_bottom;
+     static u64 new_top_at, new_bottom_at;
++    static double top_moment;
+     SDL_Texture *t_top, *t_bottom;
+     if (gen >= 0) {
+         if (window2 || !last_bottom) return 0;
+@@ -2087,8 +2135,8 @@ static int present(int gen = -1, SDL_Texture *top_over = nullptr, bool fresh = t
+         fg_last_top = t_top;
+         fg_presented++;
+         fg_inbetween = true;
+-    } else if (ready && gen == -1) {
+-        ready = false;
++    } else if (fg_ready && gen == -1) {
++        fg_ready = false;
+         last_drawn = t;
+         t_top = ready_top;
+         t_bottom = ready_bottom;
+@@ -2105,7 +2153,7 @@ static int present(int gen = -1, SDL_Texture *top_over = nullptr, bool fresh = t
+         if (!fg_frame && hi_top_stale && !fg_hold) shown_ver[0] = 0;  // (hi_top is needed again: its image is copied after all)
+         fg_skip_copy = fg_frame != nullptr;
+         t_top = upload_screen(renderer, 0, hi_top, tex_top, top);
+-        if (upload_new) new_top = true, new_top_at = frame_count;
++        if (upload_new) new_top = true, new_top_at = frame_count, top_moment = (double)swap_tick;
+         fg_skip_copy = false;
+         if (fg_frame && t_top == hi_top.tex) t_top = fg_frame;
+         else if (fg_hold && hi_top_stale && t_top == hi_top.tex) t_top = fg_last_top;
+@@ -2125,7 +2173,7 @@ static int present(int gen = -1, SDL_Texture *top_over = nullptr, bool fresh = t
+         if (gen == -2) {
+             ready_top = t_top;
+             ready_bottom = t_bottom;
+-            ready = true;
++            fg_ready = true;
+             return 2;
+         }
+         // (which screens are in sight: as last placed. While the top one's pictures keep coming, the bottom one's go with
+@@ -2142,6 +2190,8 @@ static int present(int gen = -1, SDL_Texture *top_over = nullptr, bool fresh = t
+             return 2;
+         }
+     }
++    if (gen != -2 && pacing::on() && t_top != hi_top.tex && t_top != tex_top && fg_set_of(t_top) < 0)
++        LOG("[fg] BUG: a picture that is gone is drawn\n");
+     if (gen == -1) {  // (top_over, frame generation: an in-between picture is due with this present, not the frame yet)
+         if (top_over) t_top = top_over;
+         fg_last_top = t_top != hi_top.tex && t_top != tex_top ? t_top : nullptr;
+@@ -2323,13 +2373,14 @@ static int present(int gen = -1, SDL_Texture *top_over = nullptr, bool fresh = t
+         static const bool shots = getenv("RECOMP_FRAMEGEN_WINSHOT") != nullptr;  // (tests: windowg<n>_<frame>.ppm)
+         if (shots) write_window_shot(renderer, ("windowg" + std::to_string(gen)).c_str());
+         present_renderer(renderer);
++        pacing::moment(pacing::fg_from + (pacing::fg_to - pacing::fg_from) * (gen + 1) / fg_tex_n, true);
+         fg_inbetween = false;
+         return 2;
+     }
+     write_window_shot(renderer, "window");
+     present_renderer(renderer);
+     repeats::drawn(std::chrono::duration<double, std::milli>(steady_clock::now() - t).count(), pass_present_ms);
+-    if (new_top && !top_over) pacing::shown();
++    if (new_top && !top_over) pacing::shown(), pacing::moment(top_moment, false);
+     if (!top_over) new_top = false;
+     if (new_bottom) pacing::bottom_shown++, pacing::bottom_late += frame_count - new_bottom_at;
+     new_bottom = false;
+@@ -2813,8 +2864,115 @@ void watch_init();
+ void watch_report();
+ void watch_poll();
+ 
++// Smooth motion on a PC with slow presents (GitHub #15): when the presents of the in-between pictures take longer than
++// the VBlanks they have, the main loop falls behind and leaves out whichever picture is due then, so the motion
++// stutters. An even rhythm matters more: then only as many pictures are made as fit. Looked at every 120 VBlanks of
++// play at normal speed (anything else, a new swapchain too, starts the look again). Two looks in a row must be bad:
++// pictures lost at three or more separate times, or in a quarter of the VBlanks, with presents that do not fit.
++// Presents that only wait for the display fill the VBlanks too, but lose nothing; and one long stall ends in a look that
++// is over in no time (the main loop catching up), which starts them again.
++// The limit is in presents a VBlank, so that a 30 fps scene gets twice the pictures of a 60 fps one. It is lifted after
++// ten seconds, once presents are quick enough for what did not fit; when that was wrong (some drivers are only slow when
++// there are many presents), after twenty, forty... up to forty minutes.
++namespace fg_limit {
++constexpr int kLook = 120;
++constexpr double kFit = 0.8 * 16.715;  // the presents may take this much of a VBlank (ms)
++static double most;    // presents a VBlank at most (0: no limit)
++static double failed;  // the number that did not fit
++static u64 age, hold;  // VBlanks of play since the limit was set or lifted, and how many it lasts (0: never set)
++static int bad, quick;  // looks in a row
++static int gap = 1;     // VBlanks a game picture has (1 or 2, as fg_tick spreads them)
++static int vblanks;
++static bool losing;
++static u64 lost_times, lost_vblanks;
++struct Lost {
++    u64 times, vblanks;  // separate times, and VBlanks in all
++    u64 presents;        // (and the presents meanwhile)
++    double ms;
++    Lost since(const Lost &o) const { return {times - o.times, vblanks - o.vblanks, presents - o.presents, ms - o.ms}; }
++    double present_ms() const { return presents ? ms / presents : 0; }  // one present, on average
++    bool often() const { return times >= 3 || vblanks >= kLook / 4; }
++    // n pictures per frame do not fit: pictures get lost, and all the presents wanted take longer than there is
++    bool too_many(int n) const { return n > 1 && often() && present_ms() * n / gap > kFit; }
++};
++static Lost now() { return {lost_times, lost_vblanks, presents_n, presents_ms}; }
++static Lost look0;  // at the look's start
++static u64 swaps0;
++static bool vsync_off;  // held off for a while in this look (vsync_held_until): how quick presents are says nothing
++static steady_clock::time_point look_at;
++static void look_again() {
++    vblanks = 0;
++    losing = vsync_off = false;
++    look0 = now();
++    present_longest = 0;
++    swaps0 = swaps;
++    look_at = steady_clock::now();
++}
++static void reset() {
++    most = failed = 0;
++    age = hold = 0;
++    bad = quick = 0;
++    look_again();
++}
++// (fg_tick) this VBlank's picture was left out, or not
++static void picture(bool left_out) {
++    lost_times += left_out && !losing;
++    lost_vblanks += left_out;
++    losing = left_out;
++}
++static int of(int n) { return most ? std::clamp((int)(most * gap + 0.01), 1, n) : n; }
++static void idle() {
++    bad = quick = 0;
++    look_again();
++}
++// one pass of the main loop: n pictures per frame are being made
++static void pass(int n) {
++    static const u64 first_hold = getenv("RECOMP_TEST_FG_HOLD") ? strtoull(getenv("RECOMP_TEST_FG_HOLD"), nullptr, 10) : 10 * 60;
++    if (!ticker_on || paused || window2 || window_hidden || game_speed() != 100 || repeats::off() ||
++        steady_clock::now() < vsync_settle_until) {
++        idle();
++        return;
++    }
++    age++;
++    vsync_off |= steady_clock::now() < vsync_held_until;
++    if (++vblanks < kLook) return;
++    if (steady_clock::now() - look_at < seconds(1)) {  // (catching up after a stall)
++        idle();
++        return;
++    }
++    const u64 pictures = swaps - swaps0;  // (in between: as it was)
++    if (pictures >= kLook * 3 / 4) gap = 1;
++    else if (pictures >= kLook / 6 && pictures <= kLook * 3 / 5) gap = 2;
++    const Lost l = now().since(look0);
++    const double ms = l.present_ms();
++    bad = l.too_many(n) ? bad + 1 : 0;
++    quick = most && l.presents && !vsync_off && ms * failed <= kFit ? quick + 1 : 0;
++    if (pacing::on())
++        LOG("[fg] look: %d pictures per frame of %d VBlanks, lost %d times, %d VBlanks, a present %.1f ms (longest %.0f; %.0f%% of a VBlank for all)%s; bad %d, quick %d\n",
++            n, gap, (int)l.times, (int)l.vblanks, ms, present_longest, ms * n / gap / 0.16715, vsync_off ? ", vsync held off" : "", bad, quick);
++    if (bad >= 2) {
++        // (Often the presents only got stuck for a while, seen on a quick PC too: fewer pictures get them going again.
++        // So the setting's number is tried again soon, and only when it fails again soon, within five minutes or twice
++        // the last wait, later each time.)
++        if (!most) hold = hold && age < std::max<u64>(2 * hold, 5 * 60 * 60) ? std::min(hold * 2, 240 * first_hold) : first_hold;
++        failed = std::max(failed, (double)n / gap);
++        most = std::min(kFit / ms, (n - 0.5) / gap);  // (at least one picture less)
++        age = 0;
++        bad = 0;
++        LOG("[fg] presents are slow (%.0f ms each, pictures lost in %d of 120 VBlanks): %d pictures per frame do not fit, %d from now on, %d s at least\n",
++            ms, (int)l.vblanks, n, of(n), (int)(hold / 60));
++    } else if (most && age > hold && quick >= 3) {
++        most = failed = 0;
++        age = 0;
++        LOG("[fg] presents are quick now (%.0f ms): the setting's pictures per frame are tried again\n", ms);
++    }
++    look_again();
++}
++}  // namespace fg_limit
++static int fg_full = 1;  // what the setting and the display allow, before fg_backoff and fg_limit
+ // Frame generation: pictures per game frame wanted now (1: off). RECOMP_FRAMEGEN decides alone when set (tests);
+-// else the "Smooth motion" setting, never more than the window's display shows, less what fg_tick took off.
++// else the "Smooth motion" setting, never more than the window's display shows, less what fg_tick took off (fg_backoff)
++// and what its presents have time for (fg_limit).
+ static int fg_wanted_mult() {
+     static const int env = gpu::framegen_env();
+     if (env) return env < 2 ? 1 : std::min(env, 8);
+@@ -2824,22 +2982,41 @@ static int fg_wanted_mult() {
+     if (smooth != last_setting) {
+         last_setting = smooth;
+         fg_backoff = 0;
++        fg_limit::reset();
+     }
+     if (fg_backoff && steady_clock::now() - fg_backoff_at > std::chrono::minutes(5)) fg_backoff = 0;
+-    if ((smooth != 1 && smooth != 2 && smooth != 4) || game_speed() != 100 || kernel::deterministic() || window2 || !gpu::framegen_possible()) return 1;
++    if ((smooth != 1 && smooth != 2 && smooth != 4) || game_speed() != 100 || kernel::deterministic() || window2 || !gpu::framegen_possible()) {
++        fg_limit::idle();
++        return 1;
++    }
+     static int hz = 60;
+     static u64 checked = ~0ull;
+     if (frame_count / 60 != checked) {
+         checked = frame_count / 60;
+         const SDL_DisplayID d = SDL_GetDisplayForWindow(window);
+         const SDL_DisplayMode *m = d ? SDL_GetCurrentDisplayMode(d) : nullptr;
+-        hz = m && m->refresh_rate > 1 ? (int)(m->refresh_rate + 0.5f) : 60;
++        const bool shown = d && !window_hidden;  // (minimized: as it was)
++        if (shown) hz = m && m->refresh_rate > 1 ? (int)(m->refresh_rate + 0.5f) : 60;
+         static const char *test_hz = getenv("RECOMP_FRAMEGEN_HZ");  // (tests: as if the display had this rate)
+         if (test_hz) hz = atoi(test_hz);
++        // (another display, refresh rate, or fullscreen on or off: presents can take another time there)
++        const u64 where = (u64)d << 32 | (u64)hz << 1 | ((SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0);
++        static u64 was;
++        if (shown && where != was) fg_limit::reset();
++        if (shown) was = where;
+     }
++    fg_limit::pass(fg_tex_n > 1 ? fg_tex_n : 1);
+     // (the display must show that many pictures in a frame's time: 60 to 100 Hz: 1; 120 to 165: 2; 180: 3; 240 on: 4)
+     const int by_display = hz >= 236 ? 4 : hz >= 177 ? 3 : hz >= 118 ? 2 : 1;
+-    const int n = (smooth == 1 ? by_display : std::min(smooth, by_display)) - fg_backoff;
++    fg_full = smooth == 1 ? by_display : std::min(smooth, by_display);
++    // (RECOMP_TEST_FG_STEPS=<n>, tests: another number of pictures every n passes)
++    static const int steps = getenv("RECOMP_TEST_FG_STEPS") ? atoi(getenv("RECOMP_TEST_FG_STEPS")) : 0;
++    if (steps > 0) {
++        static u64 passes;
++        static const int order[] = {4, 2, 3, 1};
++        return std::min(fg_full, order[passes++ / steps % 4]);
++    }
++    const int n = fg_limit::of(std::max(fg_full - fg_backoff, 1));
+     return n < 2 ? 1 : n;
+ }
+ static void fg_wait_until(steady_clock::time_point until) {
+@@ -2880,6 +3057,9 @@ static void fg_tick(int n, u64 key, nanoseconds frame, bool det, bool behind) {
+         s_t0 = tick0;
+         s_next = 0;
+         s_gap = gaps[0] == 2 && gaps[1] == 2 ? 2 : 1;
++        const double from = pacing::fg_to;
++        pacing::fg_to = (double)swap_tick;
++        pacing::fg_from = std::max(from, pacing::fg_to - 4);  // (not across a loading screen)
+     }
+     auto at = [&](int i) { return s_t0 + frame * (i * s_gap) / n; };
+     int last = s_next - 1;  // the last picture due in this VBlank
+@@ -2915,23 +3095,46 @@ static void fg_tick(int n, u64 key, nanoseconds frame, bool det, bool behind) {
+         fg_wait_until(at(last));
+         if (last == n - 1) {
+             const double late = std::chrono::duration<double, std::milli>(steady_clock::now() - at(last)).count();
+-            late_sum += late;
++            late_sum += std::min(late, 17.0);  // (one long stall is not a GPU that does not keep up)
+             late_max = std::max(late_max, late);
+             n_frames++;
+         }
+     }
++    const u64 drawn = presents_main;
++    const bool new_over = over && over != fg_last_top;
+     present(-1, over, last == n - 1);  // (the frame itself only at its own time: else a prompt could change a picture early)
++    fg_limit::picture(presents_main == drawn);  // (left out: more VBlanks were waiting, vb_pending in present)
++    if (new_over && presents_main != drawn)
++        pacing::moment(pacing::fg_from + (pacing::fg_to - pacing::fg_from) * (last + 1) / n, true);
+     if (last >= s_next) s_next = last + 1;
+     // every two seconds: step down when the GPU cannot keep up (pictures not finished in time, or the frame late for
+     // its own time), try again after five minutes
+     static u64 n2_shown, n2_late, n2_frames;
+     static double late2_sum;
++    static bool unsettled;  // a new swapchain, or the window not shown, in this window of ticks
++    unsettled |= window_hidden || tick0 < vsync_settle_until;
+     if (++ticks % 120 == 0) {
+         const u64 ds = n_shown - n2_shown, dl = n_late - n2_late, df = n_frames - n2_frames;
+         const double avg = df ? (late_sum - late2_sum) / df : 0;
+         static const bool env = gpu::framegen_env() != 0;
+-        if (!env && !det && df > 30 && (dl * 10 > ds + dl || avg > 2.5)) {
+-            fg_backoff++;
++        // (pictures lost to presents that do not fit are fg_limit's, not the GPU's doing; two windows in a row, neither
++        // with a new swapchain in it: one alone can be a hitch)
++        static fg_limit::Lost before;
++        const fg_limit::Lost l = fg_limit::now().since(before);
++        before = fg_limit::now();
++        const bool presents_full = l.too_many(n) && !repeats::off();
++        const bool gpu_late = !presents_full && !unsettled && df > 30 && ((ds + dl >= 30 && dl * 10 > ds + dl) || avg > 2.5);
++        static int late_windows;
++        late_windows = gpu_late ? late_windows + 1 : 0;
++        if (pacing::on())
++            LOG("[fg] GPU look: %llu of %llu in-between pictures not finished in time, %llu frames %.2f ms late on average, lost %d times, "
++                "%d VBlanks%s%s; late %d\n",
++                (unsigned long long)dl, (unsigned long long)(ds + dl), (unsigned long long)df, avg, (int)l.times, (int)l.vblanks,
++                presents_full ? ", presents full" : "", unsettled ? ", not settled" : "", late_windows);
++        unsettled = false;
++        if (!env && !det && late_windows >= 2) {
++            late_windows = 0;
++            fg_backoff = std::max(fg_full - n, 0) + 1;  // (one less than now, whatever limits it)
+             fg_backoff_at = steady_clock::now();  // (fg_wanted_mult tries the setting's number again five minutes on)
+             LOG("[fg] the GPU does not keep up with %d pictures per frame (%llu of %llu in-between pictures not finished in time, "
+                 "the frame %.2f ms late on average): one less from now on\n",

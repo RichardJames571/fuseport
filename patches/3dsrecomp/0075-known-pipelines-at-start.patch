@@ -1,0 +1,716 @@
+diff --git a/runtime/core.cpp b/runtime/core.cpp
+index fa340e9..edd2e57 100644
+--- a/runtime/core.cpp
++++ b/runtime/core.cpp
+@@ -68,6 +68,7 @@ void rt_log(const char *fmt, ...) {
+ extern "C" int __llvm_profile_write_file(void);
+ #endif
+ void rt_exit(int code) {
++    if (g_exit_hook) g_exit_hook();
+ #ifdef RECOMP_PGO_GENERATE
+     __llvm_profile_write_file();  // (_exit skips the exit handler that writes it)
+ #endif
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index 1376c81..5bdf502 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -1057,6 +1057,7 @@ extern std::string g_start_game;  // main.cpp: (multi-game app) the game playing
+ #endif
+     LOG("frontend: restarting\n");
+     unsetenv("RECOMP_INPUT");  // a test script runs once
++    if (g_exit_hook) g_exit_hook();
+     if (const std::string exe = platform::exe_path(); !exe.empty()) execv(exe.c_str(), g_argv);
+     const int err = errno;
+ #ifdef _WIN32
+@@ -3723,6 +3724,11 @@ void frontend_run() {
+                     kernel::dump_threads();
+                 }
+                 static bool stats = getenv("RECOMP_STATS") != nullptr;
++                static double busy_sum, busy_n, busy_most;  // (gpu::busy: of the last 2 s, looked at every second)
++                const double busy_now = gpu::busy();
++                busy_sum += busy_now;
++                busy_n++;
++                busy_most = std::max(busy_most, busy_now);
+                 ++sec;
+                 if (stats ? sec % 2 == 0 : sec % 30 == 0) {
+                     const double span = stats ? 2 : 30;
+@@ -3754,12 +3760,20 @@ void frontend_run() {
+                         g.lat_ns = g.lat_max = g.lat_n = g.lat_slow = g.work_ns = g.work_max = g.work_n = g.work_slow = 0;
+                         g.vb_late_max = g.vb_late_n = 0;
+                     }
++                    if (const kernel::DiscStats d = kernel::take_disc_stats(); d.n) {
++                        LOG("[stats] game files: %llu reads, %.1f MB, %.0f ms in all (longest %.1f, %llu over 8 ms)\n", (unsigned long long)d.n,
++                            d.bytes / 1048576.0, d.ns / 1e6, d.max / 1e6, (unsigned long long)d.slow);
++                    }
+                     if (ui_times.frames) {
+                         const UiTimes &u = ui_times;
+                         LOG("[stats] UI: images %.1f ms (max %.1f), present %.1f ms (max %.1f), %d of %d with vsync\n",
+                             u.get / u.frames, u.get_max, u.present / u.frames, u.present_max, u.vsynced, u.frames);
+                         ui_times = {};
+                     }
++                    // (pictures that wait long with the GPU not busy: the time is lost between the driver and us)
++                    LOG("[stats] GPU: %.0f%% busy over %.0f s (at most %.0f%% over 2 s), internal scale %d\n", busy_n ? busy_sum * 100 / busy_n : 0.0,
++                        span, busy_most * 100, gpu::scale());
++                    busy_sum = busy_n = busy_most = 0;
+                     profile::log_guard_stats();
+                     {
+                         const std::string th = platform::thread_cpu_report(span);
+diff --git a/runtime/gpu/vulkan.cpp b/runtime/gpu/vulkan.cpp
+index c8bf6b7..6376312 100644
+--- a/runtime/gpu/vulkan.cpp
++++ b/runtime/gpu/vulkan.cpp
+@@ -50,6 +50,15 @@
+ 
+ extern std::string g_save_base;
+ 
++#ifdef _WIN32  // (not windows.h: its macros rename DrawState)
++struct HINSTANCE__;
++extern "C" {
++__declspec(dllimport) void *__stdcall GetCurrentThread();
++__declspec(dllimport) int __stdcall SetThreadPriority(void *, int);
++__declspec(dllimport) unsigned long __stdcall GetModuleFileNameW(HINSTANCE__ *, wchar_t *, unsigned long);
++}
++#endif
++
+ namespace gpu {
+ 
+ namespace {
+@@ -457,7 +466,19 @@ std::vector<u32> compile_glsl(const std::string &src, shaderc_shader_kind kind,
+         shaderc_compile_options_set_target_env(o, shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_3);
+         return o;
+     }();
+-    shaderc_compilation_result_t r = shaderc_compile_into_spv(sc, src.data(), src.size(), kind, name, "main", opt);
++    // GPU_SHADER_SALT=<n> (tests): a test that never holds, with n in it, in the draws' and the vertex programs'
++    // shaders, so that neither our cache nor the driver's own knows them (a truly cold start)
++    static const u32 salt = getenv("GPU_SHADER_SALT") ? (u32)atoi(getenv("GPU_SHADER_SALT")) & 0xffffff : 0;
++    std::string salted;
++    if (salt) {
++        const bool fs = !strcmp(name, "fragment shader");
++        const std::string at = fs ? "void main() {\n" : "const uint tid = gl_GlobalInvocationID.x;\n";
++        if (const size_t i = src.find(at); i != std::string::npos && (fs || !strcmp(name, "vertex kernel")))
++            salted = std::string(src).insert(i + at.size(), fs ? "    if (gl_FragCoord.x < -" + std::to_string(salt) + ".0) discard;\n"
++                                                              : "  if (tid == " + std::to_string(3000000000u + salt) + "u) return;\n");
++    }
++    const std::string &text = salted.empty() ? src : salted;
++    shaderc_compilation_result_t r = shaderc_compile_into_spv(sc, text.data(), text.size(), kind, name, "main", opt);
+     std::vector<u32> spv;
+     if (shaderc_result_get_compilation_status(r) == shaderc_compilation_status_success) {
+         const size_t n = shaderc_result_get_length(r);
+@@ -1061,6 +1082,12 @@ size_t pack_bytes = 0;                    // texture pack images' memory (counte
+                                           // the upscaled textures' budget, nor be dropped to make room for them)
+ u32 pack_dropped = 0;
+ u32 st_replaced = 0;
++double st_pack_ms = 0, st_pack_max = 0;  // (the GPU thread's time for pack images: RECOMP_STATS)
++std::atomic<u32> st_held{0};  // VBlanks the top screen's picture was held back for because draws were left out (stats)
++// the top screen's pictures: made, handed to the UI, and how long after its transfer was queued each was ready for it (us)
++std::atomic<u32> st_top_made{0}, st_top_shown{0};
++std::atomic<u64> st_top_us{0}, st_top_us_max{0};
++double st_made_at = 0;  // (UI thread) of the picture in hand
+ // box filter to half the size (each side at least 1)
+ void tp_halve(const std::vector<u32> &src, u32 w, u32 h, std::vector<u32> &dst) {
+     const u32 nw = std::max(1u, w / 2), nh = std::max(1u, h / 2);
+@@ -1328,6 +1355,12 @@ const Img *get_texture(const TexEntry *e, const TexUnitState *up = nullptr, u32
+         m.prev.shrink_to_fit();
+         *ul = k;
+         st_replaced++;
++        if (log_timing) {
++            const double ms = now_ms() - t0;
++            st_pack_ms += ms;
++            st_pack_max = std::max(st_pack_max, ms);
++            if (ms > 4) LOG("gpu vulkan: a %ux%u pack image took the GPU thread %.1f ms\n", rep->w, rep->h, ms);
++        }
+         if (g_stats) LOG("gpu vulkan: texture %08x %ux%u replaced by the pack's %ux%u\n", e->addr, w, h, rep->w, rep->h);
+         return m.tex.get();
+     }
+@@ -1529,7 +1562,11 @@ VkSampler get_sampler(const TexUnitState &tu, u32 levels, u32 ul = 0) {
+ struct Pipe {
+     VkPipeline ps = VK_NULL_HANDLE;
+     int state = 0;       // 0 queued, 1 compiling, 2 done (ps is null if it failed)
+-    bool known = false;  // from a pipeline list: wait for it rather than skipping its draws
++    bool known = false;  // from the user's pipeline list: wait for it rather than skipping its draws
++    bool shipped = false;  // only from the list shipped with the game, not used on this PC yet: its first draws are
++                           // skipped as a new one's if it is not ready (this driver may take long over it)
++    bool own_count = false, ahead_count = false;  // built at the start: counted in own_left or ahead_left until it is
++    bool record = false;   // used before it was built: into the user's list once it is
+ };
+ // (never destroyed: the workers wait on them until the process ends, and glibc's condition variables cannot be
+ // destroyed while waited on)
+@@ -1537,6 +1574,147 @@ std::mutex &pipe_mtx = *new std::mutex;
+ std::condition_variable &pipe_cv = *new std::condition_variable;
+ std::unordered_map<std::string, std::unique_ptr<Pipe>> &pipe_cache = *new std::unordered_map<std::string, std::unique_ptr<Pipe>>;
+ ShaderList pipe_list;  // known pipelines (hwshared.h)
++
++// The known pipelines and vertex programs are built at every start, before the title: were a driver to crash over one
++// of them, the game would never start again. So a marker (.building) is there from before they are queued until all
++// are built, and a crash leaves it behind. The user's own lists come first (own_mark), the shipped one after them
++// (ahead_mark), so that a marker tells which it was. Leaving the game takes the marker away (g_exit_hook). (The
++// pipeline cache's marker, pcache_marker, stays its own.)
++//  - the user's own: the first crash is noted (.crashed); after a second one the two lists and the pipeline cache are
++//    set aside under another name and start over. That start leaves the shipped list out as well, which may have the same pipeline.
++//  - the shipped one: the next start leaves it out and notes it (.crashed); the one after tries again, and if that
++//    leaves the marker too, it stays off (.off) until the game's file, the graphics driver or the list changes (id,
++//    kept in all three).
++std::mutex &mark_mtx = *new std::mutex;
++std::atomic<bool> mark_leaving{false};  // (set with mark_mtx held)
++struct StartMark {
++    std::string path, id;
++    bool up = false;  // (mark_mtx held)
++    std::string note(const char *ext) const {
++        std::string s;
++        if (FILE *f = fopen((path + ext).c_str(), "rb")) {
++            char b[256];
++            s.assign(b, fread(b, 1, sizeof b, f));
++            fclose(f);
++        }
++        return s;
++    }
++    bool write(const char *ext) const {
++        FILE *f = fopen((path + ext).c_str(), "wb");
++        if (!f) return false;
++        const bool ok = fwrite(id.data(), 1, id.size(), f) == id.size();
++        return fclose(f) == 0 && ok;
++    }
++    void remove(const char *ext) const {
++        std::error_code ec;
++        std::filesystem::remove(path + ext, ec);
++    }
++    bool raise() {
++        std::lock_guard<std::mutex> lk(mark_mtx);
++        if (mark_leaving) return false;
++        if (!(up = write(".building"))) remove(".building");  // (a full disk: made, but empty)
++        return up;
++    }
++    void lower() {
++        std::lock_guard<std::mutex> lk(mark_mtx);
++        if (up) remove(".building");
++        up = false;
++    }
++    void done() {
++        lower();
++        remove(".crashed");
++    }
++};
++StartMark own_mark, ahead_mark;
++std::atomic<size_t> own_left{1};  // the user's own not built yet (and one for pipelines_init itself)
++size_t ahead_left = 0;            // (pipe_mtx held)
++std::vector<std::string> &ahead_keys = *new std::vector<std::string>;  // the shipped ones, queued when own_left is 0
++void marks_leave() {  // (any thread, as the process ends in good order)
++    {
++        std::lock_guard<std::mutex> lk(mark_mtx);
++        mark_leaving = true;
++    }
++    own_mark.lower();
++    ahead_mark.lower();
++}
++// Looks at how the last start ended. true: twice in a row it stopped while building the user's own lists, which are
++// set aside now (before anything opens them)
++bool own_set_aside(const std::string &base) {
++    std::error_code ec;
++    if (std::filesystem::exists(base + ".vkpc.saving", ec)) {  // (it stopped saving the pipeline cache: that marker's case)
++        own_mark.remove(".building");
++        std::filesystem::remove(base + ".list.building", ec);
++        return false;
++    }
++    if (own_mark.note(".building").empty()) return false;
++    own_mark.remove(".building");
++    if (own_mark.note(".crashed").empty()) {
++        own_mark.write(".crashed");
++        LOG("gpu vulkan: the game stopped while building this PC's own pipeline lists last time: trying them once more\n");
++        return false;
++    }
++    for (const char *ext : {".bin", ".vs.bin", ".vkpc"}) {  // (the driver's cache too: it may be what the driver crashes over)
++        const std::string from = base + ext;
++        if (!std::filesystem::exists(from, ec)) continue;
++        std::string to = from + ".aside";
++        for (int n = 2; std::filesystem::exists(to, ec); n++) to = from + ".aside" + std::to_string(n);
++        std::filesystem::rename(from, to, ec);
++        LOG("gpu vulkan: the game stopped twice while building this PC's own pipeline lists: %s %s %s\n", from.c_str(),
++            ec ? "is left out this time, it cannot be renamed to" : "starts over, the old one is kept as", to.c_str());
++    }
++    own_mark.remove(".crashed");
++    return true;
++}
++// (the game's file: a new version of the game has another size or date)
++std::string exe_stamp() {
++    std::error_code ec;
++#ifdef _WIN32
++    wchar_t w[1024] = {};
++    GetModuleFileNameW(nullptr, w, 1023);
++    const std::filesystem::path p(w);
++#else
++    const std::filesystem::path p = std::filesystem::read_symlink("/proc/self/exe", ec);
++#endif
++    const auto size = std::filesystem::file_size(p, ec);
++    const auto date = std::filesystem::last_write_time(p, ec).time_since_epoch().count();
++    return ec ? "?" : std::to_string(size) + "-" + std::to_string(date);
++}
++// whether the shipped pipelines may be built at this start
++bool ahead_allowed() {
++    if (const std::string off = ahead_mark.note(".off"); !off.empty()) {
++        if (off == ahead_mark.id) {
++            LOG("gpu vulkan: the shipped pipeline list stays off on this PC (the game stopped twice while building it)\n");
++            return false;
++        }
++        ahead_mark.remove(".off");
++        ahead_mark.remove(".crashed");
++    }
++    const std::string left = ahead_mark.note(".building");
++    ahead_mark.remove(".building");
++    if (left != ahead_mark.id) return true;  // (none, or another version's)
++    const bool again = ahead_mark.note(".crashed") == ahead_mark.id;
++    ahead_mark.write(again ? ".off" : ".crashed");
++    LOG("gpu vulkan: the game stopped while building the shipped pipeline list last time: running without it %s\n",
++        again ? "from now on" : "this time");
++    return false;
++}
++// GPU_TEST_PIPE_CRASH=<hash> (tests): a crash whenever this pipeline or vertex program is built, as in a driver
++const u64 test_crash_at = getenv("GPU_TEST_PIPE_CRASH") ? strtoull(getenv("GPU_TEST_PIPE_CRASH"), nullptr, 16) : 0;
++void test_crash(const std::string &key) {
++    if (fnv64(key) == test_crash_at) *(volatile int *)nullptr = 0;
++}
++// GPU_TEST_BUILD_MS=<n> (tests): each build takes this much longer
++const int test_build_ms = getenv("GPU_TEST_BUILD_MS") ? atoi(getenv("GPU_TEST_BUILD_MS")) : 0;
++// Windows only: other systems do not let a thread take its usual priority back
++void ahead_priority(bool low) {
++#ifdef _WIN32
++    static thread_local bool now = false;
++    if (low != now) SetThreadPriority(GetCurrentThread(), low ? -1 : 0 /* below normal, normal */);
++    now = low;
++#else
++    (void)low;
++#endif
++}
+ std::deque<std::string> &pipe_queue = *new std::deque<std::string>;
+ int pipe_workers = 0;
+ struct {
+@@ -1546,6 +1724,8 @@ struct {
+ 
+ VkPipeline build_pipeline(const DrawState &ds) {
+     const double t0 = now_ms();
++    if (test_crash_at) test_crash(fs_key(ds));
++    if (test_build_ms) std::this_thread::sleep_for(std::chrono::milliseconds(test_build_ms));
+     const FsOptions fo{ShaderLang::GLSL, has_logic_op, MS};
+     const std::string src = gen_fs(ds, fo);
+     if (dump_shaders) LOG("gpu vulkan: new fragment shader:\n%s\n", src.c_str());
+@@ -1554,6 +1734,7 @@ VkPipeline build_pipeline(const DrawState &ds) {
+     VkPipeline p = make_pipeline(vs_module, fs, &ds, false);
+     vkDestroyShaderModule(dev, fs, nullptr);
+     const double dt = now_ms() - t0;
++    if (log_timing) LOG("gpu vulkan: a pipeline built in %.1f ms\n", dt);
+     std::lock_guard<std::mutex> lk(pipe_mtx);
+     pstats.built++;
+     pstats.ms += dt;
+@@ -1569,6 +1750,36 @@ void name_thread(const char *n) {
+     pthread_setname_np(pthread_self(), n);
+ #endif
+ }
++void start_workers();
++// one of the user's own is built (or pipelines_init is through): after the last, the shipped ones' turn
++void own_built() {  // (pipe_mtx not held)
++    if (--own_left) return;
++    own_mark.done();
++    if (ahead_keys.empty()) return;
++    const bool marked = ahead_mark.raise();  // (no marker, no protection)
++    if (!marked && !mark_leaving) LOG("gpu vulkan: the shipped pipeline list is left out: %s.building cannot be written\n", ahead_mark.path.c_str());
++    std::unique_lock<std::mutex> lk(pipe_mtx);
++    if (marked) pipe_queue.insert(pipe_queue.end(), ahead_keys.begin(), ahead_keys.end());
++    ahead_keys.clear();
++    start_workers();
++    pipe_cv.notify_all();
++    if (ahead_left) return;  // (else all of them were used, and so built, meanwhile)
++    lk.unlock();
++    ahead_mark.done();
++}
++void pipe_built(Pipe &p, VkPipeline ps, const std::string &key, std::unique_lock<std::mutex> &lk) {  // (lk: pipe_mtx, held)
++    p.ps = ps;
++    p.state = 2;
++    if (p.record) pipe_list.record(key);  // (not before: one the driver crashes over must not get into the user's list)
++    const bool own = p.own_count, last = p.ahead_count && --ahead_left == 0;
++    p.record = p.own_count = p.ahead_count = false;
++    pipe_cv.notify_all();
++    if (!own && !last) return;
++    lk.unlock();
++    if (own) own_built();
++    if (last) ahead_mark.done();
++    lk.lock();
++}
+ void pipe_worker() {
+     name_thread("vk-pipelines");
+     std::unique_lock<std::mutex> lk(pipe_mtx);
+@@ -1579,18 +1790,23 @@ void pipe_worker() {
+         Pipe &p = *pipe_cache[key];
+         if (p.state != 0) continue;
+         p.state = 1;
++        ahead_priority(p.shipped);  // (from the shipped list and not asked for yet)
+         lk.unlock();
++        if (p.ahead_count) {  // GPU_TEST_AHEAD_CRASH=<n> (tests): a crash in the nth of them, as in a driver
++            static const int crash = getenv("GPU_TEST_AHEAD_CRASH") ? atoi(getenv("GPU_TEST_AHEAD_CRASH")) : 0;
++            static std::atomic<int> nth{0};
++            if (crash && ++nth == crash) *(volatile int *)nullptr = 0;
++        }
+         VkPipeline ps = build_pipeline(decode_key(key));
+         lk.lock();
+-        p.ps = ps;
+-        p.state = 2;
+-        pipe_cv.notify_all();
++        pipe_built(p, ps, key, lk);
+         static bool reported = false;
+         if (!reported && pipe_queue.empty() && pstats.built == pipe_cache.size() && (reported = true)) {
+             LOG("gpu vulkan: %zu pipelines ready (%.1f ms avg, slowest %.1f ms; draws waited %u times, %.1f ms in all)\n",
+                 pipe_cache.size(), pstats.built ? pstats.ms / pstats.built : 0.0, pstats.max_ms, pstats.waited,
+                 pstats.wait_ms);
+             lk.unlock();
++            ahead_priority(false);
+             save_pipeline_cache();
+             lk.lock();
+         }
+@@ -1601,9 +1817,6 @@ void start_workers() {  // (pipe_mtx held)
+     pipe_workers = (int)std::clamp(std::thread::hardware_concurrency() / 2, 2u, 6u);
+     for (int i = 0; i < pipe_workers; i++) std::thread(pipe_worker).detach();
+ }
+-void record_key(const std::string &key) {  // (pipe_mtx held)
+-    pipe_list.record(key);
+-}
+ void verify_key(const std::string &key, const DrawState &ds) {
+     const FsOptions fo{ShaderLang::GLSL, has_logic_op, MS};
+     const DrawState d = decode_key(key);
+@@ -1618,6 +1831,8 @@ void verify_key(const std::string &key, const DrawState &ds) {
+ struct VsKern {
+     VkPipeline ps = VK_NULL_HANDLE;
+     bool done = false;
++    bool record = false;  // new: into the user's list once it is built
++    bool own_count = false;  // as Pipe's
+ };
+ std::recursive_mutex &vk_mtx = *new std::recursive_mutex;
+ std::unordered_map<u64, std::unique_ptr<VsKern>> &vk_cache = *new std::unordered_map<u64, std::unique_ptr<VsKern>>;
+@@ -1631,10 +1846,13 @@ VkPipeline build_vs_pipeline(const VsBlob &v);
+ void build_vs_kernel(VsKern *k, const std::string &blob) {
+     const double t0 = now_ms();
+     VsBlob v;
++    if (test_crash_at) test_crash(blob);
+     VkPipeline ps = parse_vs_blob(blob, v) ? build_vs_pipeline(v) : VK_NULL_HANDLE;
++    if (k->own_count) own_built();
+     std::lock_guard<std::recursive_mutex> lk(vk_mtx);
+     k->ps = ps;
+     k->done = true;
++    if (k->record) vs_list.record(blob);
+     if (!ps) vkstats.fail++;
+     else vkstats.built++;
+     vkstats.ms += now_ms() - t0;
+@@ -1670,20 +1888,23 @@ void vs_compile_async(VsKern *k, std::string blob) {
+     vs_queue.emplace_back(k, std::move(blob));
+     vs_queue_cv.notify_one();
+ }
+-VsKern *vs_add(const std::string &blob) {  // (vk_mtx held)
++VsKern *vs_add(const std::string &blob, bool known = false) {  // (vk_mtx held)
+     VsBlob v;
+     if (!parse_vs_blob(blob, v)) return nullptr;
+     const u64 key = vk_key(vk_hash(v.code.data(), v.code_size, v.swz.data(), v.swz_size), v.entry);
+     auto &k = vk_cache[v.spec ? spec_key(key, v.sp) : key];
+     if (k) return nullptr;
+     k = std::make_unique<VsKern>();
++    k->own_count = known;
++    own_left += known;
+     vs_compile_async(k.get(), blob);
+     return k.get();
+ }
+-void vs_kernels_init() {
++void vs_kernels_init(bool aside) {
+     vs_list = load_shader_list("vsprograms.bin", ".vs.bin", kVsMagic, kVsVersion);
++    if (aside) vs_list.items.resize(vs_list.shipped);  // (empty but for a list that could not be renamed)
+     std::lock_guard<std::recursive_mutex> lk(vk_mtx);
+-    for (const auto &b : vs_list.items) vs_add(b);
++    for (const auto &b : vs_list.items) vs_add(b, true);
+     LOG("gpu vulkan: %zu known vertex programs (%zu shipped, %zu in %s), compiling in the background\n", vk_cache.size(), vs_list.shipped, vs_list.items.size() - vs_list.shipped, vs_list.user_path.c_str());
+ }
+ 
+@@ -1696,7 +1917,12 @@ void pipelines_init() {
+     const std::string dir = g_save_base + "/shadercache";
+     std::error_code ec;
+     std::filesystem::create_directories(dir, ec);
+-    vs_kernels_init();
++    own_mark.path = dir + "/" + tid + ".own";
++    own_mark.id = "own";
++    const bool aside = own_set_aside(dir + "/" + tid);
++    g_exit_hook = marks_leave;
++    own_mark.raise();
++    vs_kernels_init(aside);
+     // the driver's compiled pipelines from earlier runs (not after a crash while saving them, see pcache_marker;
+     // GPU_PIPELINE_CACHE=0/1 forces it off or on, and =1 clears those marks)
+     pcache_path = dir + "/" + tid + ".vkpc";
+@@ -1720,6 +1946,7 @@ void pipelines_init() {
+         LOG("gpu vulkan: the game stopped while saving the pipeline cache last time: running without it %s\n",
+             again ? "from now on" : "this time");
+     }
++    if (aside && std::filesystem::exists(pcache_path, ec)) use_pcache = false;  // (it could not be renamed)
+     if (!use_pcache) pcache_path.clear();
+     if (use_pcache) {
+         std::vector<u8> data;
+@@ -1740,25 +1967,53 @@ void pipelines_init() {
+     }
+     if (getenv("GPU_NO_PRECOMPILE")) {
+         LOG("gpu vulkan: GPU_NO_PRECOMPILE: no known pipelines built ahead\n");
++        own_built();
+         return;
+     }
+     // known pipelines: shipped with the game, then the user's own
+     pipe_list = load_shader_list("pipelines.bin", ".bin", kKeyMagic, kKeyVersion);
+     if (!pipe_list.shipped_path.empty())
+         LOG("gpu vulkan: %zu pipelines listed in %s\n", pipe_list.shipped, pipe_list.shipped_path.c_str());
+-    std::lock_guard<std::mutex> lk(pipe_mtx);
+-    for (auto &k : pipe_list.items) {
++    if (aside) pipe_list.items.resize(pipe_list.shipped);
++    std::unique_lock<std::mutex> lk(pipe_mtx);
++    const size_t own_n = pipe_list.items.size() - pipe_list.shipped;
++    size_t bad = 0;
++    bool ahead = pipe_list.shipped != 0;
++    if (ahead) {
++        std::string all;
++        for (size_t i = 0; i < pipe_list.shipped; i++) all += pipe_list.items[i];
++        ahead_mark.path = dir + "/" + tid + ".list";
++        char b[96];
++        snprintf(b, sizeof b, "%x %x %x %016llx ", props.vendorID, props.deviceID, props.driverVersion, (unsigned long long)fnv64(all));
++        ahead_mark.id = b + exe_stamp();
++        ahead = ahead_allowed() && !aside;
++    }
++    for (size_t i = 0; i < (ahead ? pipe_list.items.size() : own_n); i++) {  // (the user's own first: this PC is known to use them)
++        const std::string &k = pipe_list.items[(i + pipe_list.shipped) % pipe_list.items.size()];
++        const bool own = i < own_n;
++        if (!own && fs_key(decode_key(k)) != k) {  // (a damaged file, or one of another version of the keys)
++            bad++;
++            continue;
++        }
+         auto &p = pipe_cache[k];
+         if (p) continue;
+         p = std::make_unique<Pipe>();
+-        p->known = true;
+-        pipe_queue.push_back(k);
+-    }
++        p->known = own;
++        p->own_count = own;
++        p->shipped = p->ahead_count = !own;
++        own_left += own;
++        ahead_left += !own;
++        (own ? (void)pipe_queue.push_back(k) : ahead_keys.push_back(k));
++    }
++    if (bad) LOG("gpu vulkan: %zu entries of the shipped pipeline list make no sense, left out\n", bad);
++    if (ahead && !ahead_left) ahead_mark.remove(".crashed");  // (all of them in the user's own list already)
+     if (!pipe_queue.empty()) start_workers();
+     pipe_cv.notify_all();
+     LOG("gpu vulkan: %zu known pipelines (%zu shipped, %zu in %s), building in the background%s (%.1f ms)\n",
+         pipe_cache.size(), pipe_list.shipped, pipe_list.items.size() - pipe_list.shipped, pipe_list.user_path.c_str(), sync_shaders ? "; new ones synchronously" : "",
+         now_ms() - t0);
++    lk.unlock();
++    own_built();
+ }
+ 
+ Pipe *get_pipeline(const DrawState &ds) {
+@@ -1767,8 +2022,8 @@ Pipe *get_pipeline(const DrawState &ds) {
+     auto it = pipe_cache.find(key);
+     if (it == pipe_cache.end()) {
+         if (verify_keys) verify_key(key, ds);
+-        record_key(key);
+         Pipe &p = *(pipe_cache[key] = std::make_unique<Pipe>());
++        p.record = true;
+         pstats.fresh++;
+         LOG("gpu vulkan: new pipeline %016llx (%u this session)%s\n", (unsigned long long)fnv64(key), pstats.fresh,
+             sync_shaders ? "" : ", compiling in the background");
+@@ -1783,12 +2038,20 @@ Pipe *get_pipeline(const DrawState &ds) {
+         lk.unlock();
+         VkPipeline ps = build_pipeline(ds);
+         lk.lock();
+-        p.ps = ps;
+-        p.state = 2;
+-        pipe_cv.notify_all();
++        pipe_built(p, ps, key, lk);
+         return &p;
+     }
+     Pipe &p = *it->second;
++    if (p.shipped) {  // the first time on this PC: from now on in the user's own list
++        p.shipped = false;
++        if (p.state == 2) pipe_list.record(key);
++        else p.record = true;
++        if (p.state == 0 && !sync_shaders) {  // next in turn (its later place is passed over)
++            pipe_queue.push_front(key);
++            start_workers();  // (none yet or all asleep, while the shipped ones wait for their turn or are left out)
++            pipe_cv.notify_all();
++        }
++    }
+     if (p.state == 2) return &p;
+     if (!p.known && !sync_shaders) {
+         pstats.skipped++;
+@@ -1800,9 +2063,7 @@ Pipe *get_pipeline(const DrawState &ds) {
+         lk.unlock();
+         VkPipeline ps = build_pipeline(ds);
+         lk.lock();
+-        p.ps = ps;
+-        p.state = 2;
+-        pipe_cv.notify_all();
++        pipe_built(p, ps, key, lk);
+     } else {
+         pipe_cv.wait(lk, [&] { return p.state == 2; });
+     }
+@@ -1832,6 +2093,7 @@ struct DisplayImage : DisplayImageBase {  // (the bookkeeping in hwshared.h)
+     u64 tl = 0;   // while the image is still being made: the timeline value that completes it
+     bool direct = false;  // made by vk_display_transfer: guest memory is final already, only the image is pending
+     FgGen gen;  // frame generation: this image's pictures
++    double made = 0;  // when its transfer was queued (RECOMP_STATS)
+ };
+ std::mutex disp_mtx;
+ DisplayImages<DisplayImage> displays;  // (disp_mtx held)
+@@ -2738,7 +3000,8 @@ const void *vk_vs_kernel(const ShaderProgram *p, u32 entry, const ShaderSetup &s
+     if (it == vk_cache.end()) {
+         const std::string blob = vs_blob(s, entry, &sp);
+         VsKern *k = vs_add(blob);
+-        if (k) vs_list.record(blob);
++        if (k && k->done) vs_list.record(blob);
++        else if (k) k->record = true;  // (vk_mtx is held: it cannot be done yet)
+         LOG("gpu vulkan: new vertex program %016llx entry %u%s\n", (unsigned long long)ph, entry,
+             sync_shaders ? "" : ", compiling in the background");
+         if (k && k->done && k->ps) return k;
+@@ -3366,6 +3629,13 @@ void vk_poll() {
+                 "(%u tiles) in %.2f ms, %zu MiB\n",
+                 g_tex_decodes, g_tex_decode_ms, st_uploads, st_upload_ms, vk_texture_filter_name(tf_mode), st_upscaled,
+                 st_partial, st_tiles, st_upscale_ms, tf_bytes >> 20);
++            LOG("[gpu] pack images: %u in %.1f ms (max %.1f); VBlanks a picture was held back: %u\n", st_replaced, st_pack_ms, st_pack_max, st_held.exchange(0));
++            const u32 shown = st_top_shown.exchange(0);
++            const u64 us = st_top_us.exchange(0), us_max = st_top_us_max.exchange(0);
++            LOG("[gpu] top pictures: %u made, %u shown, ready %.1f ms after the transfer (max %.1f)\n", st_top_made.exchange(0), shown,
++                shown ? us / 1000.0 / shown : 0.0, us_max / 1000.0);
++            st_replaced = 0;
++            st_pack_ms = st_pack_max = 0;
+             g_tex_decodes = st_uploads = st_upscaled = st_partial = st_tiles = 0;
+             g_tex_decode_ms = st_upload_ms = st_upscale_ms = 0;
+         }
+@@ -3478,11 +3748,19 @@ void encode_rot(VkCommandBuffer cb, GRT &src, const Buf &dst, u32 rows, u32 TW,
+     const u32 prm[4] = {TW, rows, (flags & 1) | key, row0 * S};
+     dispatch(cb, K_ROT, {ki(4, *src.tex), kb(0, dst)}, prm, nullptr, rows, TW);
+ }
++// GPU_TEST_BUSY=<n> (tests): the top screen's copy made n times more, as on a GPU too slow for the game
++void test_busy(VkCommandBuffer cb, GRT &src, const Buf &dst, u32 rows, u32 TW, u32 flags, u32 row0) {
++    static const int n = getenv("GPU_TEST_BUSY") ? std::clamp(atoi(getenv("GPU_TEST_BUSY")), 0, 20000) : 0;
++    for (int i = 0; i < n; i++) barrier(cb), encode_rot(cb, src, dst, rows, TW, flags, row0);
++}
+ 
+ DisplayImage &new_display(u32 out_paddr, u32 out_size, u32 out_dims, u32 flags, u32 w, u32 h) {
+-    return displays.add(out_paddr, out_size, out_dims, flags, w, h, S, [](DisplayImage &d) {
++    DisplayImage &made = displays.add(out_paddr, out_size, out_dims, flags, w, h, S, [](DisplayImage &d) {
+         if (!d.tl && recyclable(d.buf)) disp_free.push_back(std::move(d.buf));
+     });
++    made.made = log_timing ? now_ms() : 0;
++    if ((out_dims >> 16) == 400) st_top_made++;
++    return made;
+ }
+ 
+ void clear_now(GRT &r) {
+@@ -3540,6 +3818,7 @@ bool vk_defer_transfer(u32 in_paddr, u32 out_paddr, u32 in_dims, u32 out_dims, u
+     barrier(cb);
+     encode_guest_color(cb, *src, *op->gbytes);
+     encode_rot(cb, *src, *op->disp, rows, TW, flags, row0);
++    if ((out_dims >> 16) == 400) test_busy(cb, *src, *op->disp, rows, TW, flags, row0);
+     barrier(cb);
+     const u32 scaling = (flags >> 24) & 3;
+     const u32 out_w = (out_dims & 0xffff) >> (scaling ? 1 : 0), out_h = (out_dims >> 16) >> (scaling == 2 ? 1 : 0);
+@@ -3673,6 +3952,7 @@ void vk_display_transfer(u32 in_paddr, u32 out_paddr, u32 in_dims, u32 out_dims,
+     if (src->clear_next) clear_now(*src);
+     barrier(cb);
+     encode_rot(cb, *src, *buf, rows, TW, flags, row0);
++    if (out_h0 == 400) test_busy(cb, *src, *buf, rows, TW, flags, row0);
+     const u64 tl = submit();  // (not waited for: the UI waits if it reads the image before the GPU made it)
+     if (g_framegen && out_h0 == 400) fg_on_transfer(*src, rows, TW, flags, row0);
+     if (out_h0 == 400) fg_apply_want();
+@@ -3914,10 +4194,12 @@ u64 vk_use_display_image(u32 fb_paddr, u32 stride, u32 lines, u64 have, const st
+         std::unique_lock<std::mutex> lk(disp_mtx);
+         if (!displays.view(fb_paddr, stride, lines, v)) return 0;
+         if (v.key == have) return have;
++        st_made_at = v.d->made;
+         static int held[2];
+         int &hc = held[lines == 400 ? 0 : 1];
+         if (v.d->incomplete && have && hc < 6) {
+             hc++;
++            if (lines == 400) st_held++;
+             return have;
+         }
+         hc = 0;
+@@ -3936,6 +4218,12 @@ u64 vk_use_display_image(u32 fb_paddr, u32 stride, u32 lines, u64 have, const st
+             disp_reading.erase(disp_reading.begin() + i);
+             break;
+         }
++    if (log_timing && lines == 400 && st_made_at) {
++        const u64 us = (u64)((now_ms() - st_made_at) * 1000);
++        st_top_shown++;
++        st_top_us += us;
++        if (us > st_top_us_max) st_top_us_max = us;
++    }
+     return v.key;
+ }
+ 
+diff --git a/runtime/rt.h b/runtime/rt.h
+index dd59952..de3e2a3 100644
+--- a/runtime/rt.h
++++ b/runtime/rt.h
+@@ -18,6 +18,8 @@ void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+ void rt_log_open(const std::string &path);
+ // Called with the message before a fatal error exits (the frontend shows it in a dialog).
+ extern void (*g_fatal_hook)(const char *msg);
++// Called as the process ends in good order (rt_exit, a restart), not by a crash.
++inline void (*g_exit_hook)() = nullptr;
+ extern std::string g_save_base;  // save/ (or Application Support/3dsrecomp in an app bundle)
+ extern int g_verbose;
+ extern u64 g_frame;  // VBlanks since boot (for logs)
+diff --git a/runtime/services/fs.cpp b/runtime/services/fs.cpp
+index cdd0f57..fd12890 100644
+--- a/runtime/services/fs.cpp
++++ b/runtime/services/fs.cpp
+@@ -184,6 +184,14 @@ static std::map<u64, Archive> archives;
+ static u64 next_archive = 1;
+ 
+ static int romfs_fd = -1;
++static std::mutex disc_mtx;
++static DiscStats disc_stats;  // (disc_mtx held)
++DiscStats take_disc_stats() {
++    std::lock_guard<std::mutex> lk(disc_mtx);
++    const DiscStats d = disc_stats;
++    disc_stats = {};
++    return d;
++}
+ static u64 romfs_size;
+ 
+ // RomFS index, for logging which files the game reads
+@@ -424,6 +432,7 @@ struct FileSession : Service {
+             u32 len = ipc[3];
+             u32 dst = ipc[5];
+             s64 n;
++            const auto t0 = std::chrono::steady_clock::now();
+             if (romfs) {
+                 log_romfs_read(base + off);
+                 if (off >= size) n = 0;
+@@ -440,6 +449,12 @@ struct FileSession : Service {
+                 n = pread(fd, gptr(dst), len, (off_t)off);
+             }
+             if (n < 0) n = 0;
++            {
++                const u64 ns = (u64)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
++                std::lock_guard<std::mutex> lk(disc_mtx);
++                DiscStats &d = disc_stats;
++                d.n++, d.bytes += (u64)n, d.ns += ns, d.max = std::max(d.max, ns), d.slow += ns > 8'000'000;
++            }
+             if (g_verbose >= 2) LOG("[fs] read %s off %llx len %x -> %lld\n", romfs ? "romfs" : path.c_str(), (unsigned long long)off, len, (long long)n);
+             ipc.ok(2, 2);
+             ipc.set(2, (u32)n);
+diff --git a/runtime/services/services.h b/runtime/services/services.h
+index bcfed49..504a2e8 100644
+--- a/runtime/services/services.h
++++ b/runtime/services/services.h
+@@ -47,6 +47,11 @@ struct GxStats {
+     u64 last_vblank_ns;
+ };
+ extern GxStats gx_stats;
++// the game's reads of its own files (they hold the whole game up while the disk works: [stats]); ns: sum, longest
++struct DiscStats {
++    u64 n = 0, bytes = 0, ns = 0, max = 0, slow = 0;  // slow: over 8 ms
++};
++DiscStats take_disc_stats();  // since the last call
+ // hid
+ // (host thread, lock not held) sx, sy: the second circle pad (the host's right stick), -0x7FF..0x7FF, up positive
+ void hid_update(u32 buttons, s16 cx, s16 cy, bool touch, u16 tx, u16 ty, s16 sx, s16 sy);

@@ -1,0 +1,1018 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index 7eec45b..1376c81 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -15,6 +15,7 @@
+ #include <chrono>
+ #include <condition_variable>
+ #include <deque>
++#include <map>
+ #include <mutex>
+ #include <string>
+ #include <thread>
+@@ -49,7 +50,6 @@ static std::mutex wake_m;
+ static std::condition_variable wake_cv;
+ static bool wake_flag;
+ static SDL_Gamepad *pad;
+-// tells the texture code which button prompts to show (texpack::set_pad)
+ // Xbox and PlayStation pads: the bottom face button (A, cross) confirms and the right one (B, circle) goes back, as
+ // PC games do, so they play the 3DS's A and B swapped from its positions. Nintendo pads keep the 3DS's own layout.
+ static bool south_confirms = true;
+@@ -66,7 +66,62 @@ static std::string pad_kind_forced() {
+ // the device last used for the profile's prompts ("runtime gamepad": 1 a gamepad, 0 the keyboard, -1 not known yet),
+ // kept with the flag wherever it is set
+ static int pad_last_used = -1;
+-static void set_gamepad_flag(int v) { profile::set_runtime("gamepad", pad_last_used = v); }
++static std::string pad_kind;  // the kind of the gamepad connected ("": none)
++static std::string made_up_pad;  // RECOMP_LIVE's "KEY pad:<kind>": a made-up one, for tests (no gamepad is read then)
++// tells the texture code which button prompts the game's own icons (its sentences name buttons only by them) show
++// (texpack::set_pad): those of the device last used, as the profile's prompts do
++static std::string test_keymap;  // RECOMP_KEYMAP, or RECOMP_LIVE's "KEY keymap:<name>" (tests: a made-up keyboard layout)
++// what the keyboard's layout has on the key at that place, as in the picture files' names: a letter ("x"), or another
++// character's code ("u00e9"). A keyboard whose letters are not Latin ones prints the US ones beside its own.
++static std::string key_name(SDL_Scancode k) {
++    // (tests, by the US letters a..z; "|": some other character)
++    static const std::map<std::string, std::u32string> made_up = {
++        {"us", U"abcdefghijklmnopqrstuvwxyz"},
++        {"qwertz", U"abcdefghijklmnopqrstuvwxzy"},
++        {"azerty", U"qbcdefghijkl,noparstuvzxyw"},
++        {"dvorak", U"axje.uidchtnmbrl'poygk,qf;"},
++        {"colemak", U"abcsftdhuneimky;qprglvwxjz"},
++        {"bepo", U"akxipe,cdtsr||ljbou\u00e8v.\u00e9y|\u00e0"},
++        {"turkishf", U"u|ve|a|tnkmlszhpf|iorcg\u00f6dj"},
++        {"noletter", U"ab\u00e7defghijklmnopqrstuvwxyz"},  // (no letter on the "Teams" key, the US C)
++        {"cyrillic", U"\u0444\u0438\u0441\u0432\u0443\u0430\u043f\u0440\u0448\u043e\u043b\u0434\u044c\u0442\u0449\u0437\u0439\u043a\u044b\u0435\u0433\u043c\u0446\u0447\u043d\u044f"}};
++    const auto t = made_up.find(test_keymap);
++    auto at = [&](int i) -> SDL_Keycode {
++        return t != made_up.end() ? (SDL_Keycode)t->second[i] : SDL_GetKeyFromScancode((SDL_Scancode)(SDL_SCANCODE_A + i), SDL_KMOD_NONE, false);
++    };
++    int latin = 0;
++    for (int i = 0; i < 26; i++) latin += at(i) >= 'a' && at(i) <= 'z';
++    SDL_Keycode c = latin >= 13 ? at(k - SDL_SCANCODE_A) : 'a' + (k - SDL_SCANCODE_A);
++    if (c == 0x131) c = 'i';  // (the Turkish I)
++    char b[16];
++    snprintf(b, sizeof b, c >= 'a' && c <= 'z' ? "%c" : "u%04x", (unsigned)c);
++    return b;
++}
++std::string frontend_key_name(char us_letter) { return key_name((SDL_Scancode)(SDL_SCANCODE_A + (us_letter - 'A'))); }
++// the keys that play the 3DS's buttons (read by their place: poll_input_devices), as the names of the picture folders in
++// glyphs/keyboard: "a_x" is A, played by the key X
++static std::vector<std::string> key_letters() {
++    static const struct { const char *button, *keys; } used[] = {{"a", "X"}, {"b", "Z"}, {"x", "S"}, {"y", "A"},
++                                                                 {"l", "Q"}, {"r", "W"}, {"dpad", "IJKL"}};
++    std::vector<std::string> out;
++    for (const auto &u : used) {
++        std::string s = std::string(u.button) + "_";
++        for (const char *k = u.keys; *k; k++) s += frontend_key_name(*k);
++        out.push_back(s);
++    }
++    return out;
++}
++static void set_prompt_icons() {
++    const std::string forced = pad_kind_forced();
++    const std::string kind = !forced.empty() ? forced : !pad_kind.empty() && pad_last_used != 0 ? pad_kind
++                             : touch::enabled() ? ""  // (the on-screen buttons have the 3DS's names)
++                                                : "keyboard";
++    texpack::set_pad(kind, kind == "keyboard" ? key_letters() : std::vector<std::string>());
++}
++static void set_gamepad_flag(int v) {
++    profile::set_runtime("gamepad", pad_last_used = v);
++    set_prompt_icons();
++}
+ // the mouse pointer: hidden over the windows once the mouse has been still for 2 s, or when the keyboard or a gamepad
+ // is used while the mouse is not (nothing for 1 s); back once the mouse clicks or moves a few pixels. Fingers' and
+ // pens' made-up mouse events and the port's injected ones (scripts, RECOMP_LIVE) leave it as it is, and it never hides
+@@ -175,27 +230,29 @@ static void cursor_idle(bool menu_open, bool overlay_open, bool captured) {
+     if (SDL_GetTicks() - cursor_used_at >= 2000) cursor_show(false, "idle");
+ }
+ static void pad_changed() {
+-    std::string kind;
++    std::string kind = made_up_pad;
+     if (pad) {
+         switch (SDL_GetGamepadType(pad)) {
+         case SDL_GAMEPAD_TYPE_PS3: case SDL_GAMEPAD_TYPE_PS4: case SDL_GAMEPAD_TYPE_PS5: kind = "playstation"; break;
+         case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO: case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
+-        case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT: case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: break;  // the 3DS's labels
++        case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT: case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
++            kind = "nintendo"; break;  // (the 3DS's labels)
+         default: kind = "xbox"; break;  // (most other pads are labelled like one)
+         }
+     }
++    pad_kind = kind;
+     const std::string forced_kind = pad_kind_forced();
+     // (the confirming button follows the prompts, so that what the game shows and what the buttons do agree;
+     // keyboard prompts change only the pictures: a pad keeps the buttons of its own kind)
+     const std::string &buttons = forced_kind.empty() || forced_kind == "keyboard" ? kind : forced_kind;
+     south_confirms = buttons == "xbox" || buttons == "playstation";
+     if (!forced_kind.empty()) kind = forced_kind;
+-    texpack::set_pad(kind);
++    set_prompt_icons();
+     // for the profile's prompts: 0 none, 1 Xbox-like, 2 PlayStation, 3 Nintendo (the 3DS's own labels)
+     // (forced: as if such a pad were in use)
+     const bool forced = !forced_kind.empty();
+     const bool keys = kind == "keyboard";  // as if only the keyboard were used
+-    profile::set_runtime("padkind", keys || (!pad && !forced) ? 0 : kind == "playstation" ? 2 : kind == "xbox" ? 1 : 3);
++    profile::set_runtime("padkind", keys || (pad_kind.empty() && !forced) ? 0 : kind == "playstation" ? 2 : kind == "xbox" ? 1 : 3);
+     if (forced) set_gamepad_flag(keys ? 0 : 1);
+ }
+ // a gamepad connected (the first one is used) or the one in use gone
+@@ -214,7 +271,7 @@ static void pad_added_or_removed(const SDL_Event &ev) {
+ }
+ void frontend_pad_prompts_changed() {
+     pad_changed();
+-    if (pad_kind_forced().empty()) set_gamepad_flag(pad ? 1 : 0);  // (Auto: detection takes over again)
++    if (pad_kind_forced().empty()) set_gamepad_flag(pad_kind.empty() ? 0 : 1);  // (Auto: detection takes over again)
+ }
+ static int scale = 2;
+ std::string g_screens_shot;  // set by a profile's snapshot rule: both screens as <it>_top.ppm / _bottom.ppm at the next frame
+@@ -810,6 +867,7 @@ void frontend_init() {
+         SDL_SetHint(SDL_HINT_FORCE_RAISEWINDOW, "0");
+     }
+     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) FATAL("SDL_Init: %s\n", SDL_GetError());
++    if (const char *e = getenv("RECOMP_KEYMAP")) test_keymap = e;
+ #if TARGET_OS_IOS
+     SDL_AddEventWatch(app_events, nullptr);
+ #endif
+@@ -3223,6 +3281,17 @@ void frontend_run() {
+             if (!live_text.empty()) type_text(live_text);  // (RECOMP_LIVE's TEXT: the game's own keyboard)
+             live_text.clear();
+             for (auto &n : live_keys) {
++                if (n.rfind("pad:", 0) == 0) {  // (as a gamepad of that kind connected and used; "pad:": taken away)
++                    made_up_pad = n.substr(4);
++                    pad_changed();
++                    if (pad_kind_forced().empty()) set_gamepad_flag(made_up_pad.empty() ? 0 : 1);
++                    continue;
++                }
++                if (n.rfind("keymap:", 0) == 0) {
++                    test_keymap = n.substr(7);
++                    set_prompt_icons();
++                    continue;
++                }
+                 if (n == "@quit") { max_frames = frame_count ? frame_count : 1; continue; }  // (RECOMP_LIVE's QUIT: as RECOMP_FRAMES ends)
+                 SDL_Event ke{};
+                 ke.type = SDL_EVENT_KEY_DOWN;
+@@ -3288,6 +3357,7 @@ void frontend_run() {
+             }
+         SDL_Event ev;
+         while (SDL_PollEvent(&ev)) {
++            if (ev.type == SDL_EVENT_KEYMAP_CHANGED) set_prompt_icons();  // (another keyboard layout: other letters)
+             if (host_input_off() && real_input_event(ev)) continue;
+             cursor_event(ev, aiming && SDL_GetWindowRelativeMouseMode(window));
+             if (ev.type == SDL_EVENT_QUIT) frontend_quit();
+diff --git a/runtime/frontend.h b/runtime/frontend.h
+index 9767a75..eeb5b0a 100644
+--- a/runtime/frontend.h
++++ b/runtime/frontend.h
+@@ -1,8 +1,11 @@
+ #pragma once
++#include <string>
+ #include <cstdint>
+ 
+ void frontend_init();
+ void frontend_run();  // the host main thread's loop (window, input, GPU, presentation)
++// what the keyboard's layout has on the key at the place of that US letter ('A'..'Z'): "x", or "u00e9" (main thread)
++std::string frontend_key_name(char us_letter);
+ // frame generation: the window is being drawn once more between two of the game's frames (what steps once per
+ // frame, such as an overlay easing in, does not step)
+ bool frontend_inbetween();
+diff --git a/runtime/gpu/pica.h b/runtime/gpu/pica.h
+index f33b6a6..ca715d5 100644
+--- a/runtime/gpu/pica.h
++++ b/runtime/gpu/pica.h
+@@ -168,6 +168,9 @@ struct TexEntry {
+     std::shared_ptr<texpack::Job> job;
+     const texpack::Image *rep = nullptr;
+     u64 pack_gen = 0;
++    bool prompt = false;  // a button prompt (texpack::find): looked at again when the device in use changes
++    u64 pad_gen = 0;
++    std::shared_ptr<texpack::Job> prev_job;  // (its image shown until the new one, asked for in its place, is loaded)
+     bool hidden = false;  // hidden by the profile (texpack::set_hidden): its levels are transparent
+ };
+ 
+diff --git a/runtime/gpu/texpack.cpp b/runtime/gpu/texpack.cpp
+index 5c00040..b63c904 100644
+--- a/runtime/gpu/texpack.cpp
++++ b/runtime/gpu/texpack.cpp
+@@ -40,21 +40,34 @@ namespace {
+ struct File {
+     std::string path;
+     std::weak_ptr<Job> job;  // while a texture holds it, the image is not loaded twice
+-    bool text = false;       // a font sheet drawn again (the text folder), not a button prompt
++    std::shared_ptr<Job> keep;  // (a button prompt: loaded ahead, and kept)
++    u32 w = 0, h = 0;           // (a button prompt: the game's texture)
+ };
+ std::mutex mu;  // the maps below (the GX thread looks up; set_enabled reloads from the window's thread)
+ std::unordered_map<u64, File> files;  // by hash
+ bool inited = false, on = true, new_hash = false, flip_png = true, forced_hash = false;
+ u32 other_hits = 0;
+ std::atomic<bool> have_pack{false};
+-std::unordered_map<u64, File> glyphs;  // button prompt images for the connected gamepad, by hash (set_pad)
++std::unordered_map<u64, File> sheets;  // the game's font sheets drawn again (the text folder), by hash
+ std::atomic<bool> have_glyphs{false};
+ std::string pad_kind;
+ // a button prompt that shares its texture with other pictures: drawn over its own box of the texture (the pack's image
+ // of it, or the game's own), from <game folder>/glyphs/<kind>/tex1_..._<fmt>@x,y,w,h.png (the box in game texels, top down)
+ struct Patch { std::string path; u32 x, y, w, h; };
+-struct Patched { std::vector<Patch> list; std::weak_ptr<Job> job; bool on_pack = false; };
+-std::unordered_map<u64, Patched> patched;
++struct Patched { std::vector<Patch> list; std::shared_ptr<Job> job; bool on_pack = false; };  // (job: kept for the last two devices)
++// button prompt images, by hash: each device's own (a folder of <game folder>/glyphs: xbox, playstation, nintendo,
++// keyboard; "keyboard/a_x": a folder inside one), the list of all of them read once, and those of the device in use put
++// together in "pads" (set_pad; a device without a folder: the game's own icons)
++struct Prompts {
++    std::unordered_map<u64, File> glyphs;
++    std::unordered_map<u64, Patched> patched;
++    std::unordered_map<u64, std::shared_ptr<Job>> others;  // (textures with prompts for other devices, not for this one)
++};
++std::unordered_map<std::string, Prompts> prompts, pads;
++std::string pad_now, pad_before;      // the device in use and the one before it (names in "pads")
++std::vector<std::string> pad_parts;
++std::unordered_set<u64> prompt_names;  // the textures any device has an image for
++std::atomic<u64> pad_gen{1};           // (a change of device: only those textures are looked at again)
+ // a profile's "texcrop" rules, by the hash of the texture replaced (add_crop)
+ struct Crop { u64 src = 0; float box[8] = {}; bool round = false; std::weak_ptr<Job> job; };
+ std::unordered_map<u64, Crop> crops;
+@@ -330,6 +343,7 @@ std::shared_ptr<Image> crop_image(const Work &wk, const std::vector<u32> &px, u3
+     return img;
+ }
+ 
++std::atomic<u64> image_ids{1};  // (Image::id)
+ void load(Work &wk) {
+     int iw = 0, ih = 0, comp = 0;
+     std::vector<u32> px;
+@@ -360,12 +374,11 @@ void load(Work &wk) {
+     stbi_image_free(p);
+     }
+     }
+-    static std::atomic<u64> ids{1};
+     if (wk.crop) {
+         unsigned tw = 0, th = 0;
+         if (sscanf(lower(fs::path(wk.path).filename().string()).c_str(), "tex1_%ux%u_", &tw, &th) != 2 || !tw || !th) tw = (unsigned)iw, th = (unsigned)ih;
+         auto img = crop_image(wk, px, (u32)iw, (u32)ih, tw, th);
+-        img->id = ids++;
++        img->id = image_ids++;
+         wk.job->img = img;
+         wk.job->state = 1;
+         return;
+@@ -374,7 +387,7 @@ void load(Work &wk) {
+     u32 ul = 0;
+     while (ul < 5 && ((wk.w << (ul + 1)) <= (u32)iw || (wk.h << (ul + 1)) <= (u32)ih) && (std::max(wk.w, wk.h) << (ul + 1)) <= max_side) ul++;
+     auto img = std::make_shared<Image>();
+-    img->id = ids++;
++    img->id = image_ids++;
+     img->w = wk.w << ul;
+     img->h = wk.h << ul;
+     img->ul = ul;
+@@ -423,17 +436,19 @@ void worker() {
+             wk = std::move(queue.front());
+             queue.pop_front();
+         }
++        if (wk.job && wk.job->taken.exchange(true)) continue;
+         if (wk.job) load(wk);  // (a loaded image is only shown once state says so)
+         else write_dump(wk);
+     }
+ }
+-void post(Work &&wk) {
++void post(Work &&wk, bool first = false) {  // first: before all that waits (button prompts)
+     std::lock_guard<std::mutex> l(qmu);
+     if (!worker_started) {
+         worker_started = true;
+         std::thread(worker).detach();
+     }
+-    queue.push_back(std::move(wk));
++    if (first) queue.push_front(std::move(wk));
++    else queue.push_back(std::move(wk));
+     qcv.notify_one();
+ }
+ 
+@@ -523,6 +538,7 @@ std::string find_dir() {
+ 
+ void scan() {
+     files.clear();
++    for (auto &d : pads) d.second.others.clear();
+     for (auto &c : crops) c.second.job.reset();  // (cut again from the pack found now)
+     have_pack = false;
+     const std::string dir = find_dir();
+@@ -637,6 +653,7 @@ void set_dump(bool v) {  // (a profile's texdump rule: the textures first seen w
+     } else dump_dir.clear();
+ }
+ u64 generation() { return gen; }
++u64 pad_generation() { return pad_gen; }
+ bool enabled() { return on; }
+ size_t count() {
+     std::lock_guard<std::mutex> l(mu);
+@@ -662,46 +679,142 @@ void set_hidden(const std::vector<u64> &hashes) {
+     hidden_any = !hidden_list.empty();
+     gen++;  // (textures are looked at again)
+ }
++static void log_prompts() {
++    const auto p = pads.find(pad_now);
++    static std::unordered_set<std::string> told;  // (once each: some software sends keys and pad buttons in turn)
++    if (p == pads.end() || p->second.glyphs.empty() || !told.insert(pad_now).second) return;
++    LOG("texpack: %zu button prompts for a %s\n", p->second.glyphs.size() + p->second.patched.size(),
++        pad_kind == "keyboard" ? pad_now.c_str() : (pad_kind + " gamepad").c_str());
++}
++// glyphs/same.txt: textures that hold the same icons at the same places (the HUD's sheet in each language), a line of
++// hashes each. A picture named tex1_<w>x<h>_<hash>+_<fmt>@... is for all those on its hash's line.
++static std::vector<u64> same_textures(u64 hash) {
++    static const std::vector<std::vector<u64>> lines = [] {
++        std::vector<std::vector<u64>> out;
++        std::ifstream f(fs::path(g_game.dir + "/glyphs/same.txt"));
++        for (std::string l; std::getline(f, l);) {
++            std::istringstream in(l);
++            out.emplace_back();
++            for (u64 h; in >> std::hex >> h;) out.back().push_back(h);
++        }
++        return out;
++    }();
++    for (const auto &l : lines)
++        if (std::find(l.begin(), l.end(), hash) != l.end()) return l;
++    return {hash};
++}
++
++// reads the list of a folder's pictures. pads: a device's prompts, else the text folder
++static size_t scan_dir(const std::string &dir, Prompts *pads) {
++    const bool text = !pads;
++    size_t n = 0;
++    std::error_code ec;
++    for (fs::directory_iterator it(fs::path(dir), ec), end; !ec && it != end; it.increment(ec)) {
++        if (lower(it->path().extension().string()) != ".png") continue;
++        std::string name = lower(it->path().filename().string());
++        const size_t plus = name.find("+_");
++        if (plus != std::string::npos) name.erase(plus, 1);
++        unsigned w = 0, h = 0, fmt = 0;
++        unsigned long long hash = 0;
++        unsigned px = 0, py = 0, pw = 0, ph = 0;
++        if (!text && sscanf(name.c_str(), "tex1_%ux%u_%llx_%u@%u,%u,%u,%u", &w, &h, &hash, &fmt, &px, &py, &pw, &ph) == 8) {
++            if (pw && ph && w <= 8192 && h <= 8192 && px < w && py < h && pw <= w - px && ph <= h - py) {
++                for (u64 t : plus != std::string::npos ? same_textures(hash) : std::vector<u64>{hash}) {
++                    pads->patched[t].list.push_back({it->path().string(), px, py, pw, ph});
++                    prompt_names.insert(t);
++                }
++                n++;
++            } else LOG("texpack: %s: the box is outside the texture\n", name.c_str());
++        } else if (sscanf(name.c_str(), "tex1_%ux%u_%llx_%u", &w, &h, &hash, &fmt) == 4) {
++            File &f = (text ? sheets : pads->glyphs)[hash];
++            f.path = it->path().string();
++            f.w = w;
++            f.h = h;
++            if (!text) prompt_names.insert(hash);
++            n++;
++        }
++    }
++    return n;
++}
++
++static Work prompt_work(const File &f) {
++    Work wk;
++    wk.job = f.keep;
++    wk.path = f.path;
++    wk.w = f.w;
++    wk.h = f.h;
++    wk.always = true;
++    return wk;
++}
++// the images of the device in use: put together the first time, its icons (small: about 1 MB in all) loaded ahead of
++// everything else and kept from then on; the larger pictures with prompts in them only of the last two devices
++static void use_pad() {
++    std::string now = pad_kind;
++    for (const std::string &p : pad_parts) now += " " + p;
++    if (now != pad_now) pad_before = pad_now;
++    pad_now = now;
++    for (auto &d : pads)
++        if (d.first != pad_now && d.first != pad_before) {
++            for (auto &p : d.second.patched) p.second.job = nullptr;
++            d.second.others.clear();
++        }
++    if (!pads.count(now)) {
++        Prompts &to = pads[now];
++        auto add = [&](const std::string &dir) {
++            const auto from = prompts.find(dir);
++            if (from == prompts.end()) return;
++            for (const auto &g : from->second.glyphs) to.glyphs[g.first] = g.second;
++            for (const auto &p : from->second.patched) {
++                auto &list = to.patched[p.first].list;
++                list.insert(list.end(), p.second.list.begin(), p.second.list.end());
++            }
++        };
++        add(pad_kind);
++        // (read now: the keyboard has a folder for every letter of every button. So prompt_names knows a texture that only
++        // letter folders have from the first use of the keyboard on, not before: none now, every one is in xbox too)
++        for (const std::string &p : pad_parts) {
++            const std::string dir = pad_kind + "/" + p;
++            if (!prompts.count(dir)) scan_dir(g_game.dir + "/glyphs/" + dir, &prompts[dir]);
++            add(dir);
++        }
++        for (auto &g : to.glyphs) {
++            g.second.keep = std::make_shared<Job>();
++            post(prompt_work(g.second), true);
++        }
++    }
++}
+ // <game folder>/glyphs/<kind>/tex1_...png (drawn for the port, named as a dump names the icon they replace)
+ // and <game folder>/text/tex1_...png: the game's font sheets drawn again at a higher resolution (sharp text, shown
+ // whatever the pad and the pack's settings)
+ static void scan_glyphs() {
+-    glyphs.clear();
+-    patched.clear();
++    sheets.clear();
++    prompts.clear();
++    pads.clear();
++    prompt_names.clear();
+     have_glyphs = false;
+     if (g_game.dir.empty()) return;
+-    auto scan_dir = [](const std::string &dir, bool text) {
+-        size_t n = 0;
+-        std::error_code ec;
+-        for (fs::directory_iterator it(fs::path(dir), ec), end; !ec && it != end; it.increment(ec)) {
+-            const std::string name = lower(it->path().filename().string());
+-            unsigned w = 0, h = 0, fmt = 0;
+-            unsigned long long hash = 0;
+-            unsigned px = 0, py = 0, pw = 0, ph = 0;
+-            if (lower(it->path().extension().string()) != ".png") continue;
+-            if (!text && sscanf(name.c_str(), "tex1_%ux%u_%llx_%u@%u,%u,%u,%u", &w, &h, &hash, &fmt, &px, &py, &pw, &ph) == 8) {
+-                if (pw && ph && w <= 8192 && h <= 8192 && px < w && py < h && pw <= w - px && ph <= h - py) {
+-                    patched[hash].list.push_back({it->path().string(), px, py, pw, ph});
+-                    n++;
+-                } else LOG("texpack: %s: the box is outside the texture\n", name.c_str());
+-            } else if (sscanf(name.c_str(), "tex1_%ux%u_%llx_%u", &w, &h, &hash, &fmt) == 4)
+-                glyphs[hash].path = it->path().string(), glyphs[hash].text = text, n++;
+-        }
+-        return n;
+-    };
+-    const size_t text = scan_dir(g_game.dir + "/text", true);
+-    const size_t pads = pad_kind.empty() ? 0 : scan_dir(g_game.dir + "/glyphs/" + pad_kind, false);
+-    have_glyphs = !glyphs.empty() || !patched.empty();
+-    if (pads) LOG("texpack: %zu button prompts for a %s gamepad\n", pads, pad_kind.c_str());
++    const size_t text = scan_dir(g_game.dir + "/text", nullptr);
++    std::error_code ec;
++    for (fs::directory_iterator it(fs::path(g_game.dir + "/glyphs"), ec), end; !ec && it != end; it.increment(ec)) {
++        std::error_code dec;
++        if (!it->is_directory(dec)) continue;
++        const std::string kind = it->path().filename().string();
++        scan_dir(it->path().string(), &prompts[kind]);
++    }
++    have_glyphs = !sheets.empty() || !prompt_names.empty();
++    use_pad();
++    log_prompts();
+     if (text) LOG("texpack: %zu font sheets drawn again (text folder)\n", text);
+ }
+-void set_pad(const std::string &kind) {
++void set_pad(const std::string &kind, const std::vector<std::string> &parts) {
+     std::lock_guard<std::mutex> l(mu);
+-    if (kind == pad_kind && inited) return;
++    if (kind == pad_kind && parts == pad_parts && inited) return;
+     pad_kind = kind;
++    pad_parts = parts;
+     if (!inited) return;  // (init scans)
+-    scan_glyphs();
+-    gen++;
++    use_pad();
++    log_prompts();
++    pad_gen++;
+ }
+ bool ui() { return ui_on.load(std::memory_order_relaxed); }
+ void set_game_text(bool on) {
+@@ -727,14 +840,27 @@ bool is_hidden(const u8 *raw, u32 raw_size, u32 w, u32 h, u32 fmt, const u32 *de
+     return false;
+ }
+ 
+-std::shared_ptr<Job> find(const u8 *raw, u32 raw_size, u32 w, u32 h, u32 fmt, const u32 *decoded) {
++std::shared_ptr<Job> find(const u8 *raw, u32 raw_size, u32 w, u32 h, u32 fmt, const u32 *decoded, bool *prompt, bool now) {
++    *prompt = false;
+     if (!have_pack && !have_glyphs) return nullptr;
+     std::lock_guard<std::mutex> l(mu);
+-    if (have_glyphs) {  // the gamepad's button prompts come before the pack, and show whatever the pack's settings
+-        auto g = glyphs.find(hash_new(raw, raw_size));
+-        if (g == glyphs.end()) g = glyphs.find(hash_legacy(raw, w, h, fmt, decoded));
+-        if (g != glyphs.end() && g->second.text && game_text) g = glyphs.end();
+-        if (g != glyphs.end()) {
++    if (have_glyphs) {  // the device's button prompts and the font sheets come before the pack, and show whatever its settings
++        const u64 a = hash_new(raw, raw_size), b = hash_legacy(raw, w, h, fmt, decoded);
++        *prompt = prompt_names.count(a) || prompt_names.count(b);
++        const auto dev = *prompt ? pads.find(pad_now) : pads.end();
++        std::unordered_map<u64, File> *in = dev != pads.end() ? &dev->second.glyphs : &sheets;
++        auto g = in->find(a);
++        if (g == in->end()) g = in->find(b);
++        if (g != in->end() && in == &sheets && game_text) g = in->end();
++        if (g != in->end()) {
++            if (auto j = g->second.keep) {  // a prompt
++                if (now && !j->taken.exchange(true)) {  // (a small file: well under a millisecond)
++                    Work wk = prompt_work(g->second);
++                    load(wk);
++                }
++                while (now && !j->state) std::this_thread::yield();  // (the loader thread is at it)
++                return j;
++            }
+             if (auto j = g->second.job.lock()) return j;
+             auto j = std::make_shared<Job>();
+             g->second.job = j;
+@@ -747,31 +873,41 @@ std::shared_ptr<Job> find(const u8 *raw, u32 raw_size, u32 w, u32 h, u32 fmt, co
+             post(std::move(wk));
+             return j;
+         }
+-    }
+-    if (have_glyphs && !patched.empty()) {
+-        const u64 a = hash_new(raw, raw_size);
+-        auto pt = patched.find(a);
+-        if (pt == patched.end()) pt = patched.find(hash_legacy(raw, w, h, fmt, decoded));
+-        if (pt != patched.end()) {
++        Patched *pt = nullptr;
++        if (dev != pads.end())
++            for (u64 x : {a, b})
++                if (auto f = dev->second.patched.find(x); !pt && f != dev->second.patched.end()) pt = &f->second;
++        if (pt) {
+             const File *base = nullptr;
+             if (have_pack && ui_on) {  // (the pack's image of it, where the pack is shown for menus)
+-                auto f = files.find(new_hash ? a : hash_legacy(raw, w, h, fmt, decoded));
+-                if (f == files.end() && !forced_hash) f = files.find(new_hash ? hash_legacy(raw, w, h, fmt, decoded) : a);
++                auto f = files.find(new_hash ? a : b);
++                if (f == files.end() && !forced_hash) f = files.find(new_hash ? b : a);
+                 if (f != files.end()) base = &f->second;
+             }
+-            if (auto j = pt->second.job.lock(); j && pt->second.on_pack == (base != nullptr)) return j;
+-            auto j = std::make_shared<Job>();
+-            pt->second.job = j;
+-            pt->second.on_pack = base != nullptr;
++            auto j = pt->on_pack == (base != nullptr) ? pt->job : nullptr;
++            const bool have = j != nullptr;
++            if (!have) j = pt->job = std::make_shared<Job>();
++            pt->on_pack = base != nullptr;
+             Work wk;
+             wk.job = j;
+             wk.w = w;
+             wk.h = h;
+-            wk.patches = pt->second.list;
+             wk.always = true;
++            if (!have || (now && !j->state && !j->first)) wk.patches = pt->list;
++            if (now && !j->state && !j->first) {  // until it is loaded: the game's own picture in its own size with the
++                auto img = std::make_shared<Image>();  // prompts in it (quick to make)
++                img->id = image_ids++;
++                img->w = w;
++                img->h = h;
++                img->always = true;
++                img->px.assign(decoded, decoded + (size_t)w * h);
++                apply_patches(wk, *img);
++                j->first = img;
++            }
++            if (have) return j;
+             if (base) wk.path = base->path, wk.flip = flip_png;
+             else wk.px.assign(decoded, decoded + (size_t)w * h);
+-            post(std::move(wk));
++            post(std::move(wk), true);
+             return j;
+         }
+     }
+@@ -811,9 +947,12 @@ std::shared_ptr<Job> find(const u8 *raw, u32 raw_size, u32 w, u32 h, u32 fmt, co
+     }
+     if (g_verbose) LOG("texpack: %ux%u format %u hash %016llx: %s\n", w, h, fmt, (unsigned long long)hv, it == files.end() ? "not in the pack" : "replaced");
+     if (it == files.end()) return nullptr;
+-    if (auto j = it->second.job.lock()) return j;
+-    auto j = std::make_shared<Job>();
+-    it->second.job = j;
++    auto j = it->second.job.lock();
++    const bool have = j != nullptr;
++    if (!have) it->second.job = j = std::make_shared<Job>();
++    if (*prompt)
++        if (auto d = pads.find(pad_now); d != pads.end()) d->second.others[hv] = j;
++    if (have) return j;
+     Work wk;
+     wk.job = j;
+     wk.path = it->second.path;
+diff --git a/runtime/gpu/texpack.h b/runtime/gpu/texpack.h
+index 235e873..3bf1bc6 100644
+--- a/runtime/gpu/texpack.h
++++ b/runtime/gpu/texpack.h
+@@ -24,6 +24,8 @@ struct Image {
+ struct Job {
+     std::atomic<int> state{0};  // 0 loading, 1 loaded, 2 failed
+     std::shared_ptr<const Image> img;
++    std::shared_ptr<const Image> first;  // (button prompts drawn into a larger picture) shown until img is there
++    std::atomic<bool> taken{false};      // someone loads it (the loader thread, or find() for a small prompt)
+ };
+ 
+ // set by the renderer: guest memory the GPU itself made (a render target read as a texture), never replaced or dumped
+@@ -34,6 +36,7 @@ bool active();          // a pack is loaded
+ bool dumping();
+ void set_dump(bool on);  // dump new textures into <save>/texdump (unless RECOMP_TEXDUMP already does)
+ u64 generation();       // changes when the pack is reloaded (set_enabled)
++u64 pad_generation();   // changes when the button prompts do (set_pad): the textures find() called prompts
+ void set_enabled(bool on);
+ bool enabled();
+ size_t count();         // textures in the pack
+@@ -43,7 +46,9 @@ bool present();         // a pack folder exists (whether or not it is switched o
+ 
+ // The replacement of a texture, by its level 0 as stored by the game (raw) and as decoded (bottom up RGBA): null
+ // if the pack has none. The image loads in the background (job->state).
+-std::shared_ptr<Job> find(const u8 *raw, u32 raw_size, u32 w, u32 h, u32 fmt, const u32 *decoded);
++// *prompt: it is a button prompt, whose image also changes with the device (pad_generation). now: nothing is shown in
++// its place yet, so a prompt's image has to be there at once (job->img, or job->first), not the 3DS's icon first.
++std::shared_ptr<Job> find(const u8 *raw, u32 raw_size, u32 w, u32 h, u32 fmt, const u32 *decoded, bool *prompt, bool now);
+ void dump(const u8 *raw, u32 raw_size, u32 w, u32 h, u32 fmt, const u32 *decoded);
+ 
+ // Textures the game's profile hides ("hidetex": a menu's backdrop, so that the menu floats over the other screen):
+@@ -55,9 +60,12 @@ void set_hidden(const std::vector<u64> &hashes);
+ // transparent; "round" keeps only the ellipse within the box (a ball cut from its backdrop).
+ void add_crop(u64 dst, u64 src, const float box[8], bool round);
+ bool any_hidden();
+-// The kind of gamepad connected ("xbox", "playstation", "" for none or one with the 3DS's own labels): the game's
+-// button icons are replaced with that gamepad's, from <game folder>/glyphs/<kind>/.
+-void set_pad(const std::string &kind);
++// The device in use ("xbox", "playstation", "nintendo", "keyboard"; "": one with the 3DS's own labels): the game's
++// button icons are replaced with that device's, from <game folder>/glyphs/<kind>/ (those it has no image for, and all
++// of them for a kind without a folder, stay the game's). parts: folders inside that one whose images come with it (the
++// keyboard's letters, which depend on its layout: "a_x" holds the 3DS's A button as the key X); one that is not there
++// leaves the game's own icons.
++void set_pad(const std::string &kind, const std::vector<std::string> &parts = {});
+ bool ui();            // replacements also in draws without a depth test (menus, text): a setting
+ void set_ui(bool on);
+ // on: the game's own text (or the pack's) instead of the text folder's sheets and the redrawn letter caches (a
+diff --git a/runtime/gpu/texture.cpp b/runtime/gpu/texture.cpp
+index 5ddaa35..b5e1c7c 100644
+--- a/runtime/gpu/texture.cpp
++++ b/runtime/gpu/texture.cpp
+@@ -187,8 +187,11 @@ const TexEntry *texcache_get(u32 addr, u32 w, u32 h, u32 fmt, u32 levels) {
+     }
+     TexEntry &e = *slot;
+     e.last_use = use_counter;
+-    if (e.job && !e.rep && e.job->state == 1) e.rep = e.job->img.get();
+-    const bool regen = e.pack_gen != texpack::generation();
++    if (e.job && (!e.rep || e.prev_job) && e.job->state != 0) {
++        e.rep = e.job->state == 1 ? e.job->img.get() : nullptr;
++        e.prev_job = nullptr;
++    }
++    const bool regen = e.pack_gen != texpack::generation() || (e.prompt && e.pad_gen != texpack::pad_generation());
+     if (e.epoch == epoch && !e.stale && !regen) return &e;
+     const u8 *p = pptr(addr);
+     if (!p || !pptr(addr + e.size - 1)) return nullptr;
+@@ -235,9 +238,13 @@ const TexEntry *texcache_get(u32 addr, u32 w, u32 h, u32 fmt, u32 levels) {
+         // (the old job is held until the lookup is done: find() hands back the same image while something holds it,
+         // instead of reading the file again after a generation change)
+         const auto old_job = std::move(e.job);
++        const auto old_prev = std::move(e.prev_job);
++        const texpack::Image *old_rep = e.rep;
+         e.rep = nullptr;
+         e.job = nullptr;
++        e.prev_job = nullptr;
+         e.pack_gen = texpack::generation();
++        e.pad_gen = texpack::pad_generation();
+         if (w >= 8 && h >= 8 && !e.hidden) e.job = texpack::find_cache(addr, w, h, fmt, e.lv[0].data.data());
+         if (e.job) {
+             e.rep = e.job->img.get();
+@@ -245,8 +252,12 @@ const TexEntry *texcache_get(u32 addr, u32 w, u32 h, u32 fmt, u32 levels) {
+             !(texpack::gpu_made && texpack::gpu_made(addr, e.size))) {
+             const u32 l0 = texture_level_bytes(w, h, fmt);
+             texpack::dump(p, l0, w, h, fmt, e.lv[0].data.data());  // (once per texture: on a regeneration too)
+-            e.job = texpack::find(p, l0, w, h, fmt, e.lv[0].data.data());
++            e.job = texpack::find(p, l0, w, h, fmt, e.lv[0].data.data(), &e.prompt, decode || !old_rep);
+             if (e.job && e.job->state == 1) e.rep = e.job->img.get();
++            // another device's prompt still loading: the last one's stays until then (not the 3DS's own for a moment)
++            else if (e.job && e.prompt && !decode && old_rep) e.rep = old_rep, e.prev_job = old_prev ? old_prev : old_job;
++            // (seen for the first time: a quick version of it)
++            else if (e.job && e.job->first) e.rep = e.job->first.get(), e.prev_job = e.job;
+         }
+     }
+     e.epoch = epoch;
+diff --git a/runtime/gpu/vulkan.cpp b/runtime/gpu/vulkan.cpp
+index b71d52e..c8bf6b7 100644
+--- a/runtime/gpu/vulkan.cpp
++++ b/runtime/gpu/vulkan.cpp
+@@ -1044,6 +1044,11 @@ struct VTex {
+     // so that the next updates only redo the 8x8 tiles that changed
+     ImgP src, mid;             // level 0 as decoded; the sharp filter's 2x image (at 4x)
+     std::vector<u32> prev;     // level 0 as decoded (CPU copy, compared with the new contents)
++    // a button prompt: its image for the device used before this one, for when that one is used again
++    ImgP alt;
++    u64 alt_rep = 0;
++    u32 alt_ul = 0;
++    size_t alt_bytes = 0;
+ };
+ std::unordered_map<std::string, VTex> tex_cache;
+ std::atomic<int> want_filter{0};  // set_texture_filter (any thread), applied by the GX thread at the next flush
+@@ -1232,6 +1237,24 @@ const Img *get_texture(const TexEntry *e, const TexUnitState *up = nullptr, u32
+     }
+     const double t0 = log_timing ? now_ms() : 0;
+     const bool changed = m.tex && m.hash != ehash;
++    if (e->prompt && !changed && m.tex && m.req == want) {  // (another device's button prompts: the last one's are kept)
++        std::swap(m.tex, m.alt);
++        std::swap(m.rep, m.alt_rep);
++        std::swap(m.ul, m.alt_ul);
++        std::swap(m.bytes, m.alt_bytes);
++        m.src = m.mid = nullptr;
++        m.prev.clear();
++        if (m.tex && m.rep == rep_id) {
++            m.last_use = flush_no;
++            if (ul) *ul = m.ul;
++            return m.tex.get();
++        }
++        // (what is in m now is of the device before that: replaced below)
++    } else if (m.alt) {
++        (m.alt_rep ? pack_bytes : tf_bytes) -= m.alt_bytes;
++        m.alt = nullptr;
++        m.alt_rep = m.alt_bytes = 0;
++    }
+     if (changed) m.changes++;
+     m.last_use = flush_no;
+     u32 nl = 0;
+@@ -1262,6 +1285,7 @@ const Img *get_texture(const TexEntry *e, const TexUnitState *up = nullptr, u32
+             for (auto it = tex_cache.begin(); it != tex_cache.end();)
+                 if (&it->second != &m && it->second.rep && it->second.bytes && it->second.last_use + 120 < flush_no) {
+                     pack_bytes -= it->second.bytes;
++                    (it->second.alt_rep ? pack_bytes : tf_bytes) -= it->second.alt_bytes;
+                     it = tex_cache.erase(it);
+                     pack_dropped++;
+                 } else {
+@@ -1382,6 +1406,7 @@ const Img *get_texture(const TexEntry *e, const TexUnitState *up = nullptr, u32
+         for (auto it = tex_cache.begin(); it != tex_cache.end();)
+             if (it->second.bytes && !it->second.rep && it->second.last_use + 120 < flush_no) {
+                 tf_bytes -= it->second.bytes;
++                (it->second.alt_rep ? pack_bytes : tf_bytes) -= it->second.alt_bytes;
+                 it = tex_cache.erase(it);
+             } else {
+                 ++it;
+diff --git a/runtime/hud.cpp b/runtime/hud.cpp
+index a509a68..76c7697 100644
+--- a/runtime/hud.cpp
++++ b/runtime/hud.cpp
+@@ -10,6 +10,7 @@
+ #include <string>
+ #include <vector>
+ 
++#include "frontend.h"
+ #include "profile.h"
+ #include "text.h"
+ #include "gpu/texpack.h"
+@@ -313,7 +314,15 @@ void draw_images(SDL_Renderer *r, const SDL_FRect &top, const SDL_FRect &bottom,
+         const SDL_FRect &scr = im.bottom ? bottom : top;
+         if (scr.w <= 0 || !on[i]) continue;
+         const float k = scr.w / (im.bottom ? 320.0f : 400.0f);
+-        auto it = loaded.find(im.path);
++        // (a picture of a key: <name>.png has the US letter, <name><letter>.png what the keyboard's layout has there,
++        // <name>blank.png none, for a letter without a picture)
++        std::string path = im.path;
++        if (im.key) {
++            const std::string name = frontend_key_name(im.key);
++            if (const size_t e = path.rfind('.'); name != std::string(1, (char)(im.key + 32)) && e != std::string::npos)
++                path = path.substr(0, e) + (name.size() == 1 ? name : "blank") + path.substr(e);
++        }
++        auto it = loaded.find(path);
+         if (it == loaded.end()) {
+             Tex t;
+             std::vector<u32> px;
+@@ -322,17 +331,17 @@ void draw_images(SDL_Renderer *r, const SDL_FRect &top, const SDL_FRect &bottom,
+             // It keeps the picture's height: a longer word is drawn wider, as far as there is room, then smaller)
+             bool own = false;
+             const std::string sfx = profile::language_romfs_suffix();
+-            const size_t dot = im.path.rfind('.');
++            const size_t dot = path.rfind('.');
+             if (!sfx.empty() && dot != std::string::npos) {
+-                own = texpack::load_png(im.path.substr(0, dot) + "_" + sfx + im.path.substr(dot), px, w, h) && w > 0 && h > 0;
++                own = texpack::load_png(path.substr(0, dot) + "_" + sfx + path.substr(dot), px, w, h) && w > 0 && h > 0;
+                 if (own) {
+                     std::vector<u32> bpx;
+                     int bw = 0, bh = 0;
+-                    if (texpack::load_png(im.path, bpx, bw, bh) && bw > 0 && bh > 0)
++                    if (texpack::load_png(path, bpx, bw, bh) && bw > 0 && bh > 0)
+                         t.wide = ((float)w / h) / ((float)bw / bh);
+                 }
+             }
+-            if (own || (texpack::load_png(im.path, px, w, h) && w > 0 && h > 0)) {
++            if (own || (texpack::load_png(path, px, w, h) && w > 0 && h > 0)) {
+                 t.t = SDL_CreateTexture(r, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, w, h);
+                 if (t.t) {
+                     SDL_UpdateTexture(t.t, nullptr, px.data(), w * 4);
+@@ -341,9 +350,9 @@ void draw_images(SDL_Renderer *r, const SDL_FRect &top, const SDL_FRect &bottom,
+                 }
+                 t.w = (float)w, t.h = (float)h;
+             } else {
+-                LOG("[hud] cannot read %s\n", im.path.c_str());
++                LOG("[hud] cannot read %s\n", path.c_str());
+             }
+-            it = loaded.emplace(im.path, t).first;
++            it = loaded.emplace(path, t).first;
+         }
+         const Tex &t = it->second;
+         if (!t.t || t.w <= 0) continue;
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index 4377730..fe6d8ef 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -91,6 +91,14 @@
+ //       it is written as <text>. E.g. a default name the game stored in the save in the language it ran in then
+ //       ("Team A"), shown in the language it runs in now; a name the player typed is none of them and stays.
+ //       The texts are UTF-8 in the profile, at most <units> units each.
++//   msgword [always] <value> "<from>" "<to>" <id> [<id>]...
++//       One-screen rule. Words of the game's own messages that are not true in one-screen play ("touch screen").
++//       The value (u32) is the first word of the game's message file as it lies in memory ("jMSG"; a count at +8 and
++//       at +0x18 a table of ids, sorted, and offsets from there to zero-ended UTF-16 texts). In the message with
++//       that id (hex, 8 digits) <from> is written as <to>, which must not be longer (the text moves up to it): once
++//       after each load, in whatever language has those words; other languages and messages stay. The words are
++//       UTF-8 in the profile, "\n" is a line break. With "always" it is not a one-screen rule: it holds in the
++//       "Classic 3DS layout" too (words that are not true on a PC at all: the HOME button).
+ //   scale <function> <register> <offset> <count> <percent> [when <condition>]
+ //       As a thread dispatches to <function> (an indirect call, such as a virtual method), the <count> floats at
+ //       <register> (r0 to r12) + <offset> are multiplied by <percent> / 100, while the condition holds: e.g. the
+@@ -370,7 +378,8 @@
+ //
+ // The menu's "Classic 3DS layout" (from the next start; RECOMP_CLASSIC=0/1 wins) leaves the one-screen rules out
+ // (focus, pip, minimap, map, bind, hub, onescreen, piece, keygreen, keyblack, hidetex, image, uinode, uihide, uitext,
+-// uiwide, uipatch, startgate and the HUD's): the game shows its two screens as it made them. Its "uitop" rules then
++// uiwide, uipatch, startgate, msgword (but not "msgword always") and the HUD's): the game shows its two screens as it
++// made them. Its "uitop" rules then
+ // move nothing: their layouts stay on their own screen and are only followed, for the "uitop<n>" values that the
+ // other rules read (e.g. no autosave while a message box is up).
+ //
+@@ -504,6 +513,8 @@ std::map<std::string, std::pair<int, int>> keys;  // a character (UTF-8) or a na
+ std::vector<UnsavedMark> marks;
+ std::vector<SetRule> set_rules;
+ std::vector<Text16Rule> text16_rules;
++struct MsgWordRule { int value; std::vector<u16> from, to; std::vector<u32> ids; };
++std::vector<MsgWordRule> msgword_rules;
+ // "cheat": the entries, and what each writes (value -1: the Play Coins)
+ struct CheatWrite { int cheat; int value; s64 n; int from; int cond; };
+ std::vector<Cheat> cheat_list;
+@@ -1299,6 +1310,28 @@ int when(const std::vector<std::string> &t, size_t i, std::string &err) {
+     return parse_cond(t, i + 1, err);
+ }
+ 
++// a quoted UTF-8 text as UTF-16 units, zero padded to n (pad; false: not quoted, not UTF-8, empty or too long)
++static bool units16(const std::string &q, size_t n, std::vector<u16> &out, bool pad = true) {
++    out.clear();
++    if (q.size() < 3 || q.front() != '"' || q.back() != '"') return false;
++    for (size_t i = 1; i + 1 < q.size();) {
++        const unsigned char b = (unsigned char)q[i];
++        const int more = b < 0x80 ? 0 : (b & 0xE0) == 0xC0 ? 1 : (b & 0xF0) == 0xE0 ? 2 : -1;  // (the BMP)
++        if (more < 0 || i + more >= q.size() - 1) return false;
++        u32 c = more == 0 ? b : more == 1 ? b & 0x1F : b & 0x0F;
++        for (int k = 1; k <= more; k++) {
++            if (((unsigned char)q[i + k] & 0xC0) != 0x80) return false;
++            c = c << 6 | ((unsigned char)q[i + k] & 0x3F);
++        }
++        if (!c || (c >= 0xD800 && c <= 0xDFFF)) return false;
++        out.push_back((u16)c);
++        i += more + 1;
++    }
++    if (out.empty() || out.size() > n) return false;
++    if (pad) out.resize(n, 0);
++    return true;
++}
++
+ bool parse_line(const std::string &line, std::string &err) {
+     std::vector<std::string> t;
+     {
+@@ -1336,13 +1369,13 @@ bool parse_line(const std::string &line, std::string &err) {
+         t.erase(t.begin(), t.begin() + 2);
+     }
+     const std::string &d = t[0];
+-    {  // the one-screen rules: left out in the "Classic 3DS layout"
++    {  // the one-screen rules: left out in the "Classic 3DS layout" ("msgword always" is not one)
+         static const std::set<std::string> one_screen = {
+             "focus",  "pip",    "minimap", "map",    "bind",    "hub",       "onescreen", "piece",
+             "keygreen", "keyblack", "hidetex", "image", "uinode", "uihide", "uitext", "uiwide",
+-            "uipatch", "startgate", "hud", "counter", "pips",   "pick",      "show",      "button"};
++            "uipatch", "startgate", "msgword", "hud", "counter", "pips",   "pick",      "show",      "button"};
+         if (one_screen.count(d) || d == "uitop") one_screen_rules = true;
+-        if (classic_on && one_screen.count(d)) {
++        if (classic_on && one_screen.count(d) && !(d == "msgword" && t.size() > 1 && t[1] == "always")) {
+             classic_left_out++;
+             return true;
+         }
+@@ -1458,28 +1491,28 @@ bool parse_line(const std::string &line, std::string &err) {
+         set_rules.push_back({v, n, c});
+         return true;
+     }
+-    if (d == "text16") {  // "text16 <value> <units> "<text>" from "<other>"... [when <condition>]"
+-        // a quoted UTF-8 text as UTF-16 units, zero padded to n (false: not quoted, not UTF-8, empty or too long)
+-        auto units16 = [](const std::string &q, size_t n, std::vector<u16> &out) {
+-            out.clear();
+-            if (q.size() < 3 || q.front() != '"' || q.back() != '"') return false;
+-            for (size_t i = 1; i + 1 < q.size();) {
+-                const unsigned char b = (unsigned char)q[i];
+-                const int more = b < 0x80 ? 0 : (b & 0xE0) == 0xC0 ? 1 : (b & 0xF0) == 0xE0 ? 2 : -1;  // (the BMP)
+-                if (more < 0 || i + more >= q.size() - 1) return false;
+-                u32 c = more == 0 ? b : more == 1 ? b & 0x1F : b & 0x0F;
+-                for (int k = 1; k <= more; k++) {
+-                    if (((unsigned char)q[i + k] & 0xC0) != 0x80) return false;
+-                    c = c << 6 | ((unsigned char)q[i + k] & 0x3F);
+-                }
+-                if (!c || (c >= 0xD800 && c <= 0xDFFF)) return false;
+-                out.push_back((u16)c);
+-                i += more + 1;
+-            }
+-            if (out.empty() || out.size() > n) return false;
+-            out.resize(n, 0);
+-            return true;
++    if (d == "msgword") {  // "msgword <value> "<from>" "<to>" <id>..."
++        if (t.size() > 1 && t[1] == "always") t.erase(t.begin() + 1);  // (the "Classic 3DS layout" too)
++        MsgWordRule r;
++        auto words = [](std::string q, std::vector<u16> &out) {
++            for (size_t i; (i = q.find("\\n")) != std::string::npos;) q.replace(i, 2, "\n");
++            return units16(q, 128, out, false);
+         };
++        bool ok = t.size() >= 5 && (r.value = value_index(t[1])) >= 0 && values[r.value].type == 'I' && words(t[2], r.from) &&
++                  words(t[3], r.to) && r.to.size() <= r.from.size();
++        for (size_t i = 4; ok && i < t.size(); i++) {
++            char *end = nullptr;
++            r.ids.push_back((u32)strtoul(t[i].c_str(), &end, 16));
++            ok = t[i].size() == 8 && !*end;
++        }
++        if (!ok) {
++            err = "expected 'msgword [always] <u32 value> \"<from>\" \"<to, not longer>\" <8 hex digits>...'";
++            return false;
++        }
++        msgword_rules.push_back(r);
++        return true;
++    }
++    if (d == "text16") {  // "text16 <value> <units> "<text>" from "<other>"... [when <condition>]"
+         Text16Rule r;
+         s64 n = 0;
+         const char *usage = "expected 'text16 <u16 value> <units 1-64> \"<text>\" from \"<other>\"... [when <condition>]'";
+@@ -1685,6 +1718,11 @@ bool parse_line(const std::string &line, std::string &err) {
+         return true;
+     }
+     if (d == "image") {
++        char key = 0;  // "image <file.png> key <letter> at ..."
++        if (t.size() > 3 && t[2] == "key" && t[3].size() == 1 && t[3][0] >= 'A' && t[3][0] <= 'Z') {
++            key = t[3][0];
++            t.erase(t.begin() + 2, t.begin() + 4);
++        }
+         size_t n = t.size();
+         for (size_t i = 6; i < t.size(); i++)
+             if (t[i] == "when") {
+@@ -1693,11 +1731,12 @@ bool parse_line(const std::string &line, std::string &err) {
+             }
+         const bool bottom = n == 7 && t[6] == "bottom";
+         if ((n != 6 && !bottom) || t[2] != "at" || t[1].find("..") != std::string::npos) {
+-            err = "expected 'image <file.png> at <x> <y> <width> [bottom] [when <condition>]'";
++            err = "expected 'image <file.png> [key <letter>] at <x> <y> <width> [bottom] [when <condition>]'";
+             return false;
+         }
+         Image im{profile_dir + "/" + t[1], (float)atof(t[3].c_str()), (float)atof(t[4].c_str()), (float)atof(t[5].c_str())};
+         im.bottom = bottom;
++        im.key = key;
+         if (n < t.size() && (im.cond = when(t, n, err)) < 0) return false;
+         image_rules.push_back(im);
+         return true;
+@@ -3518,6 +3557,42 @@ void ui_top_show(u32 root, bool show, bool root_own = true) {
+     }
+ }
+ 
++// "msgword": looked for again now and then, as the game may load the file again (another language) or a quick load
++// put it back
++static void apply_msgwords() {
++    static u32 tick;
++    if (msgword_rules.empty() || tick++ % 30) return;
++    for (const MsgWordRule &r : msgword_rules) {
++        const Value &v = values[r.value];
++        if (!v.ok || (u32)v.v != 0x47534D6A || !kernel::guest_readable(v.at, 0x18)) continue;  // "jMSG"
++        const u32 size = r32(v.at + 4), n = r32(v.at + 8), table = v.at + 0x18;
++        if (size > 0x1000000 || n > size / 8 || size < 0x18 + n * 8 || !kernel::guest_readable(v.at, size)) continue;
++        for (u32 id : r.ids) {
++            u32 lo = 0, hi = n;
++            while (lo < hi) {
++                const u32 mid = (lo + hi) / 2;
++                if (r32(table + mid * 8) < id) lo = mid + 1;
++                else hi = mid;
++            }
++            if (lo >= n || r32(table + lo * 8) != id) continue;
++            const u32 off = r32(table + lo * 8 + 4);
++            if (off & 1 || off >= size - 0x18) continue;
++            u16 *text = (u16 *)(g_mem + table + off);
++            const size_t room = (size - 0x18 - off) / 2;
++            size_t len = 0;
++            while (len < room && text[len]) len++;
++            if (len >= room) continue;  // (no end: not a text)
++            u16 *at = std::search(text, text + len, r.from.begin(), r.from.end());
++            if (at == text + len) continue;
++            std::copy(r.to.begin(), r.to.end(), at);
++            u16 *rest = std::copy(at + r.from.size(), text + len, at + r.to.size());
++            std::fill(rest, text + len, (u16)0);
++            static int logged;
++            if (logged++ < 32) LOG("[profile] msgword: message %08x reworded\n", id);
++        }
++    }
++}
++
+ void update() {
+     if (!is_loaded) return;
+     for (auto &v : values) read_value(v);
+@@ -3527,6 +3602,7 @@ void update() {
+         if (!v.ok || v.v == r.n || !cond(r.cond)) continue;
+         write_value(v, r.n);
+     }
++    apply_msgwords();
+     for (const Text16Rule &r : text16_rules) {  // "text16": one of the other texts there is written as the rule's
+         const Value &v = values[r.value];
+         if (!v.ok || !cond(r.cond) || !kernel::guest_readable(v.at, r.units * 2)) continue;
+diff --git a/runtime/profile.h b/runtime/profile.h
+index 5160349..5b042de 100644
+--- a/runtime/profile.h
++++ b/runtime/profile.h
+@@ -209,6 +209,7 @@ struct Image {
+     float x, y, w;         // where on the top screen's 400x240, and how wide (its height follows)
+     int cond = -1;
+     bool bottom = false;   // over the bottom screen instead (its 320x240)
++    char key = 0;          // it shows the key with this US letter (another layout's letter there: another picture)
+ };
+ const std::vector<Image> &images();
+ u32 autopress_buttons();               // "autopress": the 3DS buttons pressed for the player this frame

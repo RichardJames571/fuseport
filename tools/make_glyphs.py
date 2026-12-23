@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Draws the button prompt images for controllers other than the 3DS's own buttons.
+"""Draws the button prompt images for the devices whose buttons are not named as the 3DS's: controllers and the keyboard.
 
-The port shows these in place of the game's own L / R / X ... icons when a gamepad of that kind is connected
-(profiles/<title id>/glyphs/<kind>/). Everything here is drawn from scratch: shapes and a free font. No game
-image is read. File names carry the hash a texture dump gives the icon they stand in for.
+The port shows these in place of the game's own L / R / X ... icons (in its sentences too, which name buttons only by
+these icons) while a gamepad of that kind, or the keyboard, is in use (profiles/<title id>/glyphs/<kind>/). Everything here is
+drawn from scratch: shapes and a free font. No game image is read. File names carry the hash a texture dump gives the icon they stand in for.
 
 Usage: tools/make_glyphs.py [font.ttf]
 """
@@ -23,6 +23,7 @@ ICONS = {
     "tex1_32x32_D9402A2DA834BE24_4": ("smallkey", (0, 0, 17, 17), "R"),
     "tex1_16x16_C36153D1AE809AEB_13": ("round", (0, 0, 16, 16), "X"),
     "tex1_32x32_81436203D44AA251_4": ("disc", (0, 2, 28, 30), "B"),    # the game's "back" arrow
+    "tex1_32x32_17D994CCFF028EB6_4": ("blank", (0, 0, 0, 0), "B"),  # the little ball behind it: its red shadow stuck out
     # character creation (and other menus): the shoulder keys, X, the hexagon A and the START box
     "tex1_32x32_280ED49F58304F20_4": ("smallkey", (0, 0, 17, 17), "L"),
     "tex1_32x32_2E9E2BFDA625F156_4": ("smallkey", (0, 0, 17, 17), "R"),
@@ -61,6 +62,10 @@ PATCHES = {
         ("smallkey", (257, 179, 26, 26), "R"),
     ],
 }
+# (the same HUD pictures with another language's words: French, Spanish, Italian; the German game has the English ones)
+for other in ("366AB329E619F028", "89ADC3B1225A72C5", "96D6D176A3E9679B"):
+    PATCHES["tex1_512x256_%s_0" % other] = PATCHES["tex1_512x256_6CAACFB5890D0BA3_0"]
+DARK = {"tex1_64x16_AA1B7557F7A64328_13"}  # (START while it cannot be pressed)
 PATCH_UP = 8  # patches go over a pack's image too, which can be larger than UP times the game's
 
 # face button colours (the disc style)
@@ -73,7 +78,31 @@ LABELS = {
              "DPAD": ""},
     "playstation": {"R": "R2", "L": "L2", "X": "triangle", "Y": "square", "A": "cross", "B": "circle",
                     "START": "OPTIONS", "STICK": "L", "DPAD": ""},
+    # (a Nintendo pad has the 3DS's own buttons, played as on a 3DS: only START has another name, the game's icons
+    # stay for the rest)
+    "nintendo": {"START": "+"},
+    # the runtime's keys (frontend.cpp, poll_input_devices), each drawn as a key cap. The runtime reads them by their
+    # place on the keyboard; the letter there depends on the keyboard's layout: KEYS
+    "keyboard": {"START": "Enter", "STICK": "ARROWS"},
 }
+# the keys with letters: 3DS button -> what its key can have, by the keyboard's layout: any letter, and the other
+# characters some layouts have there (Dvorak ' , ; the French bepo's accents, the Turkish F's o). Each goes into its own
+# folder, keyboard/<button>_<letter> (another character: its code, u00e9), and the runtime takes the one the layout says
+# (frontend.cpp, key_name); one without a folder leaves the game's own icon.
+KEYS = {b: list("ABCDEFGHIJKLMNOPQRSTUVWXYZ") + list(more) for b, more in
+        (("A", "\u00d6"), ("B", ";\u00c0"), ("X", ""), ("Y", ""), ("L", "'"), ("R", ",\u00c9"))}
+# (up, left, down, right: US and the like, Dvorak, Colemak, Workman, bepo, Turkish F)
+KEYS["DPAD"] = ["IJKL", "CHTN", "UNEI", "UNEO", "DTSR", "NKML"]
+
+
+def key_name(k):
+    return "".join(c.lower() if "A" <= c <= "Z" else "u%04x" % ord(c.lower()) for c in k)
+
+
+def save(im, path, small):  # small: with a palette of 64 colours, a third of the file (there are many of them)
+    if small:
+        im = im.quantize(64, method=Image.Quantize.FASTOCTREE, kmeans=4, dither=Image.Dither.NONE)
+    im.save(path, optimize=small)
 
 
 def fit_text(d, box, s, fill, max_h):
@@ -109,6 +138,8 @@ def draw(style, box, label, tw, th, up=UP):
     x0, y0, x1, y1 = [int(v * k) for v in box]
     w, h = x1 - x0, y1 - y0
     is_shape = label in ("triangle", "square", "circle", "cross")
+    if style == "blank":  # nothing: a piece of the game's that would show behind an icon of ours
+        return Image.new("RGBA", (tw, th), (0, 0, 0, 0))
     if style == "key":  # white frame, dark face
         d.rounded_rectangle([x0, y0, x1 - 1, y1 - 1], radius=h * 0.16, fill=(255, 255, 255, 255))
         m = h * 0.10
@@ -116,6 +147,34 @@ def draw(style, box, label, tw, th, up=UP):
         wide = len(label) > 1  # two letters (LB, R1): use the face's full width, they read small otherwise
         inner = (x0 + m * (1.3 if wide else 2.0), y0 + m * (1.8 if wide else 2.2), x1 - m * (1.3 if wide else 2.0), y1 - m * (1.8 if wide else 2.2))
         fit_text(d, inner, label, (255, 255, 255, 255), h * (0.7 if wide else 0.62))
+    elif style in ("cap", "dimcap"):  # a keyboard's key: dark rim, white frame, dark face; greys while it does nothing
+        white, face = ((255, 255, 255, 255), (60, 62, 70, 255)) if style == "cap" else ((150, 150, 150, 255), (52, 52, 52, 255))
+
+        def cap(x0, y0, x1, y1, rim, frame):
+            c = min(x1 - x0, y1 - y0)
+            d.rounded_rectangle([x0, y0, x1 - 1, y1 - 1], radius=c * 0.2, fill=(20, 20, 20, 255))
+            d.rounded_rectangle([x0 + rim, y0 + rim, x1 - 1 - rim, y1 - 1 - rim], radius=c * 0.17, fill=white)
+            m = rim + frame
+            d.rounded_rectangle([x0 + m, y0 + m, x1 - 1 - m, y1 - 1 - m], radius=c * 0.1, fill=face)
+        if label == "ARROWS" or label in KEYS["DPAD"]:  # four keys: one over three
+            kw, kh = w / 3, min(h / 2, w / 3 * 1.35)
+            top = y0 + (h - 2 * kh) / 2
+            for i, (cx, cy) in enumerate(((1, 0), (0, 1), (1, 1), (2, 1))):  # up, left, down, right
+                a, b = x0 + cx * kw, top + cy * kh
+                cap(a, b, a + kw, b + kh, kw * 0.05, kw * 0.07)
+                mx, my, r = a + kw / 2, b + kh / 2, kw * 0.27
+                if label != "ARROWS":
+                    fit_text(d, (a + kw * 0.15, b + kh * 0.15, a + kw * 0.85, b + kh * 0.85), label[i], white, kh * 0.62)
+                else:
+                    dx, dy = ((0, -1), (-1, 0), (0, 1), (1, 0))[i]
+                    d.polygon([(mx + dx * r, my + dy * r), (mx - dx * r * 0.7 - dy * r, my - dy * r * 0.7 - dx * r),
+                               (mx - dx * r * 0.7 + dy * r, my - dy * r * 0.7 + dx * r)], fill=white)
+        else:
+            if len(label) == 1 and w > h * 1.2:  # (one letter in a wide box: a square key in its middle)
+                x0, x1 = x0 + (w - h) // 2, x0 + (w + h) // 2
+            cap(x0, y0, x1, y1, h * 0.05, h * 0.08)
+            m = h * (0.2 if len(label) == 1 else 0.17)
+            fit_text(d, (x0 + m, y0 + m, x1 - m, y1 - m), label, white, h * 0.72)
     elif style == "smallkey":  # dark rim, light frame, grey face
         d.rounded_rectangle([x0, y0, x1 - 1, y1 - 1], radius=h * 0.16, fill=(0, 0, 0, 255))
         m = h * 0.07
@@ -175,7 +234,7 @@ def draw(style, box, label, tw, th, up=UP):
         m = h * 0.1
         d.rectangle([x0 + m, y0 + m, x1 - 1 - m, y1 - 1 - m], fill=(120, 120, 120, 255))
         inner = (x0 + w * 0.06, y0 + h * 0.2, x1 - w * 0.06, y1 - h * 0.2)
-        fit_text(d, inner, label, (245, 245, 245, 255), h * 0.62)
+        fit_text(d, inner, label, (245, 245, 245, 255), h * (1.2 if label == "+" else 0.62))
     elif style == "hex":  # a pink hexagon, a dark label
         m = h * 0.06
         pts = [(x0 + w * 0.22, y0 + m), (x1 - w * 0.22, y0 + m), (x1 - m, (y0 + y1) / 2), (x1 - w * 0.22, y1 - m),
@@ -194,7 +253,7 @@ def draw(style, box, label, tw, th, up=UP):
         m = h * 0.08
         d.rectangle([x0 + m, y0 + m, x1 - 1 - m, y1 - 1 - m], fill=(255, 128, 0, 255))
         inner = (x0 + w * 0.08, y0 + h * 0.2, x1 - w * 0.08, y1 - h * 0.2)
-        fit_text(d, inner, label, (30, 20, 10, 255), h * 0.62)
+        fit_text(d, inner, label, (30, 20, 10, 255), h * (1.2 if label == "+" else 0.62))
     else:  # round: a dark blue disc
         d.ellipse([x0, y0, x1 - 1, y1 - 1], fill=(0, 64, 113, 255))
         m = h * 0.24
@@ -207,21 +266,44 @@ def draw(style, box, label, tw, th, up=UP):
 
 
 def main():
-    for kind, labels in LABELS.items():
+    sets = list(LABELS.items()) + [("keyboard/%s_%s" % (b.lower(), key_name(k)), {b: k}) for b, ks in KEYS.items() for k in ks]
+    # the folders hold only what this script draws: pictures left from an icon taken off the lists above would still
+    # replace the game's texture, so they go first (and the letter folders that are not drawn any more, whole)
+    for kind in LABELS:
         os.makedirs(os.path.join(OUT, kind), exist_ok=True)
-        # the folder holds only what this script draws: pictures left from an icon taken off the lists above would
-        # still replace the game's texture, so they go first
+    for kind in [k for k in LABELS] + ["keyboard/" + d for d in sorted(os.listdir(os.path.join(OUT, "keyboard")))
+                                       if os.path.isdir(os.path.join(OUT, "keyboard", d))]:
         for f in os.listdir(os.path.join(OUT, kind)):
             if f.endswith(".png"):
                 os.remove(os.path.join(OUT, kind, f))
+        if kind not in dict(sets) and not os.listdir(os.path.join(OUT, kind)):
+            os.rmdir(os.path.join(OUT, kind))
+    for kind, labels in sets:
+        os.makedirs(os.path.join(OUT, kind), exist_ok=True)
+        letter = kind.startswith("keyboard/")
         for name, (style, box, button) in ICONS.items():
+            if button not in labels:
+                continue
+            if kind.startswith("keyboard") and style != "blank":
+                style = "dimcap" if style == "dimdisc" or name in DARK else "cap"
             tw, th = [int(v) for v in name.split("_")[1].split("x")]
-            draw(style, box, labels[button], tw, th).save(os.path.join(OUT, kind, name + ".png"))
-        for name, items in PATCHES.items():
+            save(draw(style, box, labels[button], tw, th), os.path.join(OUT, kind, name + ".png"), letter)
+        patches = PATCHES
+        if letter:  # (one file for the HUD pictures of all the languages, "+": see same.txt)
+            hud = list(PATCHES)
+            assert all(PATCHES[n] is PATCHES[hud[0]] for n in hud)
+            patches = {hud[0].replace("_0", "+_0") if hud[0].endswith("_0") else hud[0]: PATCHES[hud[0]]}
+        for name, items in patches.items():
             for style, (x, y, w, h), button, *inset in items:
+                if button not in labels:
+                    continue
+                if letter:
+                    style = "cap"
                 l, t, r, b = inset[0] if inset else (0, 0, 0, 0)  # (the game shows a little less than the box)
                 img = draw(style, (l, t, w - r, h - b), labels[button], w, h, PATCH_UP)
-                img.save(os.path.join(OUT, kind, "%s@%d,%d,%d,%d.png" % (name, x, y, w, h)))
+                save(img, os.path.join(OUT, kind, "%s@%d,%d,%d,%d.png" % (name, x, y, w, h)), letter)
+    with open(os.path.join(OUT, "same.txt"), "w", newline="\n") as f:  # (the textures a picture "<hash>+" is for)
+        f.write(" ".join(n.split("_")[2] for n in PATCHES) + "\n")
     print("glyphs written to", os.path.normpath(OUT))
 
 

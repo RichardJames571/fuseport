@@ -1,0 +1,471 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index 038916b..8766be9 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -551,13 +551,14 @@ static int shown_layout() { return window2 ? 1 : layout; }
+ static int scale_mode = -1;
+ constexpr int kMaxAutoScale = 6;  // (higher ones, where the device takes them, are the player's choice)
+ 
+-// Widescreen (the "Top screen only" layout, in a window at least 16:9 wide): that layout's canvas made as wide as the window (16:9 to 1.82:1), and the GPU told to squeeze the top screen's draws by as much (gpu::wide_k). RECOMP_WIDE=<aspect x 1000>
++// Widescreen (the "Top screen only" layout, in a window at least 16:9 wide): that layout's canvas made as wide as the window (16:9 to 1.82:1), and the GPU told to squeeze the top screen's draws by as much (gpu::wide_want). RECOMP_WIDE=<aspect x 1000>
+ // (tests): that shape whatever the window's and the setting.
+ static float wide_k = 1;  // 400 / the top screen's width on the canvas
+-// (the factor the top screen's picture now shown was drawn with: the GPU takes a new factor over only at a frame's
+-// end, and while the game is paused under the menu no new picture comes, so the canvas follows the picture, never the
++// (the factor the top screen's picture now shown was drawn with: the GPU takes a new factor over only between
++// two frames, and while the game is paused under the menu no new picture comes, so the canvas follows the picture, never the
+ // setting: a picture is never shown stretched, nor squeezed, when the setting or the window changes)
+ static float top_pic_k = 1;
++static float hi_top_k = 1;  // (the same for the image last uploaded, which can be ahead of the picture shown: smooth motion)
+ static void apply_layout();
+ static void update_wide() {
+     static const char *we = getenv("RECOMP_WIDE");
+@@ -573,8 +574,7 @@ static void update_wide() {
+             aspect = std::clamp((float)ww / wh, 16 / 9.0f, 1.82f);
+     }
+     const float want = 400.0f / std::max(400, (int)lroundf(240 * aspect));  // (what the next frames are drawn with)
+-    gpu::wide_k.store(want, std::memory_order_relaxed);
+-    gpu::wide_out.store(profile::set_wide(want < 1 ? 200 / want - 200 : 0), std::memory_order_relaxed);  // (the strip on each side, in the screen's 400)
++    gpu::wide_want(want, profile::set_wide(want < 1 ? 200 / want - 200 : 0));  // (the strip on each side, in the screen's 400)
+     profile::set_runtime("wide", want < 1);  // (for the profile: pieces put back at the screen's edges)
+     // the canvas: as wide as the picture shown was drawn for (only in this layout; a picture drawn for it shown in
+     // another one for a moment keeps the 5:3 canvas there)
+@@ -1244,7 +1244,7 @@ static void sample_points(int screen, const u32 *img, int w, int h, int pitch) {
+     for (const Px &q : px[screen]) {
+         // (widescreen: the top screen's picture is squeezed toward its middle, and the pieces by its edges are
+         // moved out by the strip's width before that: a point of such a piece is where the piece is)
+-        const int x = screen == 0 && wide_k < 1 ? std::clamp((int)lroundf(200 + (q.x + q.side * (200 / wide_k - 200) - 200) * wide_k), 0, 399) : q.x;
++        const int x = screen == 0 && hi_top_k < 1 ? std::clamp((int)lroundf(200 + (q.x + q.side * (200 / hi_top_k - 200) - 200) * hi_top_k), 0, 399) : q.x;
+         const u32 c = img[(size_t)(q.y * h / 240) * pitch + x * w / W];
+         profile::set_runtime(q.flag, (c >> 24) > 32 || (c >> 24) == 1 ? (c & 255) << 16 | (c & 0xFF00) | (c >> 16 & 255) : 0x1000000);  // (transparent)
+     }
+@@ -1337,7 +1337,7 @@ static SDL_Texture *upload_screen(SDL_Renderer *r, int screen, ScreenTex &hires,
+     const u32 fb = f.valid ? mem::vaddr_to_paddr(f.addr_left) : 0;
+     const u64 ver = !fb ? 0 : gpu::use_display_image(fb, f.stride, screen ? 320 : 400, hires.tex ? shown[screen] : 0, [&](const gpu::ScreenImage &si) {
+         int pitch = si.pitch;
+-        if (screen == 0) top_pic_k = si.wide_k;  // (widescreen: the factor this picture was drawn with)
++        if (screen == 0) hi_top_k = si.wide_k;  // (widescreen: the factor this picture was drawn with)
+         if (screen == 0) sample_points(0, si.px, si.w, si.h, pitch);
+         const u32 *img = screen == 1 ? bottom_stats(si.px, si.w, si.h, pitch) : si.px;
+         if (!img) return;  // (keeps the texture as it is)
+@@ -1394,7 +1394,7 @@ static SDL_Texture *upload_screen(SDL_Renderer *r, int screen, ScreenTex &hires,
+         last_sum[screen] = 0;
+         return hires.tex;
+     }
+-    if (screen == 0) top_pic_k = gpu::wide_k_frame.load(std::memory_order_relaxed);  // (a picture from guest memory: as the last frame was drawn)
++    if (screen == 0) hi_top_k = gpu::wide_k_frame.load(std::memory_order_relaxed);  // (a picture from guest memory: as the last frame was drawn)
+     convert_fb(f, width, buf);
+     if (ticker_on) {
+         u64 sum = 1469598103934665603ull;
+@@ -1413,6 +1413,7 @@ static SDL_Texture *upload_screen(SDL_Renderer *r, int screen, ScreenTex &hires,
+ // the GPU backend fills with each new frame's pictures (the in-between ones, then the frame itself).
+ static ScreenTex fg_tex[2][8];
+ static int fg_tex_n;  // textures per set (0: none)
++static float fg_set_k[2] = {1, 1};  // the widescreen factor each set's pictures were drawn with
+ static SDL_Texture *fg_last_top;  // the picture last shown from them (null: none, or they are gone)
+ static int fg_backoff;  // pictures per frame taken off because the GPU could not keep up (fg_tick)
+ static std::chrono::steady_clock::time_point fg_backoff_at;  // when the last one was (tried again five minutes later)
+@@ -1497,8 +1498,9 @@ static int fg_picture(int idx, u64 have, SDL_Texture **tex, u64 *key = nullptr,
+     const u32 fb = f.valid ? mem::vaddr_to_paddr(f.addr_left) : 0;
+     if (!fb) return 0;
+     int set = 0;
+-    const int r = gpu::gen_picture(fb, f.stride, 400, have, idx, &set, key);
+-    if (r == 2) *tex = fg_tex[set & 1][idx].tex;
++    float wide = 1;
++    const int r = gpu::gen_picture(fb, f.stride, 400, have, idx, &set, key, &wide);
++    if (r == 2) *tex = fg_tex[set & 1][idx].tex, fg_set_k[set & 1] = wide;
+     if (r == 4 && last_set) *last_set = set & 1;  // (4: the set written last)
+     return r;
+ }
+@@ -2080,6 +2082,7 @@ static int present(int gen = -1, SDL_Texture *top_over = nullptr, bool fresh = t
+     if (gen >= 0) {
+         if (window2 || !last_bottom) return 0;
+         if (const int r = fg_picture(gen, 0, &t_top); r != 2) return r;
++        if (fg_set_k[fg_set_of(t_top)] != top_pic_k) return 1;  // (widescreen just switched: the canvas is the other shape's)
+         t_bottom = last_bottom;
+         fg_last_top = t_top;
+         fg_presented++;
+@@ -2142,6 +2145,8 @@ static int present(int gen = -1, SDL_Texture *top_over = nullptr, bool fresh = t
+     if (gen == -1) {  // (top_over, frame generation: an in-between picture is due with this present, not the frame yet)
+         if (top_over) t_top = top_over;
+         fg_last_top = t_top != hi_top.tex && t_top != tex_top ? t_top : nullptr;
++        const int set = fg_set_of(t_top);  // (the canvas follows the picture shown now: update_wide)
++        top_pic_k = set < 0 ? hi_top_k : fg_set_k[set];
+     }
+     if (window2) {
+         SDL_SetRenderDrawColor(renderer2, 0, 0, 0, 255);
+@@ -2270,7 +2275,10 @@ static int present(int gen = -1, SDL_Texture *top_over = nullptr, bool fresh = t
+             SDL_SetTextureAlphaModFloat(t, pl.alpha);
+         }
+         set_filter(t, d.w * f, t->w);
+-        SDL_RenderTexture(renderer, t, nullptr, &d);
++        // (a widescreen picture still shown as the layout changes to one that has the 5:3 screen: its middle)
++        const float mid = screen == 0 && wide_k == 1 && top_pic_k < 1 ? top_pic_k : 1;
++        const SDL_FRect src{t->w * (1 - mid) / 2, 0, t->w * mid, (float)t->h};
++        SDL_RenderTexture(renderer, t, mid < 1 ? &src : nullptr, &d);
+         if (corner) SDL_SetTextureAlphaModFloat(t, 1);
+     };
+     if (pl.panel) {
+diff --git a/runtime/gpu/gpu.cpp b/runtime/gpu/gpu.cpp
+index 2814008..ac63453 100644
+--- a/runtime/gpu/gpu.cpp
++++ b/runtime/gpu/gpu.cpp
+@@ -18,16 +18,47 @@ std::atomic<u64> g_frame{1};
+ std::atomic<bool> skip_post{false};
+ std::atomic<bool> key_green{false};
+ std::atomic<bool> key_green_strict{false};
+-std::atomic<float> wide_k{1.0f};
+-std::atomic<float> wide_out{0};
+-std::atomic<float> wide_k_drawn{1.0f}, wide_out_drawn{0}, wide_k_frame{1.0f};
++std::atomic<float> wide_k_drawn{1.0f}, wide_out_drawn{0}, wide_k_frame{1.0f}, wide_out_layout{0};
+ std::atomic<bool> wide_ok{false};
+-// (GX thread, as a top-screen frame's display transfer starts, its draws all flushed: the next frame is drawn with
+-// what the frontend wants now)
+-void wide_latch() {
++struct WidePair {
++    float k = 1, out = 0;
++    bool operator==(const WidePair &o) const { return k == o.k && out == o.out; }
++};
++static std::mutex wide_m;                           // (the ones below)
++static WidePair wide_wanted, wide_laid, wide_sent;  // the frontend's; the frame's being laid out; the last one queued
++static std::atomic<int> wide_idle{0};               // top-screen frames ended since one laid out was last queued
++static thread_local bool wide_laying;               // this game thread laid out a frame and has not queued it yet
++void wide_want(float k, float out) {
++    std::lock_guard<std::mutex> lk(wide_m);
++    wide_wanted = {k, out};
++}
++void wide_layout() { wide_laying = true; }
++bool wide_submit(float &k, float &out) {
++    if (!wide_laying) return false;
++    wide_laying = false;
++    // (here, not in wide_layout: were the lists ever queued by another thread than the one that lays out, wide_frame_end
++    // would still take a new pair over)
++    wide_idle.store(0, std::memory_order_relaxed);
++    std::lock_guard<std::mutex> lk(wide_m);
++    const bool changed = !(wide_laid == wide_sent);
++    wide_sent = wide_laid;
++    k = wide_sent.k, out = wide_sent.out;
++    wide_laid = wide_wanted;
++    wide_out_layout.store(wide_laid.out, std::memory_order_relaxed);
++    return changed;
++}
++void wide_take(float k, float out) {
++    wide_k_drawn.store(k, std::memory_order_relaxed);
++    wide_out_drawn.store(out, std::memory_order_relaxed);
++}
++void wide_frame_end() {
+     wide_k_frame.store(wide_k_drawn.load(std::memory_order_relaxed), std::memory_order_relaxed);
+-    wide_k_drawn.store(wide_k.load(std::memory_order_relaxed), std::memory_order_relaxed);
+-    wide_out_drawn.store(wide_out.load(std::memory_order_relaxed), std::memory_order_relaxed);
++    if (wide_idle.fetch_add(1, std::memory_order_relaxed) < 8) return;
++    // (nothing is laid out and queued now, as in a video or while loading, or the profile has no hooks: taken over here)
++    std::lock_guard<std::mutex> lk(wide_m);
++    wide_laid = wide_sent = wide_wanted;
++    wide_out_layout.store(wide_laid.out, std::memory_order_relaxed);
++    wide_take(wide_laid.k, wide_laid.out);
+ }
+ std::atomic<bool> key_black{false};
+ void vblank() { g_frame.fetch_add(1, std::memory_order_relaxed); }
+diff --git a/runtime/gpu/hw.cpp b/runtime/gpu/hw.cpp
+index 9b19f81..43de6c7 100644
+--- a/runtime/gpu/hw.cpp
++++ b/runtime/gpu/hw.cpp
+@@ -67,8 +67,8 @@ bool get_display_image_for(u32 fb_paddr, u32 stride, u32 lines, const u32 **rgba
+ u64 use_display_image(u32 fb_paddr, u32 stride, u32 lines, u64 have, const std::function<void(const ScreenImage &)> &fn) {
+     return g_hw ? g_hw->use_display_image(fb_paddr, stride, lines, have, fn) : 0;
+ }
+-int gen_picture(u32 fb_paddr, u32 stride, u32 lines, u64 have, int idx, int *set, u64 *key) {
+-    return g_hw && g_hw->gen_picture ? g_hw->gen_picture(fb_paddr, stride, lines, have, idx, set, key) : 0;
++int gen_picture(u32 fb_paddr, u32 stride, u32 lines, u64 have, int idx, int *set, u64 *key, float *wide) {
++    return g_hw && g_hw->gen_picture ? g_hw->gen_picture(fb_paddr, stride, lines, have, idx, set, key, wide) : 0;
+ }
+ void fg_set_images(const u64 *images, int n, int w, int h) {
+     if (g_hw && g_hw->fg_set_images) g_hw->fg_set_images(images, n, w, h);
+diff --git a/runtime/gpu/hwshared.cpp b/runtime/gpu/hwshared.cpp
+index 87b8cd1..9bf017c 100644
+--- a/runtime/gpu/hwshared.cpp
++++ b/runtime/gpu/hwshared.cpp
+@@ -14,7 +14,7 @@
+ namespace gpu {
+ 
+ float wide_squeeze(const DrawState &ds) {
+-    const float k = wide_k_drawn.load(std::memory_order_relaxed);  // (one factor per frame: wide_latch)
++    const float k = wide_k_drawn.load(std::memory_order_relaxed);  // (one factor per frame: wide_take)
+     // The top screen's draws: its own viewport (240x400), and the 256x512 one the game draws the field's and battles'
+     // 3D scene with (a whole 256x512 target of its own, the view squeezed into it, then copied to the screen by one
+     // rectangle across it): squeezed there, that copy shows the wider view.
+@@ -31,7 +31,7 @@ s32 wide_edge(s32 y, float k, u32 scale, bool span, s32 len) {
+ }
+ 
+ // Both edges of a scissor rectangle. One that lies by one edge of the screen may be that of a piece the profile
+-// moved out by the strip (wide_out, in the screen's 400; a list with its scroll bar): the game's scissor does not
++// moved out by the strip (wide_out_drawn, in the screen's 400; a list with its scroll bar): the game's scissor does not
+ // follow that step, so its outer edge is put the strip further out, and it holds the piece where it is drawn.
+ static void wide_edges(s32 &y1, s32 &y2, float k, u32 scale, const DrawState &ds) {
+     const s32 len = (s32)lroundf(ds.vp_hh * 2);
+diff --git a/runtime/gpu/hwshared.h b/runtime/gpu/hwshared.h
+index 078bf77..b4ff333 100644
+--- a/runtime/gpu/hwshared.h
++++ b/runtime/gpu/hwshared.h
+@@ -37,7 +37,7 @@ void fill_uniforms(Uni &u, const DrawState &ds, const RTConfig &rt, u32 scale);
+ 
+ // The scissor rectangle of a draw, in scaled pixels with y down: x, y, width, height. False: the draw covers nothing.
+ bool scissor_rect(const DrawState &ds, const RTConfig &rt, u32 scale, u32 out[4]);
+-// Widescreen (gpu::wide_k): the factor a draw is squeezed by along the screen's long side, which is y here (1: not
++// Widescreen (gpu::wide_k_drawn): the factor a draw is squeezed by along the screen's long side, which is y here (1: not
+ // squeezed; only draws whose viewport is the whole top screen, or the whole 256x512 target the game draws that
+ // screen's 3D scene in, are), and where a scissor edge goes then (edges at the viewport's own edges stay there; len:
+ // its length)
+diff --git a/runtime/gpu/pica.h b/runtime/gpu/pica.h
+index 70646a5..f33b6a6 100644
+--- a/runtime/gpu/pica.h
++++ b/runtime/gpu/pica.h
+@@ -554,7 +554,7 @@ struct HwBackend {
+     u64 (*use_display_image)(u32 fb_paddr, u32 stride, u32 lines, u64 have, const std::function<void(const ScreenImage &)> &fn);
+     bool (*get_display_image)(int screen, const u32 **rgba, int *w, int *h);
+     // frame generation (may be null): see gpu_iface.h
+-    int (*gen_picture)(u32 fb_paddr, u32 stride, u32 lines, u64 have, int idx, int *set, u64 *key);
++    int (*gen_picture)(u32 fb_paddr, u32 stride, u32 lines, u64 have, int idx, int *set, u64 *key, float *wide);
+     void (*fg_set_images)(const u64 *images, int n, int w, int h);
+     void (*set_scale)(int s);
+     int (*scale)();
+diff --git a/runtime/gpu/transfer.cpp b/runtime/gpu/transfer.cpp
+index 937c3cb..696f46a 100644
+--- a/runtime/gpu/transfer.cpp
++++ b/runtime/gpu/transfer.cpp
+@@ -213,7 +213,7 @@ void display_transfer(u32 in_paddr, u32 out_paddr, u32 in_dims, u32 out_dims, u3
+     raster_flush_touching(in_paddr, in_w * in_h * ibpp);
+     raster_flush_touching(out_paddr, out_w0 * out_h0 * obpp);
+     hw_poll();
+-    if (out_h0 == 400) wide_latch();  // (widescreen: the frame's draws are in; the next one is drawn with the factor wanted now)
++    if (out_h0 == 400) wide_frame_end();
+     const u8 *src = pptr(in_paddr);
+     u8 *dst = pptr(out_paddr);
+     if (!src || !dst) {
+diff --git a/runtime/gpu/vk_framegen.inc b/runtime/gpu/vk_framegen.inc
+index e6b6d4e..a8ba475 100644
+--- a/runtime/gpu/vk_framegen.inc
++++ b/runtime/gpu/vk_framegen.inc
+@@ -201,6 +201,7 @@ struct FgFrame {
+     size_t bytes = 0;  // of its batches' copies and its snapshots
+     u64 vblank = 0;
+     u32 S = 0;
++    float wk = 1;  // the widescreen factor it was drawn with
+ };
+ 
+ struct FgConf {
+@@ -654,7 +655,8 @@ void fg_finish_frame(GRT &src) {
+     const bool ok = !f.bad && f.S == S;
+     const bool dump = ok && !cf.dump.empty() && f.vblank >= cf.from && f.vblank <= cf.to;
+     const FgFrame *pf = cf.stride == 2 ? fg_prev2.get() : fg_prev.get();
+-    const bool prev_ok = pf && !pf->bad && pf->S == S;
++    // (nothing between two frames of different shapes: widescreen just switched, the pieces by the edges moved)
++    const bool prev_ok = pf && !pf->bad && pf->S == S && pf->wk == f.wk;
+     if (!ok) fg_st.bad++;
+     if (ok && cf.replay && f.vblank + 8 >= cf.from && f.vblank <= cf.to) {
+         const double t0 = now_ms();
+@@ -889,6 +891,7 @@ void fg_on_transfer(GRT &src, u32 rows, u32 TW, u32 flags, u32 row0) {
+     } xfer_time{xfer_t0};
+     FgFrame &f = fg_frame();
+     f.vblank = g_frame.load(std::memory_order_relaxed);
++    f.wk = wide_k_frame.load(std::memory_order_relaxed);
+     FgXfer &x = f.xfer;
+     x.src = fg_tgt(src);
+     x.rows = rows;
+diff --git a/runtime/gpu/vulkan.cpp b/runtime/gpu/vulkan.cpp
+index ce0edeb..b71d52e 100644
+--- a/runtime/gpu/vulkan.cpp
++++ b/runtime/gpu/vulkan.cpp
+@@ -2741,6 +2741,7 @@ struct Prep {
+     // units whose texture is a snapshot of a render target (bit k)
+     ImgP keep[8];
+     u8 surf = 0;
++    float wk = 1;  // widescreen: the factor the draw is squeezed by (kept: the replay can come after the next frame's is taken over)
+     u32 pic = 0;  // widescreen: texture 0's size (w | h << 16) when it is a plain 2D picture (not a render target)
+ };
+ 
+@@ -2993,8 +2994,8 @@ PassOut encode_pass(const RTConfig &rt, u32 H, GRT &col, GRT *dep, LoadAction cl
+                      {ds.vp_hw, ds.vp_hh, ds.vp_x, ds.vp_y},
+                      {ds.clip[0], ds.clip[1], ds.clip[2], ds.clip[3]},
+                      {(u32)ds.clip_enable, 0, 0, 0}};
+-        if (const float wk = wide_squeeze(ds); wk < 1) {  // (widescreen: see the shader)
+-            memcpy(&vd.flags[1], &wk, 4);
++        if (pr.wk < 1) {  // (widescreen: see the shader)
++            memcpy(&vd.flags[1], &pr.wk, 4);
+             vd.flags[2] = !ds.depth_test;
+             vd.flags[3] = pr.pic;
+         }
+@@ -3195,6 +3196,7 @@ void vk_flush(const RTConfig &rt, const MBatch &mb) {
+         pr.seg = &seg;
+         pr.pipe = pipe;
+         pr.fetch = fetch;
++        pr.wk = wide_squeeze(ds);
+         st_fetch += fetch;
+         if (fetch && g_stats) LOG("gpu vulkan: draw blending in the shader (logic op %u, blend %u)\n", ds.logic_op, ds.blend);
+         u32 sc[4];
+@@ -3915,7 +3917,7 @@ u64 vk_use_display_image(u32 fb_paddr, u32 stride, u32 lines, u64 have, const st
+ // Frame generation: picture idx (the in-between ones, then the frame itself) of the image the framebuffer shows, in
+ // the frontend's present images. 0: no image, or the one the UI has (have); 1: no such picture; 2: finished, in set
+ // *set; 3: the GPU has not finished it (never waited for); 4: the image has draws left out (no pictures were made; *set: the set written last).
+-int vk_gen_picture(u32 fb_paddr, u32 stride, u32 lines, u64 have, int idx, int *set, u64 *key) {
++int vk_gen_picture(u32 fb_paddr, u32 stride, u32 lines, u64 have, int idx, int *set, u64 *key, float *wide) {
+     u64 tl;
+     if (key) *key = 0;
+     {
+@@ -3936,6 +3938,7 @@ int vk_gen_picture(u32 fb_paddr, u32 stride, u32 lines, u64 have, int idx, int *
+         if (g.serial != fg_sets.serial || g.content != fg_sets.content[g.set]) return 1;  // (written over since)
+         tl = g.tl[idx];
+         *set = g.set;
++        if (wide) *wide = v.d->wk;
+     }
+     return completed_value() < tl ? 3 : 2;
+ }
+diff --git a/runtime/gpu_iface.h b/runtime/gpu_iface.h
+index 147dd58..a5f4825 100644
+--- a/runtime/gpu_iface.h
++++ b/runtime/gpu_iface.h
+@@ -12,16 +12,21 @@ void init();
+ extern std::atomic<bool> key_black;  // the profile's "keyblack" holds: black is transparent in the bottom screen's picture
+ extern std::atomic<bool> key_green;  // the profile's "keygreen" holds: green is transparent in the bottom screen's picture
+ extern std::atomic<bool> key_green_strict;  // ("keygreen strict": only a flat backdrop's hue)
+-// Widescreen: draws to the top screen are squeezed sideways by this factor (1: off), around the screen's middle; the
+-// frontend shows the top screen's picture wider by as much, so shapes stay as they were and the 3D view is wider.
+-extern std::atomic<float> wide_k;
+-// how far the profile moves the pieces by the top screen's side edges out, in its 400 (0: it does not; the frontend's)
+-extern std::atomic<float> wide_out;
+-// What the draws are squeezed by now: wide_k and wide_out as they were when the last top-screen frame ended (taken
+-// over at its display transfer: wide_latch), so that a frame is drawn with one factor; and the factor the frame before
+-// that was drawn with (wide_k_frame: that of the latest top-screen picture, also when it has no GPU image).
++// Widescreen: draws to the top screen are squeezed sideways by a factor k (1: off), around the screen's middle; the
++// frontend shows the top screen's picture wider by as much, so shapes stay as they were and the 3D view is wider. out:
++// how far the profile moves the pieces by the top screen's side edges out, in its 400 (0: it does not).
++// One frame is laid out, drawn and shown with one pair of these. The game lays out a frame while the GPU may still
++// draw the one before, so the pair goes with the frame: what the frontend wants (wide_want) is taken over on the
++// game's thread between two frames (wide_submit, as the first command list after a layout is queued: it belongs to
++// that layout's frame, the next layout is the next frame's), and by the GX thread in the queue's order (wide_take).
++void wide_want(float k, float out);           // (the frontend)
++void wide_layout();                           // (a game thread: it lays out a frame now)
++extern std::atomic<float> wide_out_layout;    // out of the frame being laid out
++bool wide_submit(float &k, float &out);       // (a game thread queues a command list; true: wide_take(k, out) goes first)
++void wide_take(float k, float out);           // (GX thread: the draws from here on)
++void wide_frame_end();                        // (GX thread: a top-screen frame's display transfer starts, its draws all flushed)
++// What the draws are squeezed by now, and the factor of the latest top-screen picture (also when it has no GPU image).
+ extern std::atomic<float> wide_k_drawn, wide_out_drawn, wide_k_frame;
+-void wide_latch();
+ extern std::atomic<bool> wide_ok;  // the backend in use can do it (Vulkan)
+ extern std::atomic<bool> skip_post;  // the profile's "skippost" holds: full-screen self-filter passes are left out
+ void process_command_list(u32 paddr, u32 size_bytes);
+@@ -53,8 +58,8 @@ u64 use_display_image(u32 fb_paddr, u32 stride, u32 lines, u64 have, const std::
+ // image use_display_image would give: 0: that image is the one the UI has (have; or there is none), 1: no such
+ // picture, 2: finished, in set *set, 3: the GPU has not finished it (it is never waited for), 4: the image has draws
+ // left out (use_display_image holds such an image back for a few frames) and no pictures: the sets are as they were, *set is the one written last (the other one is written next).
+-// (*key, when not null: the version of the image, 0 without one)
+-int gen_picture(u32 fb_paddr, u32 stride, u32 lines, u64 have, int idx, int *set, u64 *key = nullptr);
++// (*key, when not null: the version of the image, 0 without one; *wide, for answer 2: the picture's widescreen factor)
++int gen_picture(u32 fb_paddr, u32 stride, u32 lines, u64 have, int idx, int *set, u64 *key = nullptr, float *wide = nullptr);
+ // set_framegen: pictures per game frame from now on (under 2: off), unless RECOMP_FRAMEGEN is set (framegen_env:
+ // its value, 0 when unset), which then decides alone. framegen_possible: the backend can do it.
+ void set_framegen(int n);
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index 972ea24..66211e0 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -2575,7 +2575,9 @@ static std::mutex wide_m;
+ static std::unordered_map<u32, WideTag> wide_tags;         // by node
+ static std::unordered_map<u32, std::string> wide_files;   // a layout's file by its root (for the "uiwide" rules)
+ static std::unordered_map<u32, u32> wide_parts;             // a window's or bar's own pictures (not nodes): their node
+-static std::atomic<float> wide_units{0};                   // how far a piece moves, in the screen's 400 (0: not wide)
++// how far a piece moves, in the screen's 400 (0: not wide): the frame's being laid out, never the setting itself, which
++// can change in the middle of it (a frame of one shape with its pieces placed for the other)
++static float wide_units() { return gpu::wide_out_layout.load(std::memory_order_relaxed); }
+ 
+ static u32 ui_parent(u32 n) {
+     const u32 p = r32(n + 4);
+@@ -2767,9 +2769,10 @@ static void wide_classify(u32 root, float units) {
+ 
+ // (on a game thread: a node's transform; r0 the node)
+ static void wide_node_hook(CPU *c) {
+-    const float units = wide_units.load(std::memory_order_relaxed);
+-    if (units == 0) return;
+     const u32 n = c->r[0];
++    if (!ui_parent(n)) gpu::wide_layout();
++    const float units = wide_units();
++    if (units == 0) return;
+     float dx;
+     {
+         std::lock_guard<std::mutex> lock(wide_m);
+@@ -2798,7 +2801,7 @@ static void wide_node_hook(CPU *c) {
+ // (on a game thread: a piece drawn, "uiwide cull"; r0 the node. One moved out to the right by the strip is drawn
+ // with the screen's width taken as the wider picture's, so the game does not leave it out for lying past 400.)
+ static void wide_cull_hook(CPU *c) {
+-    const float units = wide_units.load(std::memory_order_relaxed);
++    const float units = wide_units();
+     if (units <= 0 || !wide_cull_width) return;
+     const u32 n = c->r[0];
+     {
+@@ -3690,11 +3693,7 @@ bool value(int i, s64 &v) {
+     return true;
+ }
+ void set_runtime(const std::string &flag, s64 v) { runtime_flags[flag] = v; }
+-float set_wide(float units) {
+-    if (!wide_hooked) units = 0;
+-    wide_units.store(units, std::memory_order_relaxed);
+-    return units;
+-}
++float set_wide(float units) { return wide_hooked ? units : 0; }
+ // (the frontend's pieces and pictures go with the picture shown, which can still be one drawn before the setting or
+ // the window changed: set_wide_shown)
+ static std::atomic<float> wide_shown_units{0};
+diff --git a/runtime/profile.h b/runtime/profile.h
+index 5ced981..5160349 100644
+--- a/runtime/profile.h
++++ b/runtime/profile.h
+@@ -192,7 +192,7 @@ void set_runtime(const std::string &flag, s64 v);
+ // Widescreen: how far (in the top screen's 400 units; 0: not wide) the pieces by its edges are moved outward, so
+ // that they sit by the wider picture's edges ("uiwide"); and how far a piece of the runtime's own that covers lo..hi
+ // of the 400 is to move with them (negative: to the left).
+-float set_wide(float units);  // (what is used: 0 without the "uiwide transforms")
++float set_wide(float units);  // (what is used: 0 without the "uiwide transforms"; the pieces move by gpu::wide_out_layout)
+ float wide_shift(float lo, float hi);  // (the frontend's: by set_wide_shown)
+ void set_wide_shown(float units);  // the strip of the top-screen picture now shown (the frontend's pieces and pictures)
+ std::vector<std::string> runtime_used(const std::string &prefix);  // the runtime flags the profile reads that start so  // a "value <name> = runtime <flag>" (read at the next update)
+diff --git a/runtime/services/gsp.cpp b/runtime/services/gsp.cpp
+index 33e6f53..6e75e4d 100644
+--- a/runtime/services/gsp.cpp
++++ b/runtime/services/gsp.cpp
+@@ -182,7 +182,7 @@ bool gsp_process_gx() {
+         struct Finished {  // (once the command's interrupts are signalled and the kernel lock is let go)
+             u64 t0;
+             ~Finished() {
+-                if ((cmd & 0xFF) != 0xFF) {
++                if ((cmd & 0xFF) < 0xFE) {
+                     const u64 d = real_ns() - t0;
+                     gx_stats.lat_ns += d;
+                     gx_stats.lat_n++;
+@@ -247,6 +247,13 @@ bool gsp_process_gx() {
+             break;
+         case 0x05:  // FlushCacheRegions
+             break;
++        case 0xFE: {  // (ours) the widescreen factor of the draws that follow
++            float k, out;
++            memcpy(&k, &c[1], 4);
++            memcpy(&out, &c[2], 4);
++            gpu::wide_take(k, out);
++            break;
++        }
+         case 0xFF:  // (ours) the CPU wrote this range
+             if (u32 pa = va2pa(c[1])) gpu::invalidate_memory(pa, c[2]);
+             break;
+@@ -271,6 +278,12 @@ void frontend_wake();
+ // (lock held) a command for the GX thread; deterministic mode waits until it is done, interrupts signalled, so the
+ // game finds it finished at the same point every run
+ static void queue_gx(const std::array<u32, 8> &c) {
++    if (float k, out; (c[0] & 0xFF) == 1 && gpu::wide_submit(k, out)) {  // (widescreen: this frame has another shape)
++        std::array<u32, 8> w{0xFE};
++        memcpy(&w[1], &k, 4);
++        memcpy(&w[2], &out, 4);
++        queue_gx(w);
++    }
+     std::lock_guard<std::mutex> lk(gsp.qm);
+     gsp.queue.push_back(c);
+     gsp.queue_t.push_back(real_ns());

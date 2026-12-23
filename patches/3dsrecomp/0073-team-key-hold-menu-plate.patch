@@ -1,0 +1,282 @@
+diff --git a/runtime/core.cpp b/runtime/core.cpp
+index 466b63a..fa340e9 100644
+--- a/runtime/core.cpp
++++ b/runtime/core.cpp
+@@ -282,7 +282,7 @@ static void trace(CPU *c, const char *why) {
+     }
+ }
+ 
+-constexpr int kHooks = 24;
++constexpr int kHooks = 48;
+ static struct {
+     u32 addr;
+     void (*fn)(CPU *);
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index 66211e0..4377730 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -84,7 +84,7 @@
+ //       the game's "may this character learn this move" check, answered yes for the player's own character only).
+ //       Nothing is written to the game's memory or save: off, the game decides as before. "remember": the entry's
+ //       On/Off is kept in settings.ini (cheats_on) from one launch to the next. A bad line leaves its whole entry
+-//       out (logged), and so does a "returns" whose function cannot be hooked (all 24 dispatch hooks taken).
++//       out (logged), and so does a "returns" whose function cannot be hooked (all 48 dispatch hooks taken).
+ //   text16 <value> <units> "<text>" from "<other>" ["<other>"]... [when <condition>]
+ //       A short UTF-16 text in guest memory, <units> units long and zero padded, that starts at the value's place
+ //       (a u16 value: its first letter): while the condition holds and the text there is exactly one of the others,
+@@ -95,7 +95,7 @@
+ //       As a thread dispatches to <function> (an indirect call, such as a virtual method), the <count> floats at
+ //       <register> (r0 to r12) + <offset> are multiplied by <percent> / 100, while the condition holds: e.g. the
+ //       distance a game moves its characters each frame, halved while it runs at twice its frame rate. Up to
+-//       24 dispatch hooks in all (rt_add_dispatch_hook).
++//       48 dispatch hooks in all (rt_add_dispatch_hook).
+ //   focus top|bottom|both|panel [after <frames>] [when <condition>]
+ //       Which screen matters (first rule that holds wins; none: the user's own layout). "top" / "bottom": that one
+ //       alone (no corner screen, even with the corner set to always show; a hover or Tab still shows it). "both": the top
+@@ -550,7 +550,9 @@ static std::set<u32> texts_off, texts_on, texts_hid;
+ // each noted node's own vtable and drawable as they were when noted: a layout freed since (a battle that ended) leaves
+ // its node addresses behind, and the memory is soon another object's; such a node is dropped, never acted on (calling
+ // "its" drawable's virtuals there took other layouts' pictures out of the draw list: a later battle lost its HUD)
+-struct TextId { u32 vt, drawable, root; bool heap; };  // (heap: the root's heap block was checked as it was noted)
++// (heap: the root's heap block was checked as it was noted; on: it and its parents below the root were switched on
++// then; left: logged as left out)
++struct TextId { u32 vt, drawable, root; bool heap, at_heap, on, left = false; };  // (heap, at_heap: the root's, the node's own block, see heap_live)
+ static std::map<u32, TextId> text_ids;
+ // nodes dropped so, by their layout's root: not noted again while that root is followed (its tree is no longer what
+ // was noted: walking it would note the new object in the node's place)
+@@ -646,6 +648,33 @@ static u32 node_drawable(u32 node) {
+     }
+     return 0;
+ }
++// A scroll bar's handle is no child of it: the scroll bar holds it (+0x1ac), and its parent link is the one at +0x5c,
++// which the game takes where the usual one (+4) is empty. The held piece of a node, 0 if it has none.
++static u32 held_piece(u32 node) {
++    const u32 p = r32(node + 0x1ac);
++    return p >= 0x10000000 && !(p & 3) && readable(p, 0x1f4) && !r32(p + 4) && r32(p + 0x5c) == node && node_drawable(p) ? p : 0;
++}
++// a node's own visible flag, as the game's update takes it (0x53a498, a layout's root 0x53a08c): +0x160 bit 0 where that
++// one's bit 1 is set, else +0x144 bit 0 where its bit 1 is, else +0x170 bit 0
++static bool node_own(u32 node) {
++    for (const u32 at : {0x160u, 0x144u})
++        if (g_mem[node + at] & 2) return g_mem[node + at] & 1;
++    return g_mem[node + 0x170] & 1;
++}
++// whether a node and all its parents are switched on by their own visible flags, up to the layout's root
++// or, the root's flag being ours while hidden, up to below it. (Needed for the game to draw it, not enough: a layout
++// loaded but not opened yet has them all on, and none of its pieces in the draw list.)
++static bool node_on(u32 node, u32 root, bool with_root) {
++    for (int depth = 0; depth < 64; depth++) {
++        if (node == root && !with_root) return true;
++        if (!readable(node, 0x1a8) || !node_own(node)) return false;
++        if (node == root) return true;
++        const u32 parent = r32(node + 4);
++        node = parent ? parent - 4 : r32(node + 0x5c);
++        if (!node) return false;
++    }
++    return false;
++}
+ // (run on any text's update, which some text on screen gets every frame: the hidden layouts' own texts are not updated)
+ static void text_hook(CPU *c) {
+     if (!text_drawable_vt && kernel::guest_readable(c->r[0], 0x1b4) && r32(c->r[0]) == text_vt)
+@@ -653,22 +682,23 @@ static void text_hook(CPU *c) {
+     // (the guest calls are made with texts_m released: guest code may free a layout, whose hook takes ui_top_roots_m
+     // then texts_m, or wait for a VBlank while the frontend's update waits for texts_m; each call's node is checked
+     // again, under the lock, just before it)
+-    struct Call { u32 node, d, slot, flag, vt, root; u8 bit; bool off, heap; };
++    struct Call { u32 node, d, slot, flag, vt, root; u8 bit; bool off, heap, at_heap; };
+     std::vector<Call> calls;
+-    // the node's drawable (+0x1b0), 0 if the node is gone; for texts and pictures, their "in the draw list" bit too,
+-    // kept as the game keeps it: a text's +0x7b5 bit 0, a picture's +0x26c bit 2
++    // the node's drawable, 0 if the node is gone; and its "in the draw list" bit, kept as the game keeps it: a text's
++    // +0x7b5 bit 0, a picture's +0x26c bit 2, a bar's or window's (drawable at +0x1f0) +0x250 bit 2
+     u32 flag = 0;
+     u8 bit = 0;
+     auto drawable = [&](u32 node) -> u32 {  // (texts_m held)
+         const auto id = text_ids.find(node);
+         u32 d = node_drawable(node);
+         if (id == text_ids.end() || !d || r32(node) != id->second.vt || d != id->second.drawable ||
+-            (id->second.heap && !heap_live(id->second.root)))
++            (id->second.heap && !heap_live(id->second.root)) || (id->second.at_heap && !heap_live(node)))
+             d = 0;  // (gone or reused)
+         const u32 vt = d ? r32(node) : 0;
+         flag = 0, bit = 0;
+         if (vt == text_vt && readable(node, 0x7b8)) flag = node + 0x7b5, bit = 1;
+         else if (vt && vt == pic_vt && readable(node, 0x270)) flag = node + 0x26c, bit = 4;
++        else if (vt && readable(node, 0x254) && r32(node + 0x1f0) == d) flag = node + 0x250, bit = 4;
+         return d;
+     };
+     {
+@@ -690,26 +720,46 @@ static void text_hook(CPU *c) {
+             }
+             if (g_mem[d + 0x1d] == 1) {
+                 const TextId &id = text_ids.at(node);
+-                calls.push_back({node, d, 0xc, flag, id.vt, id.root, bit, true, id.heap});
++                calls.push_back({node, d, 0xc, flag, id.vt, id.root, bit, true, id.heap, id.at_heap});
+             }
+             ++it;
+         }
+-        // Every piece taken out while hidden goes back as its layout is shown again, as it was in the draw list before:
+-        // whether it is visible at that moment (+0x1a4) is not asked. A piece not visible just then (a battle menu's
+-        // buttons while the menu is away, the team key let go at a turn change) was crossed off and never put back,
+-        // for as long as its layout lived (GitHub #8: the attack menu's buttons gone for the rest of a fight); the game
+-        // does not set +0x1a4 again for such a piece, so waiting for it to become visible does not help either.
+-        for (const u32 node : texts_on) {
+-            const u32 d = drawable(node);
+-            if (!d) {
+-                texts_hid.erase(node);  // (gone: nothing to put back, and not left behind as "already out")
+-            } else if (texts_hid.erase(node) && g_mem[d + 0x1d] == 2) {
+-                const TextId &id = text_ids.at(node);
+-                calls.push_back({node, d, 0x10, flag, id.vt, id.root, bit, false, id.heap});
++        // The pieces of a layout shown again. One taken out here goes back as it and all its parents are switched on. If
++        // they are not, it waits in texts_on (and stays in texts_hid), asked again once a frame, through any further
++        // hiding, until they are, the game has put it in itself, or it is gone:
++        // - put back at once, a piece the game switched off meanwhile stayed on screen for good if the game no longer
++        //   updates it: a fighter's status label whose status ended while the team key was held (GitHub #15);
++        // - forgotten, it was never put back: the game does not always update a piece again as it switches it (or a
++        //   parent) on (GitHub #8: the attack menu's buttons gone for the rest of a fight, the team key let go while
++        //   the menu was away).
++        // One not taken out here is left to the game, unless the game switched it on while it was hidden.
++        for (auto it = texts_on.begin(); it != texts_on.end();) {
++            const u32 node = *it, d = drawable(node);
++            bool wait = false;
++            if (!d || g_mem[d + 0x1d] != 2) {
++                if (texts_hid.count(node) && d) dl.add("[profile] uitext: %08x shown by the game\n", node);
++                texts_hid.erase(node);  // (gone: nothing to put back, and not left behind as "already out"; or in already)
++            } else {
++                TextId &id = text_ids.at(node);
++                const bool hid = texts_hid.count(node) > 0, on = node_on(node, id.root, true);
++                // (some the game does not put in or take out as it switches them: a picture with bit 0 set beside its
++                // "in the draw list" bit, a bar or window with it clear: as it was before; nor put in a text without a string)
++                const bool text = id.vt == text_vt;
++                const bool fixed = !text && flag && (g_mem[flag] & 1) == (id.vt == pic_vt ? 1 : 0);
++                const bool empty = text && !r32(node + 0x1b4) && !r32(node + 0x320);
++                if (hid ? on || fixed : on && !id.on && !fixed && !empty) {
++                    if (!hid) dl.add("[profile] uitext: %08x switched on by the game while hidden\n", node);
++                    texts_hid.erase(node);
++                    calls.push_back({node, d, 0x10, flag, id.vt, id.root, bit, false, id.heap, id.at_heap});
++                } else if (hid) {
++                    if (!id.left) dl.add("[profile] uitext: %08x left out (switched off by the game)\n", node);
++                    wait = id.left = true;
++                }
+             }
++            if (wait) { ++it; continue; }
+             if (!texts_off.count(node)) text_ids.erase(node);
++            it = texts_on.erase(it);
+         }
+-        texts_on.clear();
+     }
+     for (const Call &k : calls) {
+         {
+@@ -719,11 +769,12 @@ static void text_hook(CPU *c) {
+             if (k.off ? !texts_off.count(k.node) || !text_ids.count(k.node) : texts_off.count(k.node) > 0) {
+                 // (hidden again before it was put back: still out, so noted again, to go back on the next show)
+                 if (!k.off && text_ids.count(k.node) && r32(k.node) == k.vt && node_drawable(k.node) == k.d &&
+-                    !(k.heap && !heap_live(k.root)) && g_mem[k.d + 0x1d] == 2)
++                    !(k.heap && !heap_live(k.root)) && !(k.at_heap && !heap_live(k.node)) && g_mem[k.d + 0x1d] == 2)
+                     texts_hid.insert(k.node);
+                 continue;
+             }
+             if (r32(k.node) != k.vt || node_drawable(k.node) != k.d || (k.heap && !heap_live(k.root)) ||
++                (k.at_heap && !heap_live(k.node)) ||
+                 g_mem[k.d + 0x1d] != (k.off ? 1 : 2))
+                 continue;
+         }
+@@ -916,6 +967,35 @@ static void hook_root_dtor(u32 root, DeferLog &dl) {
+     root_dtors.push_back(dtor);
+     dl.add("[profile] uitop: layout roots' destructor %08x hooked (vtable %08x)\n", dtor, vt);
+ }
++// The game shows and hides a layout by its root's "set visible" (virtual +0x38: r1 to its own flag, +0x170 bit 0; no
++// class has another, and it is only called through the vtable, so dispatched). While a rule hides a kept layout that
++// flag is clear, so the game hiding it too left no trace there, and it was shown again as the rule let go: the attack
++// menu's name plate, the menu closed while the team key was held, stayed on screen until the next menu. So the call
++// itself is noted. (The flag is written here too, under the lock, as the function is about to: the frontend's update
++// then never takes over an older one in between.)
++static u32 root_show_fn;  // (hooked; under ui_top_roots_m)
++static void root_show_hook(CPU *c) {
++    const u32 p = c->r[0];
++    if (!maybe_followed(p)) return;
++    const bool on = c->r[1] & 1;
++    DeferLog dl;  // (written once the lock is released)
++    std::lock_guard<std::mutex> lock(ui_top_roots_m);
++    for (UiTopRoot &u : ui_top_roots) {
++        if (u.root != p || !ui_tops[u.rule].keep || ui_tops[u.rule].hide < 0 || !kernel::guest_readable(p, 0x1a8) || r32(p) != u.vt) continue;
++        if (u.hidden && u.own != on)
++            dl.add("[profile] uitop: %s at %08x %s by the game while hidden\n", ui_tops[u.rule].file.c_str(), p, on ? "opened" : "closed");
++        if (u.hidden) u.own = on;
++        w8(p + 0x170, (u8)((g_mem[p + 0x170] & ~1) | (on ? 1 : 0)));
++    }
++}
++// (lock held) hooked with the first kept layout
++static void hook_root_show(u32 root, DeferLog &dl) {
++    const u32 vt = r32(root);
++    if (root_show_fn || !kernel::guest_readable(vt + 0x38, 4)) return;
++    root_show_fn = r32(vt + 0x38) & ~1u;
++    if (root_show_fn && !rt_try_add_dispatch_hook(root_show_fn, root_show_hook))
++        dl.add("[profile] uitop: no hook left for %08x (a layout the game closes while a rule hides it is shown again)\n", root_show_fn);
++}
+ std::vector<ScaleRule> scale_rules;  // (fixed once the profile is loaded: the game's threads read them)
+ std::vector<Bind> bind_list;
+ std::vector<HubEntry> hub_list;
+@@ -2877,6 +2957,7 @@ void ui_top_hook(CPU *c) {
+         ui_top_roots.back().heap = heap_live(root);
+         if (!ui_top_roots.back().heap) dl.add("[profile] uitop: %s at %08x is not in a heap block (followed by its vtable alone)\n", r.file.c_str(), root);
+         hook_root_dtor(root, dl);
++        if (r.keep && r.hide >= 0) hook_root_show(root, dl);
+         roots_changed();
+     };
+     for (const UiTop &r : ui_tops) {
+@@ -3414,20 +3495,26 @@ void ui_top_show(u32 root, bool show, bool root_own = true) {
+             if (texts_dead.count(it.node)) {
+                 // (dropped: left alone)
+             } else if (!show) {
+-                texts_dirty |= texts_off.insert(it.node).second, texts_on.erase(it.node);
++                // (asked again while one is in the list: the game puts one in during the hiding too, as a fighter's
++                // status label given a new text while the team key is held)
++                texts_dirty |= texts_off.insert(it.node).second || g_mem[node_drawable(it.node) + 0x1d] == 1;
++                texts_on.erase(it.node);
+                 // (what it is when first noted, live in the tree; not noted again while it stays hidden, so memory
+                 // reused under a layout freed but still followed is told apart, not taken for the node)
+-                text_ids.emplace(it.node, TextId{r32(it.node), node_drawable(it.node), root, root_heap});
++                text_ids.emplace(it.node, TextId{r32(it.node), node_drawable(it.node), root, root_heap,
++                                                heap_live(it.node), node_on(it.node, root, false)});
+             } else if (texts_off.erase(it.node)) {
+                 texts_on.insert(it.node), texts_dirty = true;
+             }
+         }
+-        const bool visible = show && it.parent_visible && (g_mem[it.node + 0x170] & 1);
++        const bool visible = show && it.parent_visible && node_own(it.node);
+         const u8 f = g_mem[it.node + 0x1a4];
+         if ((f & 1) != (u8)visible) w8(it.node + 0x1a4, (u8)((f & ~1) | (visible ? 1 : 0)));
+         const u32 next = r32(it.node + 0xc), child = r32(it.node + 8);
+         if (next && it.node != root) todo.push_back({next - 4, it.parent_visible});
+         if (child) todo.push_back({child - 4, visible || !show});
++        if (readable(it.node, 0x1b0))
++            if (const u32 held = held_piece(it.node)) todo.push_back({held, visible || !show});
+     }
+ }
+ 
+@@ -3486,6 +3573,10 @@ void update() {
+             v = shown[i];
+         }
+     }
++    {
++        std::lock_guard<std::mutex> lock(texts_m);
++        texts_dirty |= !texts_on.empty();  // (pieces that wait to be switched on: asked again once a frame)
++    }
+     if (!ui_top_roots.empty()) {  // "uitop ... hide when"
+         // The game works out each node's visibility as it updates a layout (+0x1a4 bit 0: its own, +0x170 bit 0, and
+         // its parent's) and draws by that. The root's own flag is cleared (for while the game still updates the
+@@ -3513,9 +3604,11 @@ void update() {
+             }
+             if (ui_tops[u.rule].hide < 0 || classic_on) continue;  // (classic: nothing hidden)
+             const bool hide = cond(ui_tops[u.rule].hide);
+-            if (ui_tops[u.rule].keep && hide) {
++            if (ui_tops[u.rule].keep && (hide || u.hidden)) {
+                 // (a kept layout is shown and hidden by the game too, by its root's own flag: what it was as the rule
+-                // took over, or 1 if the game set it again meanwhile, is given back after)
++                // took over, or what the game set it to meanwhile (root_show_hook), is given back after;
++                // asked as the rule lets go too: opened by the game in that very frame, the attack menu was switched
++                // off again with what the flag had been before, and stayed away for the turn: GitHub #8)
+                 const bool own = g_mem[u.root + 0x170] & 1;
+                 if (!u.hidden || own) u.own = own;
+             }

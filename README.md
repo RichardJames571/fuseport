@@ -79,7 +79,10 @@ Windows. More in `docs/linux.md`.
 ## Controls
 
 The game's own buttons map to a gamepad or to the keyboard. A (cross on PlayStation) confirms and B (circle) goes
-back, by each pad's own labels. The title screen waits for Start (Enter on the keyboard). On top of those:
+back, by each pad's own labels. The title screen waits for Start (Enter on the keyboard). On the keyboard X confirms, Z
+goes back, S and A are the 3DS's X and Y, and the arrow keys move. The keys go by their place on a US keyboard: on a
+German one Z is the key marked Y, on a French one Z, A, W and Q are the keys marked W, Q, Z and A (the game's own
+pictures show the letters of your keyboard). On top of those:
 
 | | Keyboard | Gamepad |
 |---|---|---|

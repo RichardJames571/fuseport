@@ -204,7 +204,8 @@ p.small { font-size: 13.5dp; color: #8d96ae; }
 	font-size: 14.5dp;
 }
 .sk { width: 118dp; flex: 0 0 auto; color: #8f98b0; }
-.sv { min-width: 0; color: #ffffff; font-weight: 600; white-space: nowrap; overflow: hidden; }
+/* (a long name takes a second line; no more than two) */
+.sv { min-width: 0; color: #ffffff; font-weight: 600; line-height: 1.25; max-height: 2.5em; word-break: break-word; overflow: hidden; }
 .sv.dim { color: #69728c; font-weight: normal; }
 button.link.small { padding: 2dp 0 2dp 12dp; font-size: 13.5dp; flex: 0 0 auto; }
 .drop { margin-bottom: 14dp; font-size: 13dp; color: #69728c; text-align: center; }
@@ -266,7 +267,7 @@ button.link.small { padding: 2dp 0 2dp 12dp; font-size: 13.5dp; flex: 0 0 auto; 
 .file.ok .num { color: #0e2a19; background-color: #5ee08f; }
 .fbody { min-width: 0; }
 .flabel { font-weight: 600; color: #ffffff; }
-.fpath { font-size: 13dp; color: #9fb3a8; white-space: nowrap; overflow: hidden; }
+.fpath { font-size: 13dp; line-height: 1.25; max-height: 2.5em; color: #9fb3a8; word-break: break-word; overflow: hidden; }
 .fpath.none { color: #7e88a3; }
 .browse {
 	flex: 0 0 auto;
@@ -545,6 +546,8 @@ button.primary.off, button.primary.off:hover, button.primary.off:active {
 	h1 { font-size: 31dp; }
 	p { font-size: 14dp; }
 	.page.cols, .cols { gap: 24dp; }
+	.fpath { font-size: 12dp; }
+	.card .sum { padding: 5dp 0; }  /* (room for two names on two lines) */
 	/* (only the current step keeps its name) */
 	.wl { display: none; }
 	.ws.on .wl { display: block; }

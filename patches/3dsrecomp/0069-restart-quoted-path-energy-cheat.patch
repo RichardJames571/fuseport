@@ -1,0 +1,206 @@
+diff --git a/runtime/core.cpp b/runtime/core.cpp
+index af5c685..466b63a 100644
+--- a/runtime/core.cpp
++++ b/runtime/core.cpp
+@@ -38,6 +38,9 @@ static void log_crash(const char *text) {
+ 
+ void rt_log_open(const std::string &path) {
+     std::lock_guard<std::mutex> lk(log_mutex);
++#ifdef _WIN32
++    if (_access(path.c_str(), 0) == 0) remove((path + ".prev").c_str());  // (Windows' rename does not replace a file)
++#endif
+     rename(path.c_str(), (path + ".prev").c_str());
+     log_file = fopen(path.c_str(), "w");
+ #ifdef _WIN32
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index 175a964..dbd7f3e 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -29,6 +29,7 @@
+ #include "hud.h"
+ #include "onescreen.h"
+ #include "profile.h"
++#include "lang.h"
+ #include "menu.h"
+ #include "services/services.h"
+ #include "settings.h"
+@@ -931,7 +932,14 @@ extern std::string g_start_game;  // main.cpp: (multi-game app) the game playing
+     LOG("frontend: restarting\n");
+     unsetenv("RECOMP_INPUT");  // a test script runs once
+     if (const std::string exe = platform::exe_path(); !exe.empty()) execv(exe.c_str(), g_argv);
+-    FATAL("cannot restart: %s\n", strerror(errno));
++    const int err = errno;
++#ifdef _WIN32
++    LOG("frontend: the new process could not be started (Windows error %lu)\n", win_reexec_error());
++#endif
++    if (!no_focus())  // (a test window shows no dialog)
++        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, g_game.title.c_str(),
++                                 lang::tr("The game could not start again by itself. Please start it again."), window);
++    FATAL("cannot restart: %s\n", strerror(err));
+ }
+ void frontend_restart() {
+     if (!g_start_game.empty()) setenv("RECOMP_START_GAME", g_start_game.c_str(), 1);  // the same game, not the list
+diff --git a/runtime/lang.cpp b/runtime/lang.cpp
+index 30c0517..aecc728 100644
+--- a/runtime/lang.cpp
++++ b/runtime/lang.cpp
+@@ -471,6 +471,11 @@ const Entry kTable[] = {
+     {"Cheats change your save when the game saves.", "Les triches modifient votre sauvegarde quand le jeu sauvegarde.",
+      "Cheats ändern deinen Spielstand, wenn das Spiel speichert.", "I trucchi modificano il salvataggio quando il gioco salva.",
+      "Los trucos cambian tu partida cuando el juego guarda."},
++    {"The game could not start again by itself. Please start it again.",
++     "Le jeu n’a pas pu redémarrer tout seul. Veuillez le relancer.",
++     "Das Spiel konnte nicht von selbst neu starten. Bitte starte es erneut.",
++     "Il gioco non è riuscito a riavviarsi da solo. Avvialo di nuovo.",
++     "El juego no ha podido reiniciarse solo. Vuelve a abrirlo."},
+     {"Not available here; try again in the field", "Indisponible ici ; réessayez sur le terrain",
+      "Hier nicht verfügbar; im Freien erneut versuchen", "Non disponibile qui; riprova sul campo",
+      "No disponible aquí; inténtalo de nuevo en el campo"},
+diff --git a/runtime/menu.cpp b/runtime/menu.cpp
+index a6c814a..3873956 100644
+--- a/runtime/menu.cpp
++++ b/runtime/menu.cpp
+@@ -497,7 +497,7 @@ Rows rows(Page p) {
+             }
+             const bool ready = profile::cheat_ready(i);
+             r.push_back({T(c.label), ready ? "" : T("Not now"), T(c.note), nullptr, [i, label = T(c.label)] {
+-                             if (!profile::cheat_ready(i)) say("Not available here; try again in the field");
++                             if (!profile::cheat_ready(i, true)) say("Not available here; try again in the field");
+                              else say(label + T(profile::cheat_use(i) ? ": done" : ": failed"));
+                          }});
+         }
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index 174241c..972ea24 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -3852,12 +3852,30 @@ bool cheat_on(const std::string &label) {
+     return false;
+ }
+ const Partners &partners() { return partner_cfg; }
+-bool cheat_ready(int i) {
++// tell: a refusal's reason goes to the log (a player who is told "not available here" has it in log.txt)
++bool cheat_ready(int i, bool tell) {
+     s64 n;
+-    for (const CheatWrite &w : cheat_writes)
+-        if (w.cheat == i && (w.value < 0 ? !play_coins_there()
+-                                         : !value_now(w.value, n) || (w.from >= 0 && !value_now(w.from, n)) || !cond_now(w.cond)))
+-            return false;
++    for (const CheatWrite &w : cheat_writes) {
++        if (w.cheat != i) continue;
++        std::string why;
++        if (w.value < 0) {
++            if (!play_coins_there()) why = "no gamecoin.dat";
++        } else if (!value_now(w.value, n)) {
++            why = values[w.value].name + " cannot be read";
++        } else if (w.from >= 0 && !value_now(w.from, n)) {
++            why = values[w.from].name + " cannot be read";
++        } else if (!cond_now(w.cond)) {
++            why = "its condition does not hold:";
++            for (const Term &t : conds[w.cond].terms) {
++                s64 v = 0;
++                const bool ok = value_now(t.value, v);
++                why += " " + values[t.value].name + "=" + (ok ? std::to_string(v) : "?");
++            }
++        }
++        if (why.empty()) continue;
++        if (tell) LOG("[cheat] %s: not available (%s)\n", cheat_list[i].label.c_str(), why.c_str());
++        return false;
++    }
+     return true;
+ }
+ bool cheat_use(int i) {
+diff --git a/runtime/profile.h b/runtime/profile.h
+index fa08169..5ced981 100644
+--- a/runtime/profile.h
++++ b/runtime/profile.h
+@@ -253,7 +253,7 @@ struct Partners {
+     u32 heap_init = 0, row_bytes = 0;     // init(heap, memory, size, name) makes one; a partner page row's bytes
+ };
+ const Partners &partners();
+-bool cheat_ready(int i);  // its values are there and their conditions hold
++bool cheat_ready(int i, bool tell = false);  // its values are there and their conditions hold
+ bool cheat_use(int i);    // a give: written now (false: not ready); a toggle: switched
+ // read from guest memory now, from any thread (runtime flags: as of the last update)
+ bool value_now(int i, s64 &v, u32 *at = nullptr);
+diff --git a/runtime/win32/compat.cpp b/runtime/win32/compat.cpp
+index 675dc8c..653bf2e 100644
+--- a/runtime/win32/compat.cpp
++++ b/runtime/win32/compat.cpp
+@@ -4,8 +4,10 @@
+ #include "sys/mman.h"
+ #include "dlfcn.h"
+ #include <windows.h>
++#include <cerrno>
+ #include <cstdio>
+ #include <cstring>
++#include <cwchar>
+ 
+ extern "C" {
+ 
+@@ -51,6 +53,35 @@ int win_setenv(const char *name, const char *value, int overwrite) {
+ 
+ int win_unsetenv(const char *name) { return _putenv_s(name, "") ? -1 : 0; }
+ 
++// This program started again with the very command line it was started with, then this process ends; returns only on
++// failure (-1, errno set). Not the C runtime's _execv: that joins the arguments with spaces and quotes none, so from a
++// folder with a space in its name ("C:/My Games/fuseport.exe") the new process took the rest of its own path for a game
++// folder and ended at once (a quick load or "Restart game" closed the game for good). Wide characters throughout: a
++// folder name outside the system's code page is kept too. No handle is inherited: with this process's log.txt held open
++// the new one could not move it to log.txt.prev, and wiped it.
++static unsigned long reexec_error;
++unsigned long win_reexec_error(void) { return reexec_error; }
++int win_reexec(void) {
++    static wchar_t exe[32768], line[32768];
++    const DWORD n = GetModuleFileNameW(nullptr, exe, 32768);
++    const wchar_t *was = GetCommandLineW();
++    if (n == 0 || n >= 32768 || wcslen(was) >= 32768) {
++        errno = ENOENT;
++        return -1;
++    }
++    wcscpy(line, was);  // (CreateProcessW may write to it)
++    STARTUPINFOW si = {};
++    si.cb = sizeof si;
++    PROCESS_INFORMATION pi = {};
++    if (!CreateProcessW(exe, line, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
++        const DWORD e = GetLastError();
++        errno = e == ERROR_ACCESS_DENIED ? EACCES : e == ERROR_NOT_ENOUGH_MEMORY ? ENOMEM : ENOENT;
++        reexec_error = e;
++        return -1;
++    }
++    _exit(0);
++}
++
+ #undef mkdir
+ int win_mkdir(const char *path, int) { return _mkdir(path); }
+ 
+diff --git a/runtime/win32/compat.h b/runtime/win32/compat.h
+index 74967eb..66f4e06 100644
+--- a/runtime/win32/compat.h
++++ b/runtime/win32/compat.h
+@@ -1,6 +1,6 @@
+ // Windows (MinGW-w64) compatibility layer, force-included in every runtime file on Windows.
+-// Supplies the few POSIX calls MinGW lacks (pread, pwrite, realpath, two-argument mkdir, execv's
+-// argument quoting) so the portable runtime files build unchanged. See runtime/platform.h for the list.
++// Supplies the few POSIX calls MinGW lacks (pread, pwrite, realpath, two-argument mkdir, an execv that
++// keeps the command line whole) so the portable runtime files build unchanged. See runtime/platform.h for the list.
+ #pragma once
+ #ifdef _WIN32
+ // localtime_r and gmtime_r
+@@ -34,6 +34,8 @@ char *win_realpath(const char *path, char *resolved);
+ int win_mkdir(const char *path, int mode);
+ int win_setenv(const char *name, const char *value, int overwrite);
+ int win_unsetenv(const char *name);
++int win_reexec(void);
++unsigned long win_reexec_error(void);  // (Windows' own number for why it failed)
+ #ifdef __cplusplus
+ }
+ #endif
+@@ -44,6 +46,8 @@ int win_unsetenv(const char *name);
+ #define setenv(n, v, o) win_setenv((n), (v), (o))
+ #define unsetenv(n) win_unsetenv(n)
+ #define fsync(fd) _commit(fd)
++// (only ever used to start this same program again with its own arguments: frontend.cpp, relaunch)
++#define execv(path, argv) ((void)(path), (void)(argv), win_reexec())
+ // POSIX mkdir(path, mode); MinGW's takes only the path
+ #define mkdir(p, m) win_mkdir((p), (m))
+ // files are binary on Windows unless asked otherwise

@@ -61,6 +61,7 @@ cp "$HERE/recomplauncher.json" "$OUT/"
 cp "$HERE/builder/launcher_setup.bat" "$HERE/builder/launcher_setup.ps1" "$OUT/builder/"
 cp "$HERE/games/dispatched.txt" "$OUT/builder/dispatched.txt"
 cp "$HERE/profiles/00040000001aa900/profile.txt" "$OUT/builder/profile.txt"
+cp "$HERE/profiles/00040000001aa900/pipelines.bin" "$OUT/builder/pipelines.bin"
 # (the committed pictures ship as they are: drawn again with another machine's Pillow/FreeType, their pixels change;
 # REDRAW=1 draws them again first, with tools/make_glyphs.py and tools/make_prompts.py: commit the result)
 [ -z "${REDRAW:-}" ] || python3 "$HERE/tools/make_glyphs.py" > /dev/null
@@ -126,16 +127,13 @@ cp "$HERE/tools/fonts/Inter-OFL.txt" "$OUT/licenses/Inter-OFL-1.1.txt"
 for f in FuseportBuilder.exe recomplauncher.json builder/launcher_setup.bat builder/launcher_setup.ps1 builder/ui/builder.rml builder/ui/builder.rcss builder/ui/fonts/Inter-Regular.otf \
          builder/builder.py builder/languages.py builder/recomp/tools/extract.py builder/recomp/tools/ctrcrypto.py \
          builder/recomp/tools/__init__.py builder/recomp/tools/recomp/__init__.py builder/recomp/tools/recomp/gen.py \
-         builder/include/cpu.h builder/lib/libfuseport.dll.a builder/game_module.def version.txt; do
+         builder/include/cpu.h builder/lib/libfuseport.dll.a builder/game_module.def builder/pipelines.bin version.txt; do
   [ -f "$OUT/$f" ] || { echo "release check failed: $f is missing" >&2; exit 1; }
 done
 if [ -e "$OUT/fuseport" ]; then  # (the game is built there on the player's PC; a release must not ship that folder)
   echo "release check failed: $OUT/fuseport exists" >&2; exit 1
 fi
-if find "$OUT" -iname '*.bin' -o -iname 'code_*.c' -o -iname 'table.c' -o -iname '*.3ds' -o -iname '*.cia' -o -iname 'romfs*' \
-   | grep -q .; then
-  echo "release check failed: game data or generated code in $OUT" >&2; exit 1
-fi
+bash "$HERE/scripts/no_game_data.sh" "$OUT"
 # (FuseportBuilder.exe is the one file players start: it must need nothing but Windows' own DLLs)
 EXTRA=$(llvm-objdump -p "$OUT/FuseportBuilder.exe" | sed -n 's/.*DLL Name: //p' | tr 'A-Z' 'a-z' | grep -vxE \
   '(kernel32|user32|gdi32|advapi32|shell32|ole32|oleaut32|comdlg32|imm32|winmm|version|setupapi|bcrypt|dwmapi|winhttp|msvcrt)\.dll' \
