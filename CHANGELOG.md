@@ -18,7 +18,7 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 - The "Teams" label no longer covers "No" on the question about running from a battle.
 - The Back button's red shadow no longer sticks out behind the button shown in its place.
 - If an effect ever crashes the graphics driver, the game no longer remembers it and builds it again at every start; after two start-up crashes in a row over remembered effects, it starts with a fresh list.
-- Builder: the last lines of a page are no longer cut off in a small window.
+- Builder: long lines are no longer cut off at the right in a small window.
 - The log from before a restart (a quick load, or "Restart game") is now always kept as log.txt.prev, and the log says how busy the graphics card is, to help with speed reports.
 
 ## 0.6.2
