@@ -1,0 +1,76 @@
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index fe6d8ef..35521bf 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -804,7 +804,7 @@ static void text_hook(CPU *c) {
+     }
+ }
+ 
+-struct UiTopRoot { u32 root, vt; size_t rule; bool hidden = false; bool own = true; bool heap = false; };  // (own: a kept layout's own flag to give back; heap: see heap_live)
++struct UiTopRoot { u32 root, vt; size_t rule; bool hidden = false; bool own = true; bool heap = false; };  // (own: the layout's own flag, to give back; heap: see heap_live)
+ // the noted nodes of layouts no longer followed (gone, or a new layout loaded where they were) forgotten, untouched
+ // (called with ui_top_roots_m held: that lock, then texts_m, as ui_top_show takes them)
+ static void forget_texts(const std::vector<UiTopRoot> &live, DeferLog &dl) {
+@@ -979,7 +979,7 @@ static void hook_root_dtor(u32 root, DeferLog &dl) {
+     dl.add("[profile] uitop: layout roots' destructor %08x hooked (vtable %08x)\n", dtor, vt);
+ }
+ // The game shows and hides a layout by its root's "set visible" (virtual +0x38: r1 to its own flag, +0x170 bit 0; no
+-// class has another, and it is only called through the vtable, so dispatched). While a rule hides a kept layout that
++// class has another, and it is only called through the vtable, so dispatched). While a rule hides a layout that
+ // flag is clear, so the game hiding it too left no trace there, and it was shown again as the rule let go: the attack
+ // menu's name plate, the menu closed while the team key was held, stayed on screen until the next menu. So the call
+ // itself is noted. (The flag is written here too, under the lock, as the function is about to: the frontend's update
+@@ -992,14 +992,14 @@ static void root_show_hook(CPU *c) {
+     DeferLog dl;  // (written once the lock is released)
+     std::lock_guard<std::mutex> lock(ui_top_roots_m);
+     for (UiTopRoot &u : ui_top_roots) {
+-        if (u.root != p || !ui_tops[u.rule].keep || ui_tops[u.rule].hide < 0 || !kernel::guest_readable(p, 0x1a8) || r32(p) != u.vt) continue;
++        if (u.root != p || ui_tops[u.rule].hide < 0 || !kernel::guest_readable(p, 0x1a8) || r32(p) != u.vt) continue;
+         if (u.hidden && u.own != on)
+             dl.add("[profile] uitop: %s at %08x %s by the game while hidden\n", ui_tops[u.rule].file.c_str(), p, on ? "opened" : "closed");
+         if (u.hidden) u.own = on;
+         w8(p + 0x170, (u8)((g_mem[p + 0x170] & ~1) | (on ? 1 : 0)));
+     }
+ }
+-// (lock held) hooked with the first kept layout
++// (lock held) hooked with the first layout a rule can hide
+ static void hook_root_show(u32 root, DeferLog &dl) {
+     const u32 vt = r32(root);
+     if (root_show_fn || !kernel::guest_readable(vt + 0x38, 4)) return;
+@@ -2996,7 +2996,7 @@ void ui_top_hook(CPU *c) {
+         ui_top_roots.back().heap = heap_live(root);
+         if (!ui_top_roots.back().heap) dl.add("[profile] uitop: %s at %08x is not in a heap block (followed by its vtable alone)\n", r.file.c_str(), root);
+         hook_root_dtor(root, dl);
+-        if (r.keep && r.hide >= 0) hook_root_show(root, dl);
++        if (r.hide >= 0) hook_root_show(root, dl);
+         roots_changed();
+     };
+     for (const UiTop &r : ui_tops) {
+@@ -3074,7 +3074,7 @@ void ui_top_hook(CPU *c) {
+         if (r.place && root && kernel::guest_readable(root, 4) && kernel::guest_readable(r32(root) + 0x5c, 4)) {
+             call(root, 0x44, r.x, r.y);
+             call(root, 0x4c, r.scale, r.scale);
+-            LOG("[profile] uitop: %s placed at %g,%g, %g of its size\n", r.file.c_str(), r.x, r.y, r.scale);
++            LOG("[profile] uitop: %s placed at %g,%g, %g of its size (%08x)\n", r.file.c_str(), r.x, r.y, r.scale, root);
+         }
+         follow(root, r);
+         for (const UiNode *n : nodes) {
+@@ -3680,15 +3680,15 @@ void update() {
+             }
+             if (ui_tops[u.rule].hide < 0 || classic_on) continue;  // (classic: nothing hidden)
+             const bool hide = cond(ui_tops[u.rule].hide);
+-            if (ui_tops[u.rule].keep && (hide || u.hidden)) {
+-                // (a kept layout is shown and hidden by the game too, by its root's own flag: what it was as the rule
++            if (hide || u.hidden) {
++                // (a layout is shown and hidden by the game too, by its root's own flag: what it was as the rule
+                 // took over, or what the game set it to meanwhile (root_show_hook), is given back after;
+                 // asked as the rule lets go too: opened by the game in that very frame, the attack menu was switched
+                 // off again with what the flag had been before, and stayed away for the turn: GitHub #8)
+                 const bool own = g_mem[u.root + 0x170] & 1;
+                 if (!u.hidden || own) u.own = own;
+             }
+-            if (hide || u.hidden) ui_top_show(u.root, !hide, !ui_tops[u.rule].keep || u.own);
++            if (hide || u.hidden) ui_top_show(u.root, !hide, u.own);
+             u.hidden = hide;
+         }
+     }

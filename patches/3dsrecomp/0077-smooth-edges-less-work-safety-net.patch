@@ -1,0 +1,757 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index c2baf4a..9bbc6cc 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -555,6 +555,7 @@ struct UiTimes {
+     int frames, vsynced;
+ } ui_times;
+ static double pass_present_ms;  // the presents of this pass of present()
++static double images_ms;  // the time spent getting the screens' images so far (nearly all of it: waiting for the GPU)
+ static double presents_ms, present_longest;  // all presents so far (any window; each 34 ms at most), and the longest since the last look
+ static u64 presents_n;
+ static std::atomic<u64> presents_main;  // presents of the main window (RECOMP_PACING's once-a-second line)
+@@ -851,8 +852,10 @@ void frontend_init() {
+         // the same pictures every run: GPU work done before the game hears it is (transfers, shaders), at a fixed
+         // resolution unless one is asked for
+         setenv("GPU_SYNC_SHADERS", "1", 1);
+-        setenv("GPU_METAL_EAGER", "1", 1);
+-        setenv("GPU_EAGER", "1", 1);
++        if (!getenv("RECOMP_DET_LATE")) {  // (=1, tests: pictures left on the GPU for later, as in play)
++            setenv("GPU_METAL_EAGER", "1", 1);
++            setenv("GPU_EAGER", "1", 1);
++        }
+         setenv("GPU_SCALE", "1", 0);
+         kernel::det_set_hooks({det_vblank, hid_tick, kernel::dsp_tick});
+     }
+@@ -1094,22 +1097,51 @@ static float present_factor() {
+ }
+ 
+ // auto scale: the smallest internal scale that covers the window's pixels, once the size has settled, lowered
+-// while the GPU is saturated (a heavy game at a high scale would otherwise drop its own frames)
++// while the GPU is saturated (a heavy game at a high scale would otherwise drop its own frames). And "Smooth edges",
++// which some GPUs are very slow at (15 pictures a second where they manage 30 without: GitHub #15): fewer samples, or
++// none, for this run of the game, when pictures take far too long or the scale has nothing left to give. The setting
++// stays the player's.
+ static void update_auto_scale() {
+-    static int pending, stable, load_cap = kMaxAutoScale, hot, cool;
++    static int pending, stable, load_cap = kMaxAutoScale, hot, cool, far_too_slow;
+     static u64 frames_before;
+-    if (scale_mode != 0) return;
++    static double images_before;
++    static steady_clock::time_point since;
+     if (frame_count % 60 == 0 && !paused) {
++        const auto t = steady_clock::now();
++        const double wall = std::chrono::duration<double, std::milli>(t - since).count(), images = images_ms - images_before;
++        since = t;
++        images_before = images_ms;
+         const float b = gpu::busy();
+         const int s = gpu::scale();
+         // the game is dropping frames: neither its full rate nor a steady half rate (many games run at 30 fps)
+         const u64 fps = game_frames - frames_before;
+         const bool dropping = fps < 57 && (fps < 28 || fps > 31);
+         // with the GPU busy too (the GPU thread waits on the GPU, so ~50% already means it is the bottleneck)
+-        hot = dropping && b > 0.5f ? hot + 1 : 0;
++        // the window waited for the GPU's pictures most of that second, 30 ms and more for each (this does not take the
++        // GPU's own clock, which may be missing or wrong; not while the clocks say little: tests, fast forward, a stall)
++        // (nor what other programs take of the GPU while the game is behind them)
++        static const bool no_focus = getenv("RECOMP_NOFOCUS") != nullptr;  // (test windows never have it)
++        const bool in_front = !window_hidden && (no_focus || (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS));
++        const bool told = !kernel::deterministic() && game_speed() == 100 && wall < 2000 && in_front;
++        const bool far = told && dropping && fps && images > wall / 2 && images / fps > 30;
++        hot = (dropping && b > 0.5f) || far ? hot + 1 : 0;
++        far_too_slow = far ? far_too_slow + 1 : 0;
++        const int ms = gpu::msaa();
++        if (ms > 1 && told && (far_too_slow >= 3 || (hot >= 3 && scale_mode == 0 && s <= 1 && images > wall / 4))) {
++            const int to = far_too_slow >= 3 ? 1 : ms / 2;
++            LOG("frontend: %llu fps, %.0f ms of waiting for each picture, the GPU %.0f%% busy: smooth edges lowered from %dx to %dx "
++                "for this session\n", (unsigned long long)fps, images / std::max<u64>(fps, 1), b * 100, ms, to);
++            gpu::set_msaa(to);
++            menu::notice(lang::tr(to > 1 ? "Smooth edges lowered for now: the graphics card can't keep up"
++                                         : "Smooth edges turned off for now: the graphics card can't keep up"), 7000);
++            hot = far_too_slow = -2;  // (the pipelines are built again first)
++            cool = 0;
++        }
+         // raise it again only when the next scale should fit comfortably (the cost grows with the pixel count)
+         cool = s && b * (s + 1) * (s + 1) / (s * s) < 0.45f ? cool + 1 : 0;
+-        if (hot >= 3 && s > 1) {
++        if (scale_mode != 0) {
++            hot = cool = 0;  // (nothing to carry over to "auto")
++        } else if (hot >= 3 && s > 1) {
+             load_cap = s - 1;
+             hot = 0;
+             LOG("frontend: %llu fps with the GPU %.0f%% busy at %dx, automatic resolution lowered to %dx\n",
+@@ -1120,6 +1152,7 @@ static void update_auto_scale() {
+         }
+     }
+     if (frame_count % 60 == 0) frames_before = game_frames;
++    if (scale_mode != 0) return;
+     const int want = std::min(load_cap, std::clamp((int)std::ceil(present_factor() - 0.05f), 1, std::min(kMaxAutoScale, gpu::max_scale())));
+     if (want == gpu::scale()) {
+         stable = 0;
+@@ -2229,6 +2262,7 @@ static int present(int gen = -1, SDL_Texture *top_over = nullptr, bool fresh = t
+         gpu::present_images_done();
+         const double ms = std::chrono::duration<double, std::milli>(steady_clock::now() - t).count();
+         ui_times.get += ms;
++        images_ms += ms;
+         ui_times.get_max = std::max(ui_times.get_max, ms);
+         ui_times.frames++;
+         if (gen == -2) {
+diff --git a/runtime/gpu/hw.cpp b/runtime/gpu/hw.cpp
+index 43de6c7..56a4594 100644
+--- a/runtime/gpu/hw.cpp
++++ b/runtime/gpu/hw.cpp
+@@ -99,6 +99,14 @@ void set_scale(int s) {
+ int scale() { return g_hw ? g_hw->scale() : 0; }
+ bool scale_is_auto() { return g_hw && g_hw->scale_is_auto(); }
+ int max_scale() { return g_hw && g_hw->max_scale ? g_hw->max_scale() : 4; }
++static std::atomic<bool> lowered{false};
++void set_msaa(int n) {
++    if (!g_hw || !g_hw->set_msaa) return;
++    if (n < msaa()) lowered = true;
++    g_hw->set_msaa(n);
++}
++bool msaa_lowered() { return lowered; }
++int msaa() { return g_hw && g_hw->msaa ? g_hw->msaa() : 0; }
+ float busy() { return g_hw ? g_hw->busy() : 0; }
+ void set_texture_filter(int mode) {
+     if (g_hw) g_hw->set_texture_filter(mode);
+diff --git a/runtime/gpu/pica.h b/runtime/gpu/pica.h
+index ca715d5..be6f2ba 100644
+--- a/runtime/gpu/pica.h
++++ b/runtime/gpu/pica.h
+@@ -564,6 +564,8 @@ struct HwBackend {
+     bool (*scale_is_auto)();
+     int (*max_scale)();  // (may be null: 4)
+     float (*busy)();
++    void (*set_msaa)(int n);  // (these two may be null)
++    int (*msaa)();
+     void (*set_texture_filter)(int mode);
+     int (*texture_filter_count)();
+     const char *(*texture_filter_name)(int mode);
+diff --git a/runtime/gpu/vk_framegen.inc b/runtime/gpu/vk_framegen.inc
+index a8ba475..a9f5d34 100644
+--- a/runtime/gpu/vk_framegen.inc
++++ b/runtime/gpu/vk_framegen.inc
+@@ -200,7 +200,7 @@ struct FgFrame {
+     bool bad = false;  // (scale changed, too large)
+     size_t bytes = 0;  // of its batches' copies and its snapshots
+     u64 vblank = 0;
+-    u32 S = 0;
++    u32 S = 0;  // the internal scale, and the samples from bit 8
+     float wk = 1;  // the widescreen factor it was drawn with
+ };
+ 
+@@ -272,7 +272,8 @@ ImgP fg_img(u32 w, u32 h, VkFormat fmt, VkImageUsageFlags usage) {
+     return im;
+ }
+ 
+-ImgP fg_snapshot(const GRT &r) {
++ImgP fg_snapshot(GRT &r) {
++    flat(r);
+     ImgP im = fg_img(r.tex->w, r.tex->h, r.depth ? depth_format : VK_FORMAT_R8G8B8A8_UNORM, r.depth ? kDepthUsage : kColorUsage);
+     copy_image(*r.tex, *im, 0, 0, r.tex->w, r.tex->h,
+                r.depth ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_COLOR_BIT);
+@@ -304,7 +305,8 @@ GRT &fg_shadow_rt(const FgTarget &t) {
+ }
+ 
+ // a snapshot of a colour target as a texture (rows in the decoded textures' order), as surface_snapshot makes
+-ImgP fg_surface(const GRT &r, u32 w, u32 h, u32 fmt) {
++ImgP fg_surface(GRT &r, u32 w, u32 h, u32 fmt) {
++    flat(r);
+     ImgP im = fg_img(w * S, h * S, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
+     VkCommandBuffer cb = rec();
+     barrier(cb);
+@@ -313,7 +315,8 @@ ImgP fg_surface(const GRT &r, u32 w, u32 h, u32 fmt) {
+     return im;
+ }
+ 
+-ImgP fg_guest_tex(const GRT &r, u32 w, u32 h, u32 fmt) {
++ImgP fg_guest_tex(GRT &r, u32 w, u32 h, u32 fmt) {
++    flat(r);
+     if (!kpipe[K_FGTEX]) kpipe[K_FGTEX] = make_kernel((std::string(kVkKernelHead) + kVkFgTexGLSL).c_str(), "k_fg_tex");
+     ImgP im = fg_img(w, h, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
+     if (!kpipe[K_FGTEX]) return im;
+@@ -327,7 +330,7 @@ ImgP fg_guest_tex(const GRT &r, u32 w, u32 h, u32 fmt) {
+ FgFrame &fg_frame() {
+     if (!fg_cur) {
+         fg_cur = std::make_unique<FgFrame>();
+-        fg_cur->S = S;
++        fg_cur->S = S | MS << 8;
+     }
+     return *fg_cur;
+ }
+@@ -529,11 +532,11 @@ BufP fg_replay(FgFrame &f, const FgMatches &matches, float t, BufP out = nullptr
+         GRT *d = fl.has_dep ? &fg_shadow_rt(fl.dep) : nullptr;
+         if (fl.cs == FG_SNAPSHOT) {
+             copy_image(*fl.csnap, *c.tex, 0, 0, c.tex->w, c.tex->h, VK_IMAGE_ASPECT_COLOR_BIT);
+-            c.ms_valid = false;
++            c.ms_valid = c.ss_stale = false;
+         }
+         if (d && fl.ds == FG_SNAPSHOT) {
+             copy_image(*fl.dsnap, *d->tex, 0, 0, d->tex->w, d->tex->h, VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
+-            d->ms_valid = false;
++            d->ms_valid = d->ss_stale = false;
+         }
+         // vertices: the recorded batch, with the previous frame's matched draws appended (shaded into gbuf after it)
+         const MBatch *m = &fl.mb;
+@@ -652,11 +655,11 @@ void fg_finish_frame(GRT &src) {
+     FgFrame &f = *fg_cur;
+     fg_frames++;
+     fg_st.frames++;
+-    const bool ok = !f.bad && f.S == S;
++    const bool ok = !f.bad && f.S == (S | MS << 8);
+     const bool dump = ok && !cf.dump.empty() && f.vblank >= cf.from && f.vblank <= cf.to;
+     const FgFrame *pf = cf.stride == 2 ? fg_prev2.get() : fg_prev.get();
+     // (nothing between two frames of different shapes: widescreen just switched, the pieces by the edges moved)
+-    const bool prev_ok = pf && !pf->bad && pf->S == S && pf->wk == f.wk;
++    const bool prev_ok = pf && !pf->bad && pf->S == (S | MS << 8) && pf->wk == f.wk;
+     if (!ok) fg_st.bad++;
+     if (ok && cf.replay && f.vblank + 8 >= cf.from && f.vblank <= cf.to) {
+         const double t0 = now_ms();
+@@ -775,7 +778,7 @@ void fg_record_flush(const RTConfig &rt, u32 H, GRT &col, GRT *dep, const LoadAc
+         fr.flushes.clear();
+         return;
+     }
+-    if (fr.S != S || fr.flushes.size() >= 512 || fr.bytes > (256u << 20)) {  // (a frame that does not end, too)
++    if (fr.S != (S | MS << 8) || fr.flushes.size() >= 512 || fr.bytes > (256u << 20)) {  // (a frame that does not end, too)
+         fr.bad = true;
+         fr.flushes.clear();
+         return;
+@@ -789,7 +792,7 @@ void fg_record_flush(const RTConfig &rt, u32 H, GRT &col, GRT *dep, const LoadAc
+     if (dep) f.dep = fg_tgt(*dep);
+     f.cla = cla;
+     f.dla = dla;
+-    auto start = [&](const GRT &r, const LoadAction &la, ImgP &snap) {
++    auto start = [&](GRT &r, const LoadAction &la, ImgP &snap) {
+         if (la.clear) return FG_CLEAR;
+         auto it = fg_valid.find(r.serial);
+         if (it != fg_valid.end() && it->second == r.version) return FG_CONTINUE;  // (any other change bumps the version)
+@@ -872,6 +875,15 @@ void fg_apply_want() {
+     }
+ }
+ 
++// (apply_msaa: the frames kept and the shadow targets are for the old number of samples)
++void fg_reset_targets() {
++    fg_cur.reset();
++    fg_prev.reset();
++    fg_prev2.reset();
++    fg_valid.clear();
++    fg_shadow.clear();
++}
++
+ void fg_take_gen(FgGen &g) {
+     g = std::move(fg_out);
+     fg_out = FgGen{};
+diff --git a/runtime/gpu/vulkan.cpp b/runtime/gpu/vulkan.cpp
+index 6376312..9eab163 100644
+--- a/runtime/gpu/vulkan.cpp
++++ b/runtime/gpu/vulkan.cpp
+@@ -88,7 +88,7 @@ u32 aniso = 1;                 // max anisotropy (GPU_ANISO)
+ bool scale_fixed = false;      // GPU_SCALE given
+ bool smooth_mips = true;       // see get_sampler (GPU_SMOOTH_MIPS=0: as the game asks)
+ constexpr u32 kDefaultMSAA = 4, kDefaultAniso = 16;
+-std::atomic<u32> want_scale{0};
++std::atomic<u32> want_scale{0}, want_ms{0};
+ bool active = false, tried = false;
+ bool log_timing = false, eager_writeback = false, dump_shaders = false, sync_shaders = false, verify_keys = false;
+ bool warned_shadow = false, warned_fetch = false;
+@@ -201,6 +201,7 @@ constexpr u32 kQuerySlots = 256;
+ u32 qnext = 0;
+ bool ts_ok = false;
+ double ts_ns = 1;  // nanoseconds per timestamp tick
++u64 ts_mask = ~0ull;  // its valid bits (36 on some GPUs: it starts over within the hour)
+ 
+ // Time the GPU spends on our command buffers (union of their execution intervals): the frontend's automatic resolution
+ // backs off when the GPU is saturated (busy), and RECOMP_STATS logs it every 2 s
+@@ -214,9 +215,12 @@ void reap(u64 done) {
+         inflight.pop_front();
+         if (ts_ok) {
+             u64 t[2] = {0, 0};
+-            if (vkGetQueryPoolResults(dev, qpool, c->qslot * 2, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS &&
+-                t[1] > t[0]) {
++            const bool got = vkGetQueryPoolResults(dev, qpool, c->qslot * 2, 2, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT) == VK_SUCCESS;
++            t[0] &= ts_mask, t[1] &= ts_mask;
++            if (got && t[1] > t[0]) {
+                 const double t0 = t[0] * ts_ns * 1e-9, t1 = t[1] * ts_ns * 1e-9;
++                // (the counter started over: without this the GPU counted as idle from then on)
++                if (busy_end - t1 > (double)ts_mask * ts_ns * 1e-9 / 2) busy_end = 0;
+                 const double b = std::max(t0, busy_end);
+                 if (t1 > b) gpu_busy += t1 - b;
+                 busy_end = std::max(busy_end, t1);
+@@ -838,7 +842,8 @@ void save_pipeline_cache(bool wait = true) {
+ // ---------------------------------------------------------------- render targets
+ struct GRT : TargetState {  // (the bookkeeping in hwshared.h)
+     ImgP tex;                // single-sample copy (what everything else reads)
+-    ImgP ms;                 // with MSAA: the multisampled target, resolved into tex at the end of each pass
++    ImgP ms;                 // with MSAA: the multisampled target, resolved into tex when something reads that (flat)
++    bool ss_stale = false;   // ms has been drawn into since tex was made from it (never without ms_valid)
+ };
+ std::atomic<bool> clear_after_top{false};
+ std::atomic<bool> key_black_bottom{false};
+@@ -880,9 +885,48 @@ const Img &get_scratch_depth(u32 w, u32 h) {
+     return *t;
+ }
+ 
++// With MSAA each pass resolved the whole of its colour and depth targets at its end, though most passes go on with the
++// target of the one before and hardly anything reads a depth target: work a GPU slow at resolves (Intel's have no
++// quick way to resolve depth) pays for each pass. So a pass leaves tex as it was, and it is made from ms here, by
++// whatever is about to read it, or to change a part of it. Outside a pass. GPU_EAGER_RESOLVE=1: as before (tests).
++const bool eager_resolve = getenv("GPU_EAGER_RESOLVE") != nullptr;
++struct {
++    u32 color = 0, depth = 0, rcolor = 0, rdepth = 0;  // resolves, restores (RECOMP_STATS, every 2 s)
++    u64 pixels = 0;
++} st_ms;
++void flat(GRT &r) {
++    if (!r.ss_stale) return;
++    r.ss_stale = false;
++    VkCommandBuffer cb = rec();
++    barrier(cb);
++    VkRenderingAttachmentInfo a{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
++    a.imageView = r.ms->view;
++    a.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
++    a.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
++    a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
++    a.resolveMode = r.depth ? VK_RESOLVE_MODE_SAMPLE_ZERO_BIT : VK_RESOLVE_MODE_AVERAGE_BIT;
++    a.resolveImageView = r.tex->view;
++    a.resolveImageLayout = VK_IMAGE_LAYOUT_GENERAL;
++    VkRenderingInfo ri{VK_STRUCTURE_TYPE_RENDERING_INFO};
++    ri.renderArea = {{0, 0}, {r.w * S, r.h * S}};
++    ri.layerCount = 1;
++    if (r.depth) {
++        ri.pDepthAttachment = ri.pStencilAttachment = &a;
++    } else {
++        ri.colorAttachmentCount = 1;
++        ri.pColorAttachments = &a;
++    }
++    vkCmdBeginRendering(cb, &ri);
++    vkCmdEndRendering(cb);
++    barrier(cb);
++    (r.depth ? st_ms.depth : st_ms.color)++;
++    st_ms.pixels += (u64)r.w * r.h * S * S;
++}
++
+ BufP stage_color, stage_depth, stage_stencil, stage_dbytes;
+ 
+-void encode_guest_color(VkCommandBuffer cb, const GRT &r, const Buf &dst, VkDeviceSize off = 0) {
++void encode_guest_color(VkCommandBuffer cb, GRT &r, const Buf &dst, VkDeviceSize off = 0) {
++    flat(r);
+     const u32 prm[4] = {r.w, r.h, S, cbuf_to_pixfmt(r.fmt)};
+     dispatch(cb, K_ENC, {ki(4, *r.tex), kb(0, dst, off)}, prm, nullptr, r.w, r.h);
+ }
+@@ -912,6 +956,7 @@ LoadAction sync_rt(GRT &r) {
+     // land over them, and guest_kept would let it: the hash is of the new bytes now)
+     if (!was_synced || r.hash != was_hash) drop_pending_color_wb(r);
+     if (!la.upload) return la;
++    r.ss_stale = false;  // (all of tex is replaced)
+     const u8 *p = pptr(r.addr);
+     const Slice raw = arena(rt_bytes(r));
+     memcpy(raw.p, p, rt_bytes(r));
+@@ -1028,6 +1073,7 @@ void write_back_depth(GRT &r) {
+     ensure_buffer(stage_stencil, (size_t)W * H, Mem::Device);
+     ensure_buffer(stage_dbytes, rt_bytes(r));
+     VkCommandBuffer cb = new_cb();
++    flat(r);
+     barrier(cb);
+     const VkBufferImageCopy cd = buf_copy(0, W, H, VK_IMAGE_ASPECT_DEPTH_BIT);
+     vkCmdCopyImageToBuffer(cb, r.tex->img, VK_IMAGE_LAYOUT_GENERAL, stage_depth->b, 1, &cd);
+@@ -2264,6 +2310,7 @@ PendingXfer *defer_depth_writeback(GRT &r) {
+     memcpy(op->gbytes->p, pptr(r.addr), nb);  // (bytes a format has no depth or stencil for stay as they are)
+     op->gbytes->flush();
+     VkCommandBuffer cb = new_cb();
++    flat(r);
+     barrier(cb);
+     const VkBufferImageCopy cd = buf_copy(0, W, H, VK_IMAGE_ASPECT_DEPTH_BIT);
+     vkCmdCopyImageToBuffer(cb, r.tex->img, VK_IMAGE_LAYOUT_GENERAL, stage_depth->b, 1, &cd);
+@@ -2287,7 +2334,7 @@ void restore_from(GRT &c, PendingXfer &op) {
+     c.hash = hash_mem(pptr(c.addr), rt_bytes(c));  // (guest memory before the write-back lands: finalize updates it)
+     c.checked = g_frame.load(std::memory_order_relaxed);
+     c.gpu_newer = false;
+-    c.ms_valid = false;
++    c.ms_valid = c.ss_stale = false;
+     c.version++;
+     op.restored.push_back(&c);
+     VkCommandBuffer cb = rec();
+@@ -2369,7 +2416,7 @@ void fill_from_guest(GRT &r) {
+     const LoadAction la = sync_rt(r);
+     if (!la.clear) return;
+     clear_image(*r.tex, r.depth, la.color, la.depth, la.stencil);
+-    r.ms_valid = false;
++    r.ms_valid = r.ss_stale = false;
+     r.version++;
+ }
+ 
+@@ -2395,12 +2442,13 @@ GRT *grow(GRT &old, u32 h) {
+     GRT &n = get_rt(old.addr, old.w, h, old.fmt, old.depth);
+     n.synced = false;
+     fill_from_guest(n);
++    flat(old), flat(n);
+     copy_image(*old.tex, *n.tex, 0, 0, old.w * S, old.h * S,
+                old.depth ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_COLOR_BIT);
+     n.gpu_newer = old.gpu_newer;
+     n.drawn = old.drawn;
+     n.mirror = old.mirror;  // (what it adds is guest memory's)
+-    n.ms_valid = false;
++    n.ms_valid = n.ss_stale = false;
+     n.version++;
+     old.synced = false;
+     old.gpu_newer = false;
+@@ -2445,11 +2493,12 @@ GRT *dest_surface(u32 addr, u32 w, u32 h, u32 fmt, GRT *src, u32 bytes) {
+     return d;
+ }
+ 
++// (tex was written, all of it or a part: a caller writing a part has made it from ms first, flat)
+ void gpu_wrote(GRT &d, u32 paddr, u32 size) {
+     if (!d.gpu_newer) d.drawn = g_frame.load(std::memory_order_relaxed);
+     d.gpu_newer = true;
+     d.mirror = false;
+-    d.ms_valid = false;
++    d.ms_valid = d.ss_stale = false;
+     d.version++;
+     texcache_invalidate(paddr, size);
+     drop_displays(paddr, size, true);
+@@ -2471,6 +2520,7 @@ const Img *surface_snapshot(u32 addr, u32 w, u32 h, u32 fmt) {
+     } else if (sn.id == r->serial && sn.version == r->version) {
+         return sn.tex.get();
+     }
++    flat(*r);
+     VkCommandBuffer cb = rec();
+     barrier(cb);
+     const u32 p[4] = {w * S, h * S, fmt == 1 || fmt == 3 ? 1u : 0u, 0};  // RGB8, RGB565: no alpha
+@@ -2599,6 +2649,11 @@ bool init_device() {
+     if (qfam == ~0u) return false;
+     ts_ok = qf[qfam].timestampValidBits >= 32 && props.limits.timestampPeriod > 0;
+     ts_ns = props.limits.timestampPeriod;
++    {  // (GPU_TEST_TS_BITS=<n>, tests: as with a counter of n bits)
++        u32 bits = qf[qfam].timestampValidBits;
++        if (const char *e = getenv("GPU_TEST_TS_BITS")) bits = std::min<u32>(bits, (u32)std::clamp(atoi(e), 8, 64));
++        ts_mask = bits >= 64 ? ~0ull : (1ull << bits) - 1;
++    }
+     u32 ne = 0;
+     vkEnumerateDeviceExtensionProperties(phys, nullptr, &ne, nullptr);
+     std::vector<VkExtensionProperties> dep(ne);
+@@ -2807,6 +2862,29 @@ void vk_display_transfer(u32 in_paddr, u32 out_paddr, u32 in_dims, u32 out_dims,
+ void vk_set_texture_filter(int mode);
+ const char *vk_texture_filter_name(int mode);
+ 
++namespace {
++u32 ms_launch = 1;  // the samples it started with
++// what puts a target's picture back into its multisampled image, for MS samples
++bool make_restores() {
++    VkShaderModule rc = make_module(compile_glsl(kVkRestoreColorGLSL, shaderc_fragment_shader, "colour restore"));
++    p_rcolor = rc ? make_pipeline(full_module, rc, nullptr, false) : VK_NULL_HANDLE;
++    if (rc) vkDestroyShaderModule(dev, rc, nullptr);
++    auto restore = [](const char *src, const char *name) {
++        VkShaderModule m = make_module(compile_glsl(src, shaderc_fragment_shader, name));
++        VkPipeline p = m ? make_pipeline(full_module, m, nullptr, true) : VK_NULL_HANDLE;
++        if (m) vkDestroyShaderModule(dev, m, nullptr);
++        return p;
++    };
++    if (has_stencil_export) {
++        p_rdepth = restore(kVkRestoreDepthGLSL, "depth restore");
++    } else {
++        p_rdepth_only = restore(kVkRestoreDepthOnlyGLSL, "depth restore");
++        p_rstencil_bit = restore(kVkRestoreStencilBitGLSL, "stencil restore");
++    }
++    return p_rcolor && (p_rdepth || (p_rdepth_only && p_rstencil_bit));
++}
++}  // namespace
++
+ bool vk_init() {
+     if (tried) return active;
+     tried = true;
+@@ -2853,27 +2931,11 @@ bool vk_init() {
+     while (scale_cap > 4 && scale_cap * scale_cap * MS > 20 * vram_gb) scale_cap--;
+     S = std::min(S, scale_cap);
+     LOG("gpu vulkan: internal scale up to %ux (%u GB of video memory, %u samples)\n", scale_cap, vram_gb, MS);
+-    if (MS > 1) {
+-        VkShaderModule rc = make_module(compile_glsl(kVkRestoreColorGLSL, shaderc_fragment_shader, "colour restore"));
+-        p_rcolor = rc ? make_pipeline(full_module, rc, nullptr, false) : VK_NULL_HANDLE;
+-        if (rc) vkDestroyShaderModule(dev, rc, nullptr);
+-        auto restore = [](const char *src, const char *name) {
+-            VkShaderModule m = make_module(compile_glsl(src, shaderc_fragment_shader, name));
+-            VkPipeline p = m ? make_pipeline(full_module, m, nullptr, true) : VK_NULL_HANDLE;
+-            if (m) vkDestroyShaderModule(dev, m, nullptr);
+-            return p;
+-        };
+-        if (has_stencil_export) {
+-            p_rdepth = restore(kVkRestoreDepthGLSL, "depth restore");
+-        } else {
+-            p_rdepth_only = restore(kVkRestoreDepthOnlyGLSL, "depth restore");
+-            p_rstencil_bit = restore(kVkRestoreStencilBitGLSL, "stencil restore");
+-        }
+-        if (!p_rcolor || (!p_rdepth && (!p_rdepth_only || !p_rstencil_bit))) {
+-            LOG("gpu vulkan: MSAA unavailable (restore pipelines failed)\n");
+-            MS = 1;
+-        }
++    if (MS > 1 && !make_restores()) {
++        LOG("gpu vulkan: MSAA unavailable (restore pipelines failed)\n");
++        MS = 1;
+     }
++    want_ms = ms_launch = MS;
+     const char *an = getenv("GPU_ANISO");
+     aniso = an ? (u32)std::clamp(atoi(an), 1, 16) : kDefaultAniso;
+     aniso = std::min(aniso, (u32)props.limits.maxSamplerAnisotropy);
+@@ -2914,15 +2976,15 @@ bool vk_init() {
+     return true;
+ }
+ 
++void fg_reset_targets();  // vk_framegen.inc
+ namespace {
+-void apply_scale(u32 ns) {
++void drop_targets() {
+     drain_all();
+     for (auto &r : rts)
+         if (r->gpu_newer) {
+             if (r->depth) write_back_depth(*r);
+             else write_back_color(*r);
+         }
+-    const size_t dropped = rts.size();
+     rts.clear();
+     scratch_depth.clear();
+     snaps.clear();
+@@ -2930,10 +2992,53 @@ void apply_scale(u32 ns) {
+         std::lock_guard<std::mutex> lk(disp_mtx);
+         disp_free.clear();
+     }
++}
++void apply_scale(u32 ns) {
++    const size_t dropped = rts.size();
++    drop_targets();
+     LOG("gpu vulkan: internal scale %u -> %u (%zu targets remade)\n", S, ns, dropped);
+     if (tf_mode && (S > 2) != (ns > 2)) tf_drop_all();  // upscale factors follow the scale (tf_factor)
+     S = ns;
+ }
++// Other samples (vk_set_msaa): the targets made again, and every pipeline, as each is built for a number of samples.
++// Those used before are waited for by the first draw that needs one, as at the start of the game.
++void apply_msaa(u32 n) {
++    const double t0 = now_ms();
++    drop_targets();
++    fg_reset_targets();
++    std::unique_lock<std::mutex> lk(pipe_mtx);
++    std::deque<std::string> later;
++    later.swap(pipe_queue);        // (the workers take no more until the number is the new one)
++    pipe_cv.wait(lk, [] {  // (one being built is for the old number)
++        for (auto &[k, p] : pipe_cache)
++            if (p->state == 1) return false;
++        return true;
++    });
++    auto drop = [&](VkPipeline &p) {
++        if (p) retire([p] { vkDestroyPipeline(dev, p, nullptr); });
++        p = VK_NULL_HANDLE;
++    };
++    for (VkPipeline *p : {&p_rcolor, &p_rdepth, &p_rdepth_only, &p_rstencil_bit}) drop(*p);
++    const u32 was = MS;
++    MS = n;
++    if (MS > 1 && !make_restores()) MS = 1;
++    want_ms = MS;
++    size_t again = 0;
++    for (const bool shipped : {false, true}) {  // (the ones in use first, then those that were waiting, then the rest)
++        if (shipped) pipe_queue.insert(pipe_queue.end(), later.begin(), later.end());
++        for (auto &[k, p] : pipe_cache) {
++            if (p->state != 2 || p->shipped != shipped) continue;  // (0: still in the queue)
++            drop(p->ps);
++            p->state = 0;
++            p->known = !shipped;
++            pipe_queue.push_back(k);
++            again++;
++        }
++    }
++    if (!pipe_queue.empty()) start_workers();
++    pipe_cv.notify_all();
++    LOG("gpu vulkan: smooth edges %ux -> %ux (%zu pipelines to build again, %.1f ms)\n", was, MS, again, now_ms() - t0);
++}
+ }  // namespace
+ 
+ void vk_set_scale(int s) { want_scale = (u32)std::clamp<int>(s, 1, (int)scale_cap); }
+@@ -2941,11 +3046,19 @@ void vk_set_scale(int s) { want_scale = (u32)std::clamp<int>(s, 1, (int)scale_ca
+ // memory afterwards could re-enter raster_flush: GitHub #14)
+ bool vk_change_pending() {
+     const u32 ws = want_scale.load();
+-    return active && ws && ws != S;
++    return active && ((ws && ws != S) || want_ms.load() != MS);
+ }
+ void vk_apply_pending() {
+     if (const u32 ws = want_scale.load(); active && ws && ws != S) apply_scale(ws);
++    if (const u32 n = want_ms.load(); active && n != MS) apply_msaa(n);
++}
++// the samples of "Smooth edges", for this run of the game: no more than it started with
++void vk_set_msaa(int n) {
++    u32 v = 1;
++    while (v * 2 <= (u32)std::max(n, 1) && v * 2 <= ms_launch) v *= 2;
++    want_ms = v;
+ }
++int vk_msaa() { return active ? (int)want_ms.load() : 0; }
+ int vk_scale() { return active ? (int)(want_scale.load() ? want_scale.load() : S) : 0; }
+ bool vk_scale_is_auto() { return active && !scale_fixed; }
+ int vk_max_scale() { return active ? (int)scale_cap : 4; }
+@@ -3111,7 +3224,7 @@ struct PassOut {
+ // uniforms in us, the vertices the CPU shaded in cbuf, the indices in ibuf, the kernels' in gbuf_dev (gbytes)
+ PassOut encode_pass(const RTConfig &rt, u32 H, GRT &col, GRT *dep, LoadAction cla, LoadAction dla, const std::vector<Prep> &preps,
+                     const Slice &us, const Slice &cbuf, const Slice &ibuf, size_t cbytes, size_t ibytes, size_t gbytes) {
+-    // the pass: with MSAA it draws into the multisampled targets and resolves them into the single-sample ones; a
++    // the pass: with MSAA it draws into the multisampled targets, resolved into the single-sample ones later (flat); a
+     // multisampled target older than its resolved copy (guest memory uploaded since) is restored from it first
+     const bool msaa = MS > 1;
+     const bool restore_c = msaa && !cla.clear && !col.ms_valid;
+@@ -3127,7 +3240,7 @@ PassOut encode_pass(const RTConfig &rt, u32 H, GRT &col, GRT *dep, LoadAction cl
+     ca.clearValue.color.float32[1] = ((cla.color >> 8) & 255) / 255.0f;
+     ca.clearValue.color.float32[2] = ((cla.color >> 16) & 255) / 255.0f;
+     ca.clearValue.color.float32[3] = (cla.color >> 24) / 255.0f;
+-    if (msaa) {
++    if (msaa && eager_resolve) {
+         ca.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
+         ca.resolveImageView = col.tex->view;
+         ca.resolveImageLayout = VK_IMAGE_LAYOUT_GENERAL;
+@@ -3139,7 +3252,7 @@ PassOut encode_pass(const RTConfig &rt, u32 H, GRT &col, GRT *dep, LoadAction cl
+         da.loadOp = dla.clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : restore_d ? VK_ATTACHMENT_LOAD_OP_DONT_CARE : VK_ATTACHMENT_LOAD_OP_LOAD;
+         da.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+         da.clearValue.depthStencil = {dla.depth, dla.stencil};
+-        if (msaa) {
++        if (msaa && eager_resolve) {
+             da.resolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+             da.resolveImageView = dep->tex->view;
+             da.resolveImageLayout = VK_IMAGE_LAYOUT_GENERAL;
+@@ -3246,6 +3359,12 @@ PassOut encode_pass(const RTConfig &rt, u32 H, GRT &col, GRT *dep, LoadAction cl
+     begin();
+     col.ms_valid = true;
+     if (dep) dep->ms_valid = true;
++    if (msaa) {
++        st_ms.rcolor += restore_c, st_ms.rdepth += restore_d;
++        col.ss_stale = !eager_resolve;
++        if (dep) dep->ss_stale = !eager_resolve;
++        if (eager_resolve) st_ms.color++, st_ms.depth += dep != nullptr, st_ms.pixels += (u64)rt.w * H * S * S * (dep ? 2 : 1);
++    }
+     // the draws: PICA y up, so the viewport is flipped (Metal's NDC y up maps to the image's first rows)
+     {
+         const VkViewport v = {0, (float)(rt.h * S), (float)(rt.w * S), -(float)(rt.h * S), 0, 1};
+@@ -3613,6 +3732,11 @@ void vk_poll() {
+         static u32 polls = 0, step = 0;
+         if (flip && ++polls % flip == 0) want_scale = std::min<u32>(2 + step++ % 3, scale_cap);
+     }
++    {  // GPU_MSAA_FLIP=<n> (tests): the samples are changed every n polls: as at the start, half, 1
++        static const u32 flip = getenv("GPU_MSAA_FLIP") ? (u32)atoi(getenv("GPU_MSAA_FLIP")) : 0;
++        static u32 polls = 0, step = 0;
++        if (flip && ++polls % flip == 0) step++, vk_set_msaa(step % 3 == 0 ? (int)ms_launch : step % 3 == 1 ? (int)ms_launch / 2 : 1);
++    }
+     static double last = now_ms();
+     const double t = now_ms();
+     if (t - last >= 2000) {
+@@ -3625,6 +3749,10 @@ void vk_poll() {
+                 b * 1000 / ((t - last) / 1000), S, MS, (unsigned long long)cbs_made.exchange(0),
+                 (unsigned long long)flushes.exchange(0), st_fetch);
+             st_fetch = 0;
++            if (MS > 1)
++                LOG("[gpu] smooth edges: %u colour and %u depth targets resolved (%.1f million pixels), %u and %u restored\n", st_ms.color,
++                    st_ms.depth, st_ms.pixels / 1e6, st_ms.rcolor, st_ms.rdepth);
++            st_ms = {};
+             LOG("[gpu] textures: %u decoded in %.2f ms, %u uploaded in %.2f ms; filter %s: %u upscaled + %u updated "
+                 "(%u tiles) in %.2f ms, %zu MiB\n",
+                 g_tex_decodes, g_tex_decode_ms, st_uploads, st_upload_ms, vk_texture_filter_name(tf_mode), st_upscaled,
+@@ -3746,12 +3874,15 @@ void drop_displays(u32 paddr, u32 size, bool definite) {
+ void encode_rot(VkCommandBuffer cb, GRT &src, const Buf &dst, u32 rows, u32 TW, u32 flags, u32 row0) {
+     const u32 key = rows == 320 * S ? (key_black_bottom || key_black.load(std::memory_order_relaxed) ? 2 : 0) | (key_green.load(std::memory_order_relaxed) ? 4 : 0) | (key_green_strict.load(std::memory_order_relaxed) ? 8 : 0) : 0;
+     const u32 prm[4] = {TW, rows, (flags & 1) | key, row0 * S};
++    flat(src);
+     dispatch(cb, K_ROT, {ki(4, *src.tex), kb(0, dst)}, prm, nullptr, rows, TW);
+ }
+ // GPU_TEST_BUSY=<n> (tests): the top screen's copy made n times more, as on a GPU too slow for the game
+ void test_busy(VkCommandBuffer cb, GRT &src, const Buf &dst, u32 rows, u32 TW, u32 flags, u32 row0) {
+     static const int n = getenv("GPU_TEST_BUSY") ? std::clamp(atoi(getenv("GPU_TEST_BUSY")), 0, 20000) : 0;
+-    for (int i = 0; i < n; i++) barrier(cb), encode_rot(cb, src, dst, rows, TW, flags, row0);
++    // GPU_TEST_BUSY_MSAA=<n>: the same, only while Smooth edges are on
++    static const int nm = getenv("GPU_TEST_BUSY_MSAA") ? std::clamp(atoi(getenv("GPU_TEST_BUSY_MSAA")), 0, 20000) : 0;
++    for (int i = 0; i < n + (MS > 1 ? nm : 0); i++) barrier(cb), encode_rot(cb, src, dst, rows, TW, flags, row0);
+ }
+ 
+ DisplayImage &new_display(u32 out_paddr, u32 out_size, u32 out_dims, u32 flags, u32 w, u32 h) {
+@@ -3766,7 +3897,7 @@ DisplayImage &new_display(u32 out_paddr, u32 out_size, u32 out_dims, u32 flags,
+ void clear_now(GRT &r) {
+     r.clear_next = false;
+     clear_image(*r.tex, false, 0, 0, 0);
+-    r.ms_valid = false;
++    r.ms_valid = r.ss_stale = false;
+ }
+ // frame generation: the frontend's present images, two sets of n (in a set: the in-between pictures, then the frame
+ // itself), written in turn so that the set being shown is left alone
+@@ -3874,6 +4005,7 @@ bool vk_texture_copy(u32 in_paddr, u32 out_paddr, u32 size, u32 in_width, u32 in
+     const u32 bytes = (rows / 8 - 1) * wd * 8 * bpp + line;
+     GRT *d = dest_surface(out_paddr, wd, rows, src->fmt, src, bytes);
+     if (!d) return false;
++    flat(*src), flat(*d);
+     copy_image(*src->tex, *d->tex, 0, (s32)(sy0 * S), cols * S, rows * S, VK_IMAGE_ASPECT_COLOR_BIT);
+     gpu_wrote(*d, out_paddr, bytes);
+     if (prompt_writeback(*d)) heap_write_back(*d);
+@@ -3908,6 +4040,7 @@ bool vk_gpu_transfer(u32 in_paddr, u32 out_paddr, u32 in_dims, u32 out_dims, u32
+     const u32 bytes = out_w * out_h * pixel_bytes(out_fmt);
+     GRT *d = dest_surface(out_paddr, out_w, out_h, pix_to_cbuf(out_fmt), src, bytes);
+     if (!d) return false;
++    flat(*src), flat(*d);
+     VkCommandBuffer cb = rec();
+     barrier(cb);
+     const u32 p[4] = {out_w * S, out_h * S, sy0 * S, 0};
+@@ -4314,6 +4447,8 @@ const HwBackend *vulkan_backend() {
+         .scale_is_auto = vk_scale_is_auto,
+         .max_scale = vk_max_scale,
+         .busy = vk_busy,
++        .set_msaa = vk_set_msaa,
++        .msaa = vk_msaa,
+         .set_texture_filter = vk_set_texture_filter,
+         .texture_filter_count = vk_texture_filter_count,
+         .texture_filter_name = vk_texture_filter_name,
+diff --git a/runtime/gpu_iface.h b/runtime/gpu_iface.h
+index a5f4825..c0865ef 100644
+--- a/runtime/gpu_iface.h
++++ b/runtime/gpu_iface.h
+@@ -93,6 +93,11 @@ int scale();
+ bool scale_is_auto();
+ int max_scale();  // the highest scale set_scale takes on this device
+ float busy();  // fraction of the last ~2 s the GPU spent on our work (0 without Metal)
++// "Smooth edges": the samples per pixel in use (0: not known), and fewer of them for this run of the game (any thread;
++// from the next command list on)
++int msaa();
++void set_msaa(int n);
++bool msaa_lowered();  // set_msaa was used
+ // Texture filter of the Metal backend: upscales the game's textures once when they are loaded (0 = off,
+ // the default; GPU_TEX_FILTER=<mode> at launch). Callable from any thread; takes effect at the next draw.
+ void set_texture_filter(int mode);
+diff --git a/runtime/lang.cpp b/runtime/lang.cpp
+index aecc728..fcdee23 100644
+--- a/runtime/lang.cpp
++++ b/runtime/lang.cpp
+@@ -90,6 +90,21 @@ const Entry kTable[] = {
+      " (en el próximo inicio)"},
+     {" Applies after a restart.", " Prend effet après relance du jeu.", " Gilt nach einem Neustart.",
+      " Vale dopo un riavvio.", " Se aplica tras reiniciar."},
++    {" Lowered until the next start: the graphics card can't keep up.",
++     " Réduit jusqu'au prochain lancement : la carte graphique ne suit pas.",
++     " Bis zum nächsten Start verringert: Die Grafikkarte kommt nicht mit.",
++     " Ridotto fino al prossimo avvio: la scheda grafica non ce la fa.",
++     " Reducido hasta el próximo inicio: la tarjeta gráfica no da abasto."},
++    {"Smooth edges lowered for now: the graphics card can't keep up",
++     "Bords lisses réduits pour l'instant : la carte graphique ne suit pas",
++     "Glatte Kanten vorerst verringert: Die Grafikkarte kommt nicht mit",
++     "Bordi morbidi ridotti per ora: la scheda grafica non ce la fa",
++     "Bordes suaves reducidos por ahora: la tarjeta gráfica no da abasto"},
++    {"Smooth edges turned off for now: the graphics card can't keep up",
++     "Bords lisses désactivés pour l'instant : la carte graphique ne suit pas",
++     "Glatte Kanten vorerst aus: Die Grafikkarte kommt nicht mit",
++     "Bordi morbidi disattivati per ora: la scheda grafica non ce la fa",
++     "Bordes suaves desactivados por ahora: la tarjeta gráfica no da abasto"},
+     {" A change applies after a restart.", " Tout changement prend effet après relance du jeu.",
+      " Eine Änderung gilt nach einem Neustart.", " Una modifica vale dopo un riavvio.",
+      " Un cambio se aplica tras reiniciar."},
+diff --git a/runtime/menu.cpp b/runtime/menu.cpp
+index 3873956..e24c454 100644
+--- a/runtime/menu.cpp
++++ b/runtime/menu.cpp
+@@ -348,7 +348,9 @@ Rows rows(Page p) {
+             });
+         val(r, "Smooth edges", s.msaa > 1 ? std::to_string(s.msaa) + "×" : "Off",
+             std::string(T("Smooths the jagged edges of the 3D picture (anti-aliasing).")) +
+-                T(s.msaa != msaa_at_launch ? " Applies after a restart." : " A change applies after a restart."),
++                T(s.msaa == msaa_at_launch && gpu::msaa_lowered()
++                      ? " Lowered until the next start: the graphics card can't keep up."
++                  : s.msaa != msaa_at_launch ? " Applies after a restart." : " A change applies after a restart."),
+             [&s](int d) { cycle(s.msaa, {1, 2, 4, 8}, d); });
+         if (texpack::present())
+             val(r, "Texture pack", !s.texture_pack ? "Off" : texpack::count() ? F("On  ·  %d textures", (int)texpack::count()) : "On (no textures found)",

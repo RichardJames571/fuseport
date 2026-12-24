@@ -40,6 +40,6 @@ If you run into something that isn't listed, please report it on the [Issues pag
 - The game itself must be the USA version with update 2.2.0. French, German, Italian and Spanish come from the
   European 2.2.0 update (see the builder's "Languages" page).
 - On an Intel Arc B580 the game ran at about 15 pictures a second for long stretches in one player's log, with "Smooth edges"
-  on. If the game is slow on an Intel card, turn "Smooth edges" off (Esc > Picture, applies after a restart), and please
-  tell us whether it helped.
+  on. Since 0.6.3 that setting costs less, and the game lowers it by itself when a card can't keep up; not confirmed on that
+  card yet. If the game is still slow on an Intel card, please open an issue with your log.txt.
 - Linux and Steam Deck are barely tested, far less than Windows. Please report anything you find.

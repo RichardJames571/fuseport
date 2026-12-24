@@ -8,6 +8,8 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 - Loading a quick save no longer closes the game when its folder has a space in its name (for example "My Games"). If the game ever fails to start again by itself, it now says so.
 - The Fill all Energy cheat now works anywhere once a save is loaded, also in the middle of a battle. Before, it could say "try again in the field".
 - Motion at 30 fps should be more even on graphics cards that are slow to show each picture (#15). This is about the choppier fights some players saw since 0.6.2. We could only test it with a simulated slow card, so please tell us how it runs for you.
+- "Smooth edges" makes about a quarter less work for the graphics card and looks the same. If a card still can't keep up, the game lowers the setting or turns it off by itself until you close the game, and says so on screen; your own choice stays saved. This is for the slow game on an Intel Arc B580 (#15), and is only tested on a card slowed down on purpose.
+- Automatic resolution can no longer stop adjusting itself after a while on some graphics cards.
 - Status words such as "Unseal" no longer stay on screen during attack scenes after you hold the button that shows both teams (#15).
 - Widescreen with Smooth motion: switching widescreen on or off no longer shows a picture or two in the wrong shape.
 - The battle menu no longer vanishes for the rest of a turn when the button that shows both teams (LB / C) is held as the menu opens or closes (#8).
@@ -17,6 +19,7 @@ Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 - Messages that name a button now show the button you really press, on a controller or the keyboard (also German, French and other keyboard layouts), instead of the 3DS one.
 - The "Teams" label no longer covers "No" on the question about running from a battle.
 - The Back button's red shadow no longer sticks out behind the button shown in its place.
+- A panel the game has closed (the radar, for example) can no longer come back by itself.
 - If an effect ever crashes the graphics driver, the game no longer remembers it and builds it again at every start; after two start-up crashes in a row over remembered effects, it starts with a fresh list.
 - Builder: long lines are no longer cut off at the right in a small window.
 - The log from before a restart (a quick load, or "Restart game") is now always kept as log.txt.prev, and the log says how busy the graphics card is, to help with speed reports.
