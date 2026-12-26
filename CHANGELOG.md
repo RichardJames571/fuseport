@@ -2,6 +2,11 @@
 
 Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
+## 0.6.4
+
+- Finished pictures are now copied out of the graphics card in one go instead of being written to the PC's memory in very many small pieces. This is our best guess at why fights are slow on an Intel Arc B580 (#15); it is not confirmed on that card, and other cards should notice no difference.
+- The log now says how the graphics card's time is split between drawing, screen images and copies back to the game, to help with speed reports.
+
 ## 0.6.3
 
 - Fixed a crash right at start-up on some Intel Arc graphics (seen on an Arc B390 laptop). The game saved its copy of the compiled shaders while it was still building new ones into it, and that driver crashed on it; the save now waits until nothing is building. If saving ever crashes anyway, the next start runs without that copy instead of crashing again (and after a second such crash it stays off on that PC).

@@ -1,0 +1,363 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index 9bbc6cc..8fe1cec 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -3810,6 +3810,13 @@ void frontend_run() {
+                     LOG("[stats] GPU: %.0f%% busy over %.0f s (at most %.0f%% over 2 s), internal scale %d\n", busy_n ? busy_sum * 100 / busy_n : 0.0,
+                         span, busy_most * 100, gpu::scale());
+                     busy_sum = busy_n = busy_most = 0;
++                    if (double ms[3]; true) {
++                        u64 n[3];
++                        if (gpu::work_stats(ms, n))
++                            LOG("[stats] GPU ms/s: drawing %.1f (%llu), screen images %.1f (%llu), write-backs %.1f (%llu); 60 fps %s, smooth motion %d, smooth edges %dx\n", ms[0] / span,
++                                (unsigned long long)n[0], ms[1] / span, (unsigned long long)n[1], ms[2] / span, (unsigned long long)n[2],
++                                g_settings.fps60 ? "on" : "off", (int)g_settings.smooth, gpu::msaa());
++                    }
+                     profile::log_guard_stats();
+                     {
+                         const std::string th = platform::thread_cpu_report(span);
+diff --git a/runtime/gpu/hw.cpp b/runtime/gpu/hw.cpp
+index 56a4594..50583b5 100644
+--- a/runtime/gpu/hw.cpp
++++ b/runtime/gpu/hw.cpp
+@@ -108,6 +108,7 @@ void set_msaa(int n) {
+ bool msaa_lowered() { return lowered; }
+ int msaa() { return g_hw && g_hw->msaa ? g_hw->msaa() : 0; }
+ float busy() { return g_hw ? g_hw->busy() : 0; }
++bool work_stats(double ms[3], u64 n[3]) { return g_hw && g_hw->work_stats && g_hw->work_stats(ms, n); }
+ void set_texture_filter(int mode) {
+     if (g_hw) g_hw->set_texture_filter(mode);
+     else pending_filter = mode;
+diff --git a/runtime/gpu/pica.h b/runtime/gpu/pica.h
+index be6f2ba..cb2ab61 100644
+--- a/runtime/gpu/pica.h
++++ b/runtime/gpu/pica.h
+@@ -564,6 +564,7 @@ struct HwBackend {
+     bool (*scale_is_auto)();
+     int (*max_scale)();  // (may be null: 4)
+     float (*busy)();
++    bool (*work_stats)(double ms[3], u64 n[3]) = nullptr;  // (gpu_iface.h)
+     void (*set_msaa)(int n);  // (these two may be null)
+     int (*msaa)();
+     void (*set_texture_filter)(int mode);
+diff --git a/runtime/gpu/vulkan.cpp b/runtime/gpu/vulkan.cpp
+index 9eab163..f0ad40a 100644
+--- a/runtime/gpu/vulkan.cpp
++++ b/runtime/gpu/vulkan.cpp
+@@ -125,6 +125,7 @@ struct Buf {
+     VmaAllocation a = nullptr;
+     u8 *p = nullptr;  // mapped (host-visible ones)
+     size_t size = 0;
++    std::shared_ptr<Buf> dev;  // (gpu_side: its copy in the GPU's own memory, which the kernels write)
+     ~Buf() {
+         if (!b) return;
+         VkBuffer bb = b;
+@@ -155,6 +156,24 @@ BufP make_buf(size_t n, Mem m) {
+     return b;
+ }
+ 
++// What the kernels write for the CPU (screen images, write-backs: a byte or a pixel at a time) is written into the
++// GPU's own memory, and copied to the host's in one go (to_host). Written straight into the host's memory, each of
++// those millions of small writes a picture can be a transfer of its own over the bus: a likely reason for 36 ms of GPU
++// time a frame on an Arc B580 (GitHub #15). Not where the readback memory is the GPU's own already (integrated GPUs).
++// GPU_HOST_WRITES=1 (tests): straight into the host's memory, as before.
++Buf &gpu_side(Buf &b) {
++    static const bool direct = getenv("GPU_HOST_WRITES") && atoi(getenv("GPU_HOST_WRITES"));
++    if (direct) return b;
++    if (!b.dev) {
++        VkMemoryPropertyFlags f = 0;
++        vmaGetAllocationMemoryProperties(vma, b.a, &f);
++        if ((f & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) || props.deviceType != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) return b;
++        b.dev = make_buf(b.size, Mem::Device);
++    }
++    return *b.dev;
++}
++const Buf &gpu_side_made(const Buf &b) { return b.dev ? *b.dev : b; }  // (what gpu_side gave)
++
+ struct Img {
+     VkImage img = VK_NULL_HANDLE;
+     VmaAllocation a = nullptr;
+@@ -182,10 +201,12 @@ using ImgP = std::shared_ptr<Img>;
+ // One command buffer recorded at a time; submitted at the end of a command list (vk_end_list) or before work that
+ // must come after it, then reused once its timeline value is reached. The chunks of host memory it used for its
+ // uploads go back to chunk_free then.
++enum class Work { Draw, Screen, WriteBack, Count };  // drawing (and all else), screen images, write-backs
+ struct Cmd {
+     VkCommandBuffer cb = VK_NULL_HANDLE;
+     u64 value = 0;
+     u32 qslot = 0;  // timestamp queries 2*qslot, 2*qslot+1
++    Work work = Work::Draw;  // (what its GPU time counts as)
+     std::vector<BufP> chunks;
+ };
+ VkCommandPool cmd_pool;
+@@ -208,6 +229,7 @@ u64 ts_mask = ~0ull;  // its valid bits (36 on some GPUs: it starts over within
+ std::atomic<float> busy_frac{0};
+ double gpu_busy = 0, busy_end = 0;  // seconds (GX thread)
+ std::atomic<u64> cbs_made{0}, flushes{0};
++std::atomic<u64> work_us[(int)Work::Count], work_n[(int)Work::Count];  // (vk_work_stats: since it was last asked)
+ 
+ void reap(u64 done) {
+     while (!inflight.empty() && inflight.front()->value <= done) {
+@@ -222,7 +244,11 @@ void reap(u64 done) {
+                 // (the counter started over: without this the GPU counted as idle from then on)
+                 if (busy_end - t1 > (double)ts_mask * ts_ns * 1e-9 / 2) busy_end = 0;
+                 const double b = std::max(t0, busy_end);
+-                if (t1 > b) gpu_busy += t1 - b;
++                if (t1 > b) {
++                    gpu_busy += t1 - b;
++                    work_us[(int)c->work] += (u64)((t1 - b) * 1e6);
++                }
++                work_n[(int)c->work]++;
+                 busy_end = std::max(busy_end, t1);
+             }
+         }
+@@ -272,6 +298,18 @@ void barrier(VkCommandBuffer cb) {
+     vkCmdPipelineBarrier2(cb, &di);
+ }
+ 
++// the first n bytes of b between its GPU side and the host's memory, after what was recorded before (to_host: before the
++// CPU reads them; to_gpu: bytes the CPU put there first)
++void copy_sides(VkCommandBuffer cb, const Buf &b, size_t n, bool to_gpu) {
++    if (!b.dev) return;
++    barrier(cb);
++    const VkBufferCopy c{0, 0, std::min<VkDeviceSize>(n, b.size)};
++    vkCmdCopyBuffer(cb, to_gpu ? b.b : b.dev->b, to_gpu ? b.dev->b : b.b, 1, &c);
++    if (to_gpu) barrier(cb);
++}
++void to_host(VkCommandBuffer cb, const Buf &b, size_t n) { copy_sides(cb, b, n, false); }
++void to_gpu(VkCommandBuffer cb, const Buf &b, size_t n) { copy_sides(cb, b, n, true); }
++
+ // the command buffer being recorded (begun if none)
+ VkCommandBuffer rec() {
+     if (cur) return cur->cb;
+@@ -288,6 +326,7 @@ VkCommandBuffer rec() {
+     cur = free_cmds.back();
+     free_cmds.pop_back();
+     cur->qslot = qnext++ % kQuerySlots;
++    cur->work = Work::Draw;
+     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+     VK_CHECK(vkBeginCommandBuffer(cur->cb, &bi));
+@@ -341,9 +380,11 @@ u64 submit() {
+ }
+ 
+ // metal.mm's new_cb(): what is recorded from here on runs after everything recorded so far (which goes now)
+-VkCommandBuffer new_cb() {
++VkCommandBuffer new_cb(Work w = Work::Draw) {
+     submit();
+-    return rec();
++    const VkCommandBuffer cb = rec();
++    cur->work = w;
++    return cb;
+ }
+ 
+ struct Slice {
+@@ -1055,9 +1096,11 @@ void write_back_color(GRT &r) {
+     thread_local std::vector<u8> was;
+     if (!guest_kept(r, "vulkan", &was)) return note_late_write_back(r, false);
+     ensure_buffer(stage_color, rt_bytes(r));
+-    VkCommandBuffer cb = new_cb();
++    flat(r);  // (before: smooth edges' resolves count as drawing)
++    VkCommandBuffer cb = new_cb(Work::WriteBack);
+     barrier(cb);
+-    encode_guest_color(cb, r, *stage_color);
++    encode_guest_color(cb, r, gpu_side(*stage_color));
++    to_host(cb, *stage_color, rt_bytes(r));
+     wait_value(submit(), "colour write-back", r.addr);
+     stage_color->invalidate();
+     land_write_back(r, stage_color->p, was);
+@@ -1072,8 +1115,8 @@ void write_back_depth(GRT &r) {
+     ensure_buffer(stage_depth, (size_t)W * H * 4, Mem::Device);
+     ensure_buffer(stage_stencil, (size_t)W * H, Mem::Device);
+     ensure_buffer(stage_dbytes, rt_bytes(r));
+-    VkCommandBuffer cb = new_cb();
+     flat(r);
++    VkCommandBuffer cb = new_cb(Work::WriteBack);
+     barrier(cb);
+     const VkBufferImageCopy cd = buf_copy(0, W, H, VK_IMAGE_ASPECT_DEPTH_BIT);
+     vkCmdCopyImageToBuffer(cb, r.tex->img, VK_IMAGE_LAYOUT_GENERAL, stage_depth->b, 1, &cd);
+@@ -1082,9 +1125,12 @@ void write_back_depth(GRT &r) {
+     // into guest memory's format (unchanged where a format has no stencil or fewer depth bytes)
+     memcpy(stage_dbytes->p, was.data(), rt_bytes(r));
+     stage_dbytes->flush();
++    Buf &dbytes = gpu_side(*stage_dbytes);
++    to_gpu(cb, *stage_dbytes, rt_bytes(r));
+     barrier(cb);
+     const u32 prm[4] = {r.w, r.h, S, r.fmt};
+-    dispatch(cb, K_ENC_DEPTH, {kb(0, *stage_depth), kb(1, *stage_stencil), kb(2, *stage_dbytes)}, prm, nullptr, r.w, r.h);
++    dispatch(cb, K_ENC_DEPTH, {kb(0, *stage_depth), kb(1, *stage_stencil), kb(2, dbytes)}, prm, nullptr, r.w, r.h);
++    to_host(cb, *stage_dbytes, rt_bytes(r));
+     wait_value(submit(), "depth write-back", r.addr);
+     stage_dbytes->invalidate();
+     land_write_back(r, stage_dbytes->p, was);
+@@ -2309,8 +2355,10 @@ PendingXfer *defer_depth_writeback(GRT &r) {
+     op->gbytes = take_buffer(xbuf_free, nb);
+     memcpy(op->gbytes->p, pptr(r.addr), nb);  // (bytes a format has no depth or stencil for stay as they are)
+     op->gbytes->flush();
+-    VkCommandBuffer cb = new_cb();
+     flat(r);
++    VkCommandBuffer cb = new_cb(Work::WriteBack);
++    Buf &gbytes = gpu_side(*op->gbytes);
++    to_gpu(cb, *op->gbytes, nb);
+     barrier(cb);
+     const VkBufferImageCopy cd = buf_copy(0, W, H, VK_IMAGE_ASPECT_DEPTH_BIT);
+     vkCmdCopyImageToBuffer(cb, r.tex->img, VK_IMAGE_LAYOUT_GENERAL, stage_depth->b, 1, &cd);
+@@ -2318,7 +2366,8 @@ PendingXfer *defer_depth_writeback(GRT &r) {
+     vkCmdCopyImageToBuffer(cb, r.tex->img, VK_IMAGE_LAYOUT_GENERAL, stage_stencil->b, 1, &cs);
+     barrier(cb);
+     const u32 prm[4] = {r.w, r.h, S, r.fmt};
+-    dispatch(cb, K_ENC_DEPTH, {kb(0, *stage_depth), kb(1, *stage_stencil), kb(2, *op->gbytes)}, prm, nullptr, r.w, r.h);
++    dispatch(cb, K_ENC_DEPTH, {kb(0, *stage_depth), kb(1, *stage_stencil), kb(2, gbytes)}, prm, nullptr, r.w, r.h);
++    to_host(cb, *op->gbytes, nb);
+     op->tl = submit();
+     r.gpu_newer = false;
+     pending.push_back(std::move(op));
+@@ -2340,7 +2389,7 @@ void restore_from(GRT &c, PendingXfer &op) {
+     VkCommandBuffer cb = rec();
+     barrier(cb);
+     const u32 prm[4] = {c.w, c.h, S, cbuf_to_pixfmt(c.fmt)};
+-    dispatch(cb, K_DEC, {kb(0, *op.gbytes, off, rt_bytes(c)), ki(5, *c.tex)}, prm, nullptr, c.w * S, c.h * S);
++    dispatch(cb, K_DEC, {kb(0, gpu_side_made(*op.gbytes), off, rt_bytes(c)), ki(5, *c.tex)}, prm, nullptr, c.w * S, c.h * S);
+ }
+ 
+ // ---------------------------------------------------------------- GPU copies of guest images
+@@ -2363,9 +2412,11 @@ void defer_color_writeback(GRT &r) {
+     op->rt = &r;
+     op->in_paddr = r.addr;
+     op->gbytes = take_buffer(xbuf_free, rt_bytes(r));
+-    VkCommandBuffer cb = new_cb();
++    flat(r);
++    VkCommandBuffer cb = new_cb(Work::WriteBack);
+     barrier(cb);
+-    encode_guest_color(cb, r, *op->gbytes);
++    encode_guest_color(cb, r, gpu_side(*op->gbytes));
++    to_host(cb, *op->gbytes, rt_bytes(r));
+     op->tl = submit();
+     r.gpu_newer = false;
+     pending.push_back(std::move(op));
+@@ -2958,6 +3009,13 @@ bool vk_init() {
+         ci.addressModeU = ci.addressModeV = ci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+         VK_CHECK(vkCreateSampler(dev, &ci, nullptr, &dummy_sampler));
+         dummy_buf = make_buf(64 * 1024, Mem::Device);
++        {
++            VkMemoryPropertyFlags up = 0, rb = 0;
++            vmaGetAllocationMemoryProperties(vma, make_buf(64 * 1024, Mem::Upload)->a, &up);
++            vmaGetAllocationMemoryProperties(vma, make_buf(64 * 1024, Mem::Readback)->a, &rb);
++            LOG("gpu vulkan: vertices and tables are read from the %s memory, pictures for the CPU are written to the %s\n",
++                up & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT ? "GPU's" : "system's", rb & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT ? "GPU's" : "system's");
++        }
+         black = make_img(1, 1, VK_FORMAT_R8G8B8A8_UNORM, 1, kTexUsage);
+         clear_image(*black, false, 0, 0, 0);
+         wait_value(submit());
+@@ -3063,6 +3121,12 @@ int vk_scale() { return active ? (int)(want_scale.load() ? want_scale.load() : S
+ bool vk_scale_is_auto() { return active && !scale_fixed; }
+ int vk_max_scale() { return active ? (int)scale_cap : 4; }
+ float vk_busy() { return active ? busy_frac.load() : 0; }
++// the GPU time (ms) and number of command buffers of each kind of work (Work) since it was last asked
++bool vk_work_stats(double ms[3], u64 n[3]) {
++    if (!active || !ts_ok) return false;
++    for (int i = 0; i < (int)Work::Count; i++) ms[i] = work_us[i].exchange(0) / 1000.0, n[i] = work_n[i].exchange(0);
++    return true;
++}
+ void vk_set_texture_filter(int mode) { want_filter = std::clamp(mode, 0, (int)kVkTfCount - 1); }
+ int vk_texture_filter_count() { return kVkTfCount; }
+ const char *vk_texture_filter_name(int mode) {
+@@ -3936,8 +4000,9 @@ bool vk_defer_transfer(u32 in_paddr, u32 out_paddr, u32 in_dims, u32 out_dims, u
+     auto op = std::make_unique<PendingXfer>();
+     op->rt_writeback = writeback;
+     const u32 TW = (out_dims & 0xffff) * S, rows = (out_dims >> 16) * S;  // (the columns transferred)
+-    VkCommandBuffer cb = new_cb();
+     if (src->clear_next) clear_now(*src);
++    flat(*src);
++    VkCommandBuffer cb = new_cb(Work::Screen);
+     op->gbytes = take_buffer(xbuf_free, rt_bytes(*src));
+     op->obytes = take_buffer(xbuf_free, out_size);
+     if (!owas_free.empty()) op->owas = std::move(owas_free.back()), owas_free.pop_back();
+@@ -3947,14 +4012,18 @@ bool vk_defer_transfer(u32 in_paddr, u32 out_paddr, u32 in_dims, u32 out_dims, u
+         op->disp = take_buffer(disp_free, (size_t)TW * rows * 4);
+     }
+     barrier(cb);
+-    encode_guest_color(cb, *src, *op->gbytes);
+-    encode_rot(cb, *src, *op->disp, rows, TW, flags, row0);
+-    if ((out_dims >> 16) == 400) test_busy(cb, *src, *op->disp, rows, TW, flags, row0);
++    Buf &gbytes = gpu_side(*op->gbytes), &obytes = gpu_side(*op->obytes), &disp = gpu_side(*op->disp);
++    encode_guest_color(cb, *src, gbytes);
++    encode_rot(cb, *src, disp, rows, TW, flags, row0);
++    if ((out_dims >> 16) == 400) test_busy(cb, *src, disp, rows, TW, flags, row0);
+     barrier(cb);
+     const u32 scaling = (flags >> 24) & 3;
+     const u32 out_w = (out_dims & 0xffff) >> (scaling ? 1 : 0), out_h = (out_dims >> 16) >> (scaling == 2 ? 1 : 0);
+     const u32 tp[4] = {in_dims & 0xffff, out_w, out_h, flags}, tq[4] = {in_paddr - src->addr, 0, 0, 0};
+-    dispatch(cb, K_TCONV, {kb(0, *op->gbytes), kb(1, *op->obytes)}, tp, tq, out_w, out_h);
++    dispatch(cb, K_TCONV, {kb(0, gbytes), kb(1, obytes)}, tp, tq, out_w, out_h);
++    if (writeback) to_host(cb, *op->gbytes, rt_bytes(*src));
++    to_host(cb, *op->obytes, out_size);
++    to_host(cb, *op->disp, (size_t)TW * rows * 4);  // (the profile's samples, screenshots; shown from its GPU side)
+     op->tl = submit();
+     if (g_framegen && (out_dims >> 16) == 400) fg_on_transfer(*src, rows, TW, flags, row0);
+     if ((out_dims >> 16) == 400) fg_apply_want();
+@@ -4081,11 +4150,14 @@ void vk_display_transfer(u32 in_paddr, u32 out_paddr, u32 in_dims, u32 out_dims,
+         std::lock_guard<std::mutex> lk(disp_mtx);
+         buf = take_buffer(disp_free, (size_t)TW * rows * 4);
+     }
+-    VkCommandBuffer cb = new_cb();
+     if (src->clear_next) clear_now(*src);
++    flat(*src);
++    VkCommandBuffer cb = new_cb(Work::Screen);
+     barrier(cb);
+-    encode_rot(cb, *src, *buf, rows, TW, flags, row0);
+-    if (out_h0 == 400) test_busy(cb, *src, *buf, rows, TW, flags, row0);
++    Buf &disp = gpu_side(*buf);
++    encode_rot(cb, *src, disp, rows, TW, flags, row0);
++    if (out_h0 == 400) test_busy(cb, *src, disp, rows, TW, flags, row0);
++    to_host(cb, *buf, (size_t)TW * rows * 4);
+     const u64 tl = submit();  // (not waited for: the UI waits if it reads the image before the GPU made it)
+     if (g_framegen && out_h0 == 400) fg_on_transfer(*src, rows, TW, flags, row0);
+     if (out_h0 == 400) fg_apply_want();
+@@ -4210,11 +4282,11 @@ bool copy_view(const Buf &buf, u32 dw, const DisplayView<DisplayImage> &v, u64 t
+     c.bufferRowLength = dw;
+     c.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+     c.imageExtent = {v.w, v.h, 1};
+-    vkCmdCopyBufferToImage(cb, buf.b, pi.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
++    vkCmdCopyBufferToImage(cb, gpu_side_made(buf).b, pi.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+     image_barrier(cb, pi.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                   VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                   VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+-    ui_submit_wait(tl);
++    ui_submit_wait(std::max(tl, completed_value()));  // (tl 0: done, but its writes are not this queue's to see yet)
+     return true;
+ }
+ // a picture (w x h RGBA8 rows in b) into a present image, in the GX thread's command stream
+@@ -4447,6 +4519,7 @@ const HwBackend *vulkan_backend() {
+         .scale_is_auto = vk_scale_is_auto,
+         .max_scale = vk_max_scale,
+         .busy = vk_busy,
++        .work_stats = vk_work_stats,
+         .set_msaa = vk_set_msaa,
+         .msaa = vk_msaa,
+         .set_texture_filter = vk_set_texture_filter,
+diff --git a/runtime/gpu_iface.h b/runtime/gpu_iface.h
+index c0865ef..448e45c 100644
+--- a/runtime/gpu_iface.h
++++ b/runtime/gpu_iface.h
+@@ -93,6 +93,8 @@ int scale();
+ bool scale_is_auto();
+ int max_scale();  // the highest scale set_scale takes on this device
+ float busy();  // fraction of the last ~2 s the GPU spent on our work (0 without Metal)
++// the GPU's time (ms) and command buffers by kind since the last call: drawing, screen images, write-backs (false: unknown)
++bool work_stats(double ms[3], u64 n[3]);
+ // "Smooth edges": the samples per pixel in use (0: not known), and fewer of them for this run of the game (any thread;
+ // from the next command list on)
+ int msaa();
+diff --git a/runtime/gpu_weak.cpp b/runtime/gpu_weak.cpp
+index 34fd94b..2542f52 100644
+--- a/runtime/gpu_weak.cpp
++++ b/runtime/gpu_weak.cpp
+@@ -20,6 +20,7 @@ __attribute__((weak)) void set_clear_after_top_transfer(bool) {}
+ __attribute__((weak)) void set_key_black_bottom(bool) {}
+ __attribute__((weak)) void vblank() {}
+ __attribute__((weak)) void texture_copy(u32, u32, u32, u32, u32, u32) {}
++__attribute__((weak)) bool work_stats(double[3], u64[3]) { return false; }
+ __attribute__((weak)) int emit_shaders(int, char **) { return 1; }
+ __attribute__((weak)) void set_texture_filter(int) {}
+ __attribute__((weak)) int texture_filter_count() { return 1; }

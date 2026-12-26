@@ -3,6 +3,10 @@
 Everything here is experimental. These are the known gaps of the current build; fixes land as they are made.
 If you run into something that isn't listed, please report it on the [Issues page](https://github.com/RichardJames571/fuseport/issues).
 
+## Changed in 0.6.4
+
+- Finished pictures are copied out of the graphics card in one go. Meant for slow fights on Intel Arc (#15), not confirmed there yet.
+
 ## Fixed in 0.6.3
 
 - A crash a couple of seconds after every start on some Intel Arc graphics (seen on an Arc B390 laptop).
