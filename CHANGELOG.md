@@ -2,6 +2,11 @@
 
 Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
 
+## Unreleased
+
+- RecompLauncher's Easy Setup now offers everything the builder does: a texture pack, more languages (from the European update), your save from Azahar or Citra, and key files for an encrypted dump. All of them are optional, and a wrong file is pointed out before the build starts.
+- Bringing a save over: you can now choose the emulator's own folder, and the newest save of the game in it is found for you.
+
 ## 0.6.4
 
 - Finished pictures are now copied out of the graphics card in one go instead of being written to the PC's memory in very many small pieces. This is our best guess at why fights are slow on an Intel Arc B580 (#15); it is not confirmed on that card, and other cards should notice no difference.

@@ -72,7 +72,11 @@ def log_only(msg):
         pass
 
 
+SAID = [""]  # (the last line said: the reason, when something fails)
+
+
 def say(msg):
+    SAID[0] = msg
     print(msg, flush=True)
     log_only(msg)  # (also in builder.log next to FuseportBuilder.exe or the AppImage, for help when something goes wrong)
 
@@ -194,17 +198,24 @@ def linux_emu_dirs():
         ".var/app/org.citra_emu.citra/data/citra-emu", ".local/share/lime3ds-emu")]
 
 
+BOOT9_SHA = "7331f7edece3dd33 f2ab4bd0b3a5d607 229fd19212c10b73 4cedcaf78c1a7b98"
+
+
 def add_key(path):
     """Keeps a key file the player chose (their own console's boot9.bin, or an aes_keys.txt) in fuseport\\keys for
     decrypting their dump. Only these two kinds are taken, told apart by their contents, not their names."""
     size = os.path.getsize(path)
     if size in (0x10000, 0x8000):
+        with open(path, "rb") as f:  # (the protected half, the second of a whole dump: the same on every 3DS)
+            half = f.read()[-0x8000:]
+        if hashlib.sha256(half).hexdigest() != BOOT9_SHA.replace(" ", ""):
+            raise WrongFile(f"{os.path.basename(path)} has the size of a boot9.bin but is not one (or a bad dump of it)")
         name = "boot9.bin"
     else:
         with open(path, "rb") as f:
             head = f.read(1 << 16).decode("utf-8", "replace")
         if not re.search(r"(?im)^\s*(slot0x[0-9a-f]{2}key[xyn]|common\d)\s*=\s*[0-9a-f]{32}", head):
-            raise RuntimeError(f"{os.path.basename(path)} is not a boot9.bin (64 KiB) or an aes_keys.txt")
+            raise WrongFile(f"{os.path.basename(path)} is not a boot9.bin (64 KiB) or an aes_keys.txt")
         name = "aes_keys.txt"
     os.makedirs(KEYS[0], exist_ok=True)
     dst = os.path.join(KEYS[0], name)
@@ -965,6 +976,45 @@ def pack_dir(out):
     return os.path.join(out, "textures", PACK_TITLE)
 
 
+class WrongFile(RuntimeError):
+    """The file the player chose is not the one asked for (not a full disk or a file in use: choosing another helps)."""
+
+
+WRONG = 2  # (exit code of the extras below for a WrongFile, 1 for anything else that went wrong)
+
+
+def picked_id(path):
+    """What a pick is remembered by, so that a later build knows it was added already: a file by its size and time
+    (moving it changes nothing), a folder by its place, number of files and their size. No path is kept as it is."""
+    if os.path.isfile(path):
+        return file_id(path)[1:]
+    sizes = [os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(path) for f in fs]
+    return [place_id(path), len(sizes), sum(sizes)]
+
+
+def place_id(path):
+    return hashlib.sha256(os.path.normcase(os.path.realpath(path)).encode("utf-8", "surrogatepass")).hexdigest()[:16]
+
+
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def write_json(path, value):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(value, f)
+    os.replace(path + ".tmp", path)
+
+
+def pack_from(out):
+    return os.path.join(out, "textures", "added.json")  # (the picked_id of the launcher's last pick)
+
+
 def pack_status(out):
     """Exit 0 and the pack's name if a texture pack is installed."""
     d = pack_dir(out)
@@ -1051,6 +1101,7 @@ def unpack_archive(src, dst):
     installed and tar cannot."""
     os.makedirs(dst, exist_ok=True)
     tried = []
+    full = False
     tools = []
     if sys.platform == "win32":
         tools.append([os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "tar.exe"), "-xf", src,
@@ -1072,15 +1123,18 @@ def unpack_archive(src, dst):
         if r.returncode == 0 and os.listdir(dst):
             return
         tried.append(f"{os.path.basename(cmd[0])}: {(r.stderr or r.stdout).strip()[:300]}")
+        full = full or "no space" in tried[-1].lower() or shutil.disk_usage(dst).free < 100 << 20  # (before it is emptied)
         shutil.rmtree(dst, ignore_errors=True)
         os.makedirs(dst, exist_ok=True)
     for t in tried:
         log_only("# unpacking: " + t)
+    if full:
+        raise RuntimeError("the drive is full: free some space (a pack needs a few GB) and try again")
     if LINUX:
-        raise RuntimeError("could not unpack it (install 7-Zip, the 7zip or p7zip package, or bsdtar, and try again, or "
-                           "unpack it yourself and choose the folder)")
-    raise RuntimeError("could not unpack it (install 7-Zip from 7-zip.org and try again, or unpack it yourself and "
-                       "choose the folder)")
+        raise WrongFile("could not unpack it (install 7-Zip, the 7zip or p7zip package, or bsdtar, and try again, or "
+                        "unpack it yourself and choose the folder)")
+    raise WrongFile("could not unpack it (install 7-Zip from 7-zip.org and try again, or unpack it yourself and "
+                    "choose the folder)")
 
 
 def add_pack(src, out):
@@ -1094,8 +1148,15 @@ def add_pack(src, out):
         if os.path.isfile(src):
             say("Unpacking the pack (a big pack takes a few minutes)...")
             if zipfile.is_zipfile(src):
-                with zipfile.ZipFile(src) as z:
-                    z.extractall(tmp)
+                try:
+                    with zipfile.ZipFile(src) as z:
+                        z.extractall(tmp)
+                except OSError:  # (a full disk, a file in use: not the zip's fault)
+                    raise
+                except Exception as e:  # (damaged, with a password, or packed in a way Python cannot read)
+                    log_only(f"# unpacking: {type(e).__name__}: {e}")
+                    raise WrongFile("could not unpack it: the .zip is damaged, has a password or uses another kind of "
+                                    "compression (unpack it yourself and choose the folder)") from None
             else:
                 unpack_archive(src, tmp)
             root = tmp
@@ -1111,8 +1172,8 @@ def add_pack(src, out):
             n = len([f for f in fs if f.lower().startswith("tex1_") and f.lower().endswith((".png", ".dds"))])
             if n > best_n:
                 best, best_n = d, n
-        if not best:
-            raise RuntimeError("no textures found in it (a pack has pictures named tex1_...)")
+        if not best or not any(f.lower().endswith((".png", ".dds")) for _, _, fs in os.walk(best) for f in fs):
+            raise WrongFile("no textures found in it (a pack has pictures named tex1_...)")
         dst = pack_dir(out)
 
         def within(a, b):
@@ -1122,7 +1183,7 @@ def add_pack(src, out):
             say("That is the texture pack already installed: nothing to do.")
             return pack_status(out)
         if within(best, dst) or within(dst, best):  # (removing the old pack would take the new one with it)
-            raise RuntimeError(f"it is inside the installed pack's folder ({dst}), or holds it: move it elsewhere first")
+            raise WrongFile(f"it is inside the installed pack's folder ({dst}), or holds it: move it elsewhere first")
         if os.path.exists(dst):  # (a pack is gigabytes, and can be downloaded again: replaced, not kept)
             say("Removing the pack that was there...")
             shutil.rmtree(dst)
@@ -1134,7 +1195,7 @@ def add_pack(src, out):
             shutil.copytree(best, dst)
     except Exception as e:
         say(f"The pack was not added: {e}")
-        return 1
+        return WRONG if isinstance(e, WrongFile) else 1
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     say("Texture pack added: turn it on or off in the game's settings (Graphics, or F4).")
@@ -1165,31 +1226,50 @@ def find_saves():
     return 0 if found else 1
 
 
-def import_save(src, out):
-    """Copies a save (a folder holding the game's .jprm files, as an emulator keeps it) into fuseport's save folder;
-    the save that was there is copied aside first."""
+def emulator_save(d):
+    """The game's newest save under an emulator's folder (Azahar's own, its sdmc, or any folder on the way down to the
+    save), or None: that folder is far easier to choose than the save's own, nine levels down."""
+    down = ["sdmc", "Nintendo 3DS", "*", "*", "title", "00040000", TITLE[8:], "data", "*"]
+    ways = [down[i:] for i in range(len(down))] + [["*"] + down, ["*", "*"] + down]
+    found = {p for w in ways for p in glob.glob(os.path.join(glob.escape(d), *w))
+             if any(os.path.isfile(os.path.join(p, n)) for n in SAVE_FILES)}
+    return max(found, key=lambda p: max(os.path.getmtime(os.path.join(p, n)) for n in SAVE_FILES
+                                        if os.path.isfile(os.path.join(p, n))), default=None)
+
+
+def saves_in(d):
+    return [n for n in os.listdir(d) if n.lower().endswith(".jprm")] if os.path.isdir(d) else []
+
+
+def save_in(src):
+    """The save the player's pick stands for: its folder and its .jprm files (none: no save there)."""
     src = os.path.abspath(src)
     if os.path.isfile(src):
         src = os.path.dirname(src)
-    def saves_in(d):
-        return [n for n in os.listdir(d) if n.lower().endswith(".jprm")] if os.path.isdir(d) else []
-    files = saves_in(src)
-    if not files and os.path.isdir(src):  # (an emulator's data folder: the save is in the folder in it, 00000001)
-        for sub in sorted(os.listdir(src)):
+    if os.path.isdir(src) and not saves_in(src):
+        for sub in sorted(os.listdir(src)):  # (an emulator's data folder: the save is in the folder in it, 00000001)
             if saves_in(os.path.join(src, sub)):
-                src = os.path.join(src, sub)
-                files = saves_in(src)
-                break
+                return os.path.join(src, sub), saves_in(os.path.join(src, sub))
+        src = emulator_save(src) or src
+    return src, saves_in(src)
+
+
+def import_save(src, out):
+    """Copies a save (a folder holding the game's .jprm files, as an emulator keeps it) into fuseport's save folder;
+    the save that was there is copied aside first."""
+    src, files = save_in(src)
     if not files:
-        say("No save there: choose the folder that holds the game's .jprm files.")
-        return 1
+        say("No save there: choose the folder that holds the game's .jprm files, or your emulator's own folder.")
+        return WRONG
     root = os.path.join(out, "save", TITLE)
     dst = os.path.join(root, "savedata")
     if os.path.isdir(dst) and os.path.samefile(src, dst):
         say("That is fuseport's own save folder: nothing to import.")
-        return 1
+        return WRONG
     if os.path.isdir(dst) and os.listdir(dst):
         bak = os.path.join(root, "backup-" + time.strftime("%Y%m%d-%H%M%S"))
+        while os.path.exists(bak):  # (two in one second)
+            bak += "b"
         shutil.copytree(dst, bak)
         say(f"Your current save is backed up in {bak}")
         # (the imported save replaces the whole one: a .jprm file only the old save had would be mixed into it.
@@ -1215,6 +1295,7 @@ def import_save(src, out):
 # with words and fonts from the EU update (builder\languages.py). The EU update's RomFS is kept as
 # romfs_update_eu.bin, so the four are made again whenever the USA one changes (a new build from another dump).
 EU_ROMFS = "romfs_update_eu.bin"
+EU_FROM = "languages_from.json"  # (the picked_id of the update it came from)
 EU_UPDATE = "0004000e001aaa00"
 EU_TEXT_SIZE = 5110576  # (its 2.2.0 code's .text: another version's text would not match the game's code)
 
@@ -1237,8 +1318,8 @@ def language_files(game_dir):
 
 def drop_languages(game_dir, keep_eu=True):
     """The language files (and their stamp, any half-written one) taken away: the game is then English only."""
-    names = ["languages.json"] + [os.path.basename(f) for f in language_files(game_dir)]
-    names += [n + ".tmp" for n in names[1:]] + ([] if keep_eu else [EU_ROMFS])
+    names = ["languages.json"] + ([] if keep_eu else [EU_FROM]) + [os.path.basename(f) for f in language_files(game_dir)]
+    names += [n + ".tmp" for n in names if n.endswith(".bin")] + ([] if keep_eu else [EU_ROMFS])
     for n in names:
         try:
             os.remove(os.path.join(game_dir, n))
@@ -1285,7 +1366,7 @@ def make_languages(game_dir):
         log_only("# " + traceback.format_exc().replace("\n", "\n# "))
         drop_languages(game_dir)
         say(f"  The other languages could not be made ({e or type(e).__name__}): the game is in English only. "
-            "Add the European update again on the Languages page to try once more.")
+            "Add the European update again to try once more.")
         return False
 
 
@@ -1299,55 +1380,193 @@ def languages_status(out):
     return 0
 
 
-def add_languages(path, out):
+def eu_update_dir(out):
+    return os.path.join(out, "build", "eu_update")
+
+
+def read_eu_update(path, out):
+    """The player's EU 2.2.0 update (.cia) extracted into eu_update_dir and checked: it needs no built game, so a
+    wrong file is found before a long build."""
+    tmp = eu_update_dir(out)
+    if not os.path.isfile(path):
+        raise RuntimeError(f"not found: {path}")
+    say("Reading the European update...")
+    shutil.rmtree(tmp, ignore_errors=True)
+    extract_dump(os.path.abspath(path), tmp, "European update")
+    pid = program_id(tmp)
+    if pid == "00040000001aaa00":
+        raise WrongFile("that is the European game itself: choose its 2.2.0 update (.cia)")
+    if pid != EU_UPDATE:
+        raise WrongFile("that is not the European release's update of Dragon Ball Fusions "
+                        f"(its title is {pid or 'unknown'}, the update's is {EU_UPDATE.upper()})")
+    text = ((read_json(os.path.join(tmp, "info.json")) or {}).get("text") or {}).get("size")
+    if text != EU_TEXT_SIZE:
+        raise WrongFile("that is another version of the European update: the 2.2.0 one (v1040) is needed")
+    if not os.path.isfile(os.path.join(tmp, "romfs.bin")):
+        raise WrongFile("the European update has no RomFS")
+
+
+def languages_failed(e):
+    say(f"The languages were not added: a file is in use ({e.filename}): close fuseport if it is running"
+        if isinstance(e, PermissionError) else f"The languages were not added: {e or type(e).__name__}")
+    import traceback
+    log_only("# " + traceback.format_exc().replace("\n", "\n# "))
+    return WRONG if isinstance(e, WrongFile) else 1
+
+
+def add_languages(path, out, read=False):
     """Adds French, German, Italian and Spanish from the player's own EU 2.2.0 update (.cia; encrypted ones as the
     game's own dump: the keys the player chose before are used): its RomFS is kept as romfs_update_eu.bin and the
-    four language files are made from it."""
+    four language files are made from it. read: read_eu_update was already run on it."""
     game_dir = os.path.join(out, "games", GAME)
-    tmp = os.path.join(out, "build", "eu_update")
+    tmp = eu_update_dir(out)
     try:
         if not extracted(game_dir):
             raise RuntimeError("build the game first (the languages are added to a built game)")
-        if not os.path.isfile(path):
-            raise RuntimeError(f"not found: {path}")
-        say("Reading the European update...")
-        shutil.rmtree(tmp, ignore_errors=True)
-        extract_dump(os.path.abspath(path), tmp, "European update")
-        pid = program_id(tmp)
-        if pid == "00040000001aaa00":
-            raise RuntimeError("that is the European game itself: choose its 2.2.0 update (.cia)")
-        if pid != EU_UPDATE:
-            raise RuntimeError("that is not the European release's update of Dragon Ball Fusions "
-                               f"(its title is {pid or 'unknown'}, the update's is {EU_UPDATE.upper()})")
-        try:
-            with open(os.path.join(tmp, "info.json")) as f:
-                text = json.load(f).get("text", {}).get("size")
-        except (OSError, ValueError):
-            text = None
-        if text != EU_TEXT_SIZE:
-            raise RuntimeError("that is another version of the European update: the 2.2.0 one (v1040) is needed")
-        if not os.path.isfile(os.path.join(tmp, "romfs.bin")):
-            raise RuntimeError("the European update has no RomFS")
+        if not read:
+            read_eu_update(path, out)
+        came_from = picked_id(path)
         drop_languages(game_dir, keep_eu=False)
         put(os.path.join(tmp, "romfs.bin"), os.path.join(game_dir, EU_ROMFS))
         say("Making the languages (about a minute)...")
         if not make_languages(game_dir):
             drop_languages(game_dir, keep_eu=False)  # (a file that cannot be used is not kept for later builds)
             return 1
-    except PermissionError as e:
-        say(f"The languages were not added: a file is in use ({e.filename}): close fuseport if it is running")
-        drop_languages(game_dir, keep_eu=False)
-        return 1
+        write_json(os.path.join(game_dir, EU_FROM), came_from)
     except Exception as e:
         drop_languages(game_dir, keep_eu=False)
-        say(f"The languages were not added: {e or type(e).__name__}")
-        import traceback
-        log_only("# " + traceback.format_exc().replace("\n", "\n# "))
-        return 1
+        return languages_failed(e)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     say("Languages added: choose one in the game's settings (Esc, Language; from the next start).")
     return languages_status(out)
+
+
+# --- the same extras in RecompLauncher's Easy Setup (recomplauncher.json) --------------------------------------------
+# The launcher passes what the player picked in these variables and leaves out what they didn't. It runs this step
+# again after every update, with the same picks: what was added before is left alone then.
+EXTRAS = {"boot9": "FUSEPORT_BOOT9", "aeskeys": "FUSEPORT_AESKEYS", "languages": "FUSEPORT_LANGUAGES",
+          "textures": "FUSEPORT_TEXTURES", "save": "FUSEPORT_SAVE"}  # (input id -> variable)
+
+
+def refuse(name, code):
+    """The step's last lines when an extra failed: a wrong file is named to the launcher, which goes back to its row."""
+    reason = " ".join(SAID[0].split())
+    if code == WRONG:
+        print(f"wrong-input {name} {reason}", flush=True)
+    say(f"Setup failed: {reason}")
+    return 1
+
+
+def save_imported(out):
+    return os.path.join(out, "save", TITLE, "imported.json")  # (what every save brought over is known by)
+
+
+def import_save_once(src, out):
+    """A save is brought over once: brought over again after an update, it would replace what the player has played
+    here since. It is known by where it is (as picked, and its own folder) and by what is in it, so neither playing
+    on in the emulator nor moving its folder brings it again. (Again on purpose: the builder's own save page.)"""
+    marker = save_imported(out)
+    done = read_json(marker)
+    have = saves_in(os.path.join(out, "save", TITLE, "savedata"))
+    if have and os.path.exists(marker) and not isinstance(done, list):
+        say("Which saves were brought over before can't be read: the one here is kept.")
+        return 0
+    done = done if isinstance(done, list) else []
+    d, files = save_in(src)
+    known = {place_id(src), place_id(d)}
+    if files:
+        h = hashlib.sha256()
+        for n in sorted(files):
+            h.update(f"{n.lower()} {sha256(os.path.join(d, n))} ".encode("utf-8"))
+        known.add(h.hexdigest()[:16])
+    if have and known & set(done):
+        write_json(marker, sorted(set(done) | known))  # (a moved folder is known by its new place from now on)
+        say("Your save was brought over before: the one here is kept.")
+        return 0
+    r = import_save(src, out)
+    if r == 0:
+        write_json(marker, sorted(set(done) | known))
+    return r
+
+
+def extra_there(name, out):
+    """Whether an extra was added before (its file may be gone since: a pack's download, a USB stick)."""
+    game_dir = os.path.join(out, "games", GAME)
+    if name == "textures":
+        return os.path.isdir(pack_dir(out))
+    if name == "languages":
+        return os.path.isfile(os.path.join(game_dir, EU_ROMFS))
+    if name == "save":
+        return bool(saves_in(os.path.join(out, "save", TITLE, "savedata")))
+    return extracted(game_dir) or os.path.isfile(os.path.join(KEYS[0], KEY_FILES[name]))
+
+
+KEY_FILES = {"boot9": "boot9.bin", "aeskeys": "aes_keys.txt"}
+
+
+def extra_before(name, path, out):
+    """One pick, before the build. Returns the exit code (and the reason is the last line said)."""
+    if not os.path.exists(path):
+        if extra_there(name, out):
+            say(f"No longer there, and not needed again: {path}")
+            return 0
+        say(f"the file or folder is not there: {path}")
+        return 1
+    if name in KEY_FILES:
+        add_key(path)
+    elif name == "save":
+        progress(0, "Bringing your save over")
+        return import_save_once(path, out)
+    elif name == "textures":
+        pick = picked_id(path)
+        if extra_there(name, out) and read_json(pack_from(out)) == pick:
+            return 0  # (added before; a pack added with the builder's window since then stays)
+        progress(0, "Adding the texture pack (a big one takes a few minutes)")
+        r = add_pack(path, out)
+        if r == 0:
+            write_json(pack_from(out), pick)
+        return r
+    elif name == "languages":
+        progress(0, "Reading the European update")
+        try:
+            read_eu_update(path, out)
+        except Exception as e:
+            return languages_failed(e)
+    return 0
+
+
+def extras_before(out):
+    """The picks that don't need the built game, and a first look at the European update, so that a wrong file is
+    refused before the long build. Returns (exit code, whether the languages are to be added after the build)."""
+    new_languages = False
+    _slice[0] = (0.10, 0.10)
+    for name, var in EXTRAS.items():
+        path = os.environ.get(var)
+        if not path:
+            continue
+        if name == "languages":
+            if extra_there(name, out) and (not os.path.exists(path) or picked_id(path) == read_json(
+                    os.path.join(out, "games", GAME, EU_FROM))):
+                continue  # (added before; the build makes them again if it has to)
+            new_languages = True
+        try:
+            r = extra_before(name, path, out)
+        except Exception as e:
+            say(str(e) or type(e).__name__)
+            r = WRONG if isinstance(e, WrongFile) else 1
+        if r:
+            shutil.rmtree(eu_update_dir(out), ignore_errors=True)
+            return refuse(name, r), False
+    return 0, new_languages
+
+
+def extras_after(out):
+    """The languages, once the game is built."""
+    _slice[0] = (0.98, 0.98)
+    progress(0, "Adding the languages")
+    r = add_languages(os.environ[EXTRAS["languages"]], out, read=True)
+    return refuse("languages", r) if r else 0
 
 
 def build_stamp():
@@ -1437,8 +1656,15 @@ def main():
             # (built again without the copy, from what the last build extracted: the launcher leaves out the game's
             # argument then, and the update alone is no use)
             a.update = None
+        r, new_languages = extras_before(out)
+        if r:
+            return r
         if is_current(out) and same_dump(os.path.join(out, "build"), a.base, a.update):
             say("The game is already built from this copy and this release.")
+            if new_languages and extras_after(out):
+                return 1
+            if not make_languages(os.path.join(out, "games", GAME)):  # (their files went missing, or the last try failed)
+                return refuse("languages", 1)
             print("progress 1 Already built", flush=True)
             return 0
     for p, what in ((a.base, "game"), (a.update, "update")):  # (before anything is undone: a wrong path changes nothing)
@@ -1487,11 +1713,14 @@ def main():
         import traceback
         log_only("# " + traceback.format_exc().replace("\n", "\n# "))
         log_summary(t0, "failed")
+        shutil.rmtree(eu_update_dir(out), ignore_errors=True)
         if PROGRESS[0]:  # (the launcher shows the last lines: the reason, in one line, goes last)
             say("Setup failed: " + (str(e).splitlines() or ["unknown error"])[0])
         return 1
     log_summary(t0, "done")
     if PROGRESS[0]:
+        if new_languages and extras_after(out):
+            return 1
         print("progress 1 Built", flush=True)
     say(f"\nDone in {int(time.time() - t0) // 60} min. The game is in {out}: start {APP_EXE}.")
     say("(The build folder in it can be deleted to save space; keeping it makes the next build faster.)")

@@ -7,7 +7,11 @@
 #
 # The player's files: FUSEPORT_GAME (the .3ds / .cci) and FUSEPORT_UPDATE (the 2.2.0 update .cia). Both left out:
 # built again from what the last build kept (the launcher does that after an update of this release).
+# FUSEPORT_TEXTURES, FUSEPORT_LANGUAGES, FUSEPORT_SAVE, FUSEPORT_BOOT9 and
+# FUSEPORT_AESKEYS (the optional extras) are read by builder.py itself (EXTRAS).
 $ErrorActionPreference = 'Stop'
+# (the launcher reads UTF-8: file names in Python's lines keep their letters; fails without a console, harmless)
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false } catch { }
 $ProgressPreference = 'SilentlyContinue'  # (Invoke-WebRequest's own progress bar makes it many times slower)
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 

@@ -48,7 +48,9 @@ folder, so you can move or delete your original game files. Rebuilds and updates
 folder itself can be moved anywhere.
 
 **With RecompLauncher:** install fuseport there, pick your game and update on its setup screen, and it builds the
-game for you (the same build, without the builder's window) and keeps it up to date; 60 fps and outlines are on the
+game for you (the same build, without the builder's window) and keeps it up to date. Its Add-ons step has the
+builder's other choices: a texture pack, the European update for more languages, a save from Azahar or Citra, and key
+files for an encrypted dump; 60 fps and outlines are on the
 game's page. The launcher then handles updates, so the builder's own update check stays off in that copy.
 
 The builder checks for new releases when it starts, updates itself and rebuilds only what changed, keeping your

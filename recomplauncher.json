@@ -6,7 +6,7 @@
   "inputs": [
     {
       "id": "game",
-      "label": "Your dump of Dragon Ball Fusions, USA release (.3ds or .cci), decrypted (or with your own boot9.bin next to it).",
+      "label": "Your dump of Dragon Ball Fusions, USA release (.3ds or .cci), decrypted (or encrypted, with your own boot9.bin under Add-ons).",
       "formats": [{ "type": "file", "extensions": ["3ds", "cci", "cia"] }],
       "check": { "ids": ["00040000001AA900"] }
     },
@@ -17,6 +17,47 @@
       "optional": true,
       "formats": [{ "type": "file", "extensions": ["cia"] }],
       "check": { "ids": ["0004000E001AA900"] }
+    },
+    {
+      "id": "textures",
+      "label": "HD texture pack",
+      "help": "A pack made for Azahar or Citra, like the Dragon Ball Fusions 4K Textures on videogamemods.com: the .zip, .rar or .7z you downloaded, or its unpacked folder.",
+      "role": "other",
+      "optional": true,
+      "formats": [{ "type": "file", "extensions": ["zip", "rar", "7z"] }, { "type": "folder" }]
+    },
+    {
+      "id": "languages",
+      "label": "French, German, Italian and Spanish: the European 2.2.0 update (.cia)",
+      "help": "Only the European release's update, from your own dump, not the European game. Choose the language in the game's settings (Esc, Language).",
+      "role": "update",
+      "optional": true,
+      "formats": [{ "type": "file", "extensions": ["cia"] }],
+      "check": { "ids": ["0004000E001AAA00"] }
+    },
+    {
+      "id": "save",
+      "label": "Your save from Azahar or Citra",
+      "help": "Choose the emulator's own folder (in Azahar: File, Open Azahar Folder) or the save's folder. It is copied once; a save already here is backed up first.",
+      "role": "other",
+      "optional": true,
+      "formats": [{ "type": "folder" }]
+    },
+    {
+      "id": "boot9",
+      "label": "Your 3DS's boot9.bin",
+      "help": "Only for an encrypted dump. GodMode9 saves it from the [M:] drive.",
+      "role": "key",
+      "optional": true,
+      "formats": [{ "type": "file", "extensions": ["bin"] }]
+    },
+    {
+      "id": "aeskeys",
+      "label": "Your aes_keys.txt",
+      "help": "Only for an encrypted dump, when boot9.bin alone is not enough (an encrypted update needs it).",
+      "role": "key",
+      "optional": true,
+      "formats": [{ "type": "file", "extensions": ["txt"] }]
     }
   ],
   "start": {
@@ -25,7 +66,15 @@
   "prepare": {
     "program": ["builder/launcher_setup.bat", "builder/launcher_setup.sh"],
     "label": "Building the game from your copy (once; about 10 minutes)",
-    "env": { "FUSEPORT_GAME": "{input:game}", "FUSEPORT_UPDATE": "{input:update}" },
+    "env": {
+      "FUSEPORT_GAME": "{input:game}",
+      "FUSEPORT_UPDATE": "{input:update}",
+      "FUSEPORT_TEXTURES": "{input:textures}",
+      "FUSEPORT_LANGUAGES": "{input:languages}",
+      "FUSEPORT_SAVE": "{input:save}",
+      "FUSEPORT_BOOT9": "{input:boot9}",
+      "FUSEPORT_AESKEYS": "{input:aeskeys}"
+    },
     "done": ["{install}/fuseport/build/built.json"],
     "keeps_copy": true
   },
