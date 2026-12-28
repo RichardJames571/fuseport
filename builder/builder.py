@@ -1143,6 +1143,7 @@ def add_pack(src, out):
     import zipfile
     src = os.path.abspath(src)
     tmp = os.path.join(out, "textures", "unpack.tmp")
+    old = os.path.join(out, "textures", "old.tmp")
     shutil.rmtree(tmp, ignore_errors=True)
     try:
         if os.path.isfile(src):
@@ -1184,15 +1185,29 @@ def add_pack(src, out):
             return pack_status(out)
         if within(best, dst) or within(dst, best):  # (removing the old pack would take the new one with it)
             raise WrongFile(f"it is inside the installed pack's folder ({dst}), or holds it: move it elsewhere first")
-        if os.path.exists(dst):  # (a pack is gigabytes, and can be downloaded again: replaced, not kept)
-            say("Removing the pack that was there...")
-            shutil.rmtree(dst)
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        if best.startswith(tmp):
-            retry(os.rename, best, dst)
-        else:
+        if not best.startswith(tmp):
             say("Copying the pack...")
-            shutil.copytree(best, dst)
+            shutil.copytree(best, os.path.join(tmp, "copy"))
+            best = os.path.join(tmp, "copy")
+        # (the whole new pack is here: only now does it take the old one's place, so a full disk or an unplugged drive
+        # never leaves half a pack or none)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if os.path.exists(old):  # (left by a run that was stopped: the pack itself, if there is none in its place)
+            if os.path.exists(dst):
+                shutil.rmtree(old)
+            else:
+                retry(os.rename, old, dst)
+        if os.path.exists(dst):
+            retry(os.rename, dst, old)
+        try:
+            retry(os.rename, best, dst)
+        except OSError:
+            if os.path.exists(old):
+                retry(os.rename, old, dst)
+            raise
+        if os.path.exists(old):  # (a pack can be downloaded again: replaced, not kept)
+            say("Removing the pack that was there...")
+            shutil.rmtree(old, ignore_errors=True)
     except Exception as e:
         say(f"The pack was not added: {e}")
         return WRONG if isinstance(e, WrongFile) else 1
@@ -1248,7 +1263,11 @@ def save_in(src):
         src = os.path.dirname(src)
     if os.path.isdir(src) and not saves_in(src):
         for sub in sorted(os.listdir(src)):  # (an emulator's data folder: the save is in the folder in it, 00000001)
-            if saves_in(os.path.join(src, sub)):
+            try:
+                has = saves_in(os.path.join(src, sub))
+            except OSError:  # (a folder Windows does not let anyone list, such as "My Music" in Documents)
+                continue
+            if has:
                 return os.path.join(src, sub), saves_in(os.path.join(src, sub))
         src = emulator_save(src) or src
     return src, saves_in(src)
@@ -1671,6 +1690,7 @@ def main():
         if p and not os.path.isfile(p):
             say(f"\nBUILD FAILED: the {what} file is not there: {p}")
             if a.prepare:
+                shutil.rmtree(eu_update_dir(out), ignore_errors=True)
                 say(f"Setup failed: the {what} file is not there: {p}")
             return 1
     try:
@@ -1707,6 +1727,9 @@ def main():
     except PermissionError as e:
         say(f"\nBUILD FAILED: a file is in use ({e.filename}): close fuseport if it is running, and try again")
         log_summary(t0, "failed")
+        if PROGRESS[0]:
+            shutil.rmtree(eu_update_dir(out), ignore_errors=True)
+            say("Setup failed: a file is in use: close fuseport if it is running, and try again")
         return 1
     except Exception as e:
         say(f"\nBUILD FAILED: {e}")
