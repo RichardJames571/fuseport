@@ -4,7 +4,7 @@ Versions are `major.minor.patch`. 1.0.0 is kept for a version that is complete a
 
 ## Unreleased
 
-- European version: the "Fill all Energy" cheat always said "try again in the field", and the "All seven Dragon Balls" gift looked in the wrong place too (#18).
+- The "Fill all Energy" cheat could always say "try again in the field", and the "All seven Dragon Balls" gift could do nothing. Both now find their place in the European version, in every language (#18).
 
 ## 0.7.0
 
