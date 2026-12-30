@@ -93,12 +93,16 @@ for d in SDL:$SDL_COMMIT RmlUi:$RMLUI_COMMIT Vulkan-Headers:$VULKAN_HEADERS_COMM
 done
 
 # --- SDL3, shared, with the backends a Linux PC or a Steam Deck can need (it loads them when it starts) ----------------
-if [ ! -f "$PREFIX/lib/libSDL3.so.0" ]; then
+SDL_STAMP=$(sh "$HERE/scripts/patch_sdl.sh" "$SRC/SDL" "$SDL_COMMIT")  # (patches/sdl; built again when they change)
+if [ ! -f "$PREFIX/lib/libSDL3.so.0" ] || [ "$(cat "$PREFIX/sdl3.patches" 2>/dev/null)" != "$SDL_STAMP" ]; then
+  rm -f "$PREFIX/sdl3.patches"
   cmake -S "$SRC/SDL" -B "$W/linux-sdl-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PREFIX" \
     -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_C_COMPILER=clang -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TESTS=OFF \
     -DSDL_EXAMPLES=OFF -DSDL_X11=ON -DSDL_WAYLAND=ON -DSDL_PULSEAUDIO=ON -DSDL_PIPEWIRE=ON -DSDL_ALSA=ON -DSDL_DBUS=ON \
     -DSDL_HIDAPI=ON -DSDL_RPATH=OFF
-  cmake --build "$W/linux-sdl-build" && cmake --install "$W/linux-sdl-build"
+  cmake --build "$W/linux-sdl-build"  # (each on its own line: set -e does not stop at a failure inside an && list)
+  cmake --install "$W/linux-sdl-build"
+  printf '%s\n' "$SDL_STAMP" > "$PREFIX/sdl3.patches"
 fi
 MISSING=""
 for f in SDL_VIDEO_DRIVER_X11 SDL_VIDEO_DRIVER_WAYLAND SDL_AUDIO_DRIVER_PULSEAUDIO SDL_AUDIO_DRIVER_PIPEWIRE \
@@ -170,7 +174,8 @@ EOF
 chmod +x "$NOFF"
 # (RECOMP_SOURCE_DIR, the source tree's path, is where a development build looks for files it has not got: replaced by
 # a path that is on no PC, so the release holds no path of the machine it was built on)
-cmake -S "$R" -B "$B/app-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGAMES=dof -DCMAKE_C_COMPILER=clang \
+RELAY=$("$HERE/scripts/relay_address.sh")  # (relay/address.txt; given even when empty: CMake remembers an older one)
+cmake -S "$R" -B "$B/app-build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DGAMES=dof "-DPROJECT_RELAY=$RELAY" -DCMAKE_C_COMPILER=clang \
   -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_PREFIX_PATH="$PREFIX" -DPKG_CONFIG_EXECUTABLE="$NOFF" \
   -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON '-DCMAKE_INSTALL_RPATH=$ORIGIN/lib' -DCMAKE_EXE_LINKER_FLAGS= -DCMAKE_SKIP_RPATH=OFF \
   '-DCMAKE_CXX_FLAGS=-URECOMP_SOURCE_DIR -DRECOMP_SOURCE_DIR=\"/nonexistent/fuseport-source\"' \
@@ -196,6 +201,10 @@ cp "$HERE/builder/linux/launcher_setup.sh" "$OUT/builder/"
 chmod 755 "$OUT/builder/launcher_setup.sh"
 cp "$HERE/games/dispatched.txt" "$OUT/builder/dispatched.txt"
 cp "$HERE/profiles/00040000001aa900/profile.txt" "$OUT/builder/profile.txt"
+# (the European release's own two: made from the ones above, checked to be up to date)
+"$HERE/scripts/port_regions.sh" --check
+mkdir -p "$OUT/builder/eur"
+cp "$HERE/profiles/00040000001aaa00/profile.txt" "$HERE/profiles/00040000001aaa00/dispatched.txt" "$OUT/builder/eur/"
 cp "$HERE/profiles/00040000001aa900/pipelines.bin" "$OUT/builder/pipelines.bin"
 # (the committed pictures ship as they are, as in scripts/build_release.sh; REDRAW=1 draws them again first)
 [ -z "${REDRAW:-}" ] || python3 "$HERE/tools/make_glyphs.py" > /dev/null
@@ -270,7 +279,7 @@ for f in AppRun FuseportBuilder recomplauncher.json lib/libSDL3.so.0 fuseport-bu
          builder/recomp/tools/extract.py \
          builder/recomp/tools/ctrcrypto.py builder/recomp/tools/__init__.py builder/recomp/tools/recomp/gen.py \
          builder/ui/builder.rml builder/ui/builder.rcss builder/ui/fonts/Inter-Regular.otf builder/profile.txt \
-         builder/dispatched.txt builder/pipelines.bin; do
+         builder/dispatched.txt builder/pipelines.bin builder/eur/profile.txt builder/eur/dispatched.txt; do
   [ -e "$OUT/$f" ] || { echo "release check failed: $f is missing" >&2; exit 1; }
 done
 if [ -e "$OUT/fuseport" ]; then

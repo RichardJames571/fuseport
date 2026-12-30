@@ -1,0 +1,40 @@
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -3236,6 +3236,12 @@
+     const u32 pc = c->pc & ~1u;
+     static thread_local bool inside;
+     bool skipped = false;  // (a rule's "only when" not holding for this load)
++    // (a moved layout loaded with its buttons touchable: the loader keeps that word at +0x10, where profiles read it as
++    // "the last layout loaded is the bottom screen's own", so it is cleared again once the layout is built)
++    bool touchable = false;
++    auto built = [&](u32 loader) {
++        if (touchable && kernel::guest_readable(loader + 0x10, 1)) g_mem[loader + 0x10] = 0;
++    };
+     // (widescreen: a load no rule works on is still run from here, to sort the layout's pieces once it is built)
+     auto plain = [&]() {
+         if (!wide_hooked || inside || (c->r[3] & 0x01000000u) || !kernel::guest_readable(c->r[2], 1)) return;
+@@ -3243,6 +3249,7 @@
+         const u32 layout = c->r[0];
+         // ("inside" is not set: a layout loaded from within this one meets its rules as it always did)
+         const u32 result = rt_guest_call(c, pc, c->r[0], c->r[1], c->r[2], c->r[3]);
++        built(layout);
+         wide_note(kernel::guest_readable(layout + 0x1c, 4) ? r32(layout + 0x1c) : 0, file);
+         c->r[0] = result;
+         c->pc = c->r[14];
+@@ -3294,6 +3301,7 @@
+             // (it is also what makes the layout's buttons touchable: left on where "uitouch" sorts the touches)
+             const u32 zero = 0;
+             if (touch_fns.empty()) memcpy(g_mem + c->r[13], &zero, 4);
++            else touchable = true;
+             c->s[0] = 400.0f;
+         } else if (c->r[3] & 0x01000000u) {
+             continue;  // ("keep": only the top screen's copy)
+@@ -3313,6 +3321,7 @@
+         const u32 layout = c->r[0];
+         const u32 result = rt_guest_call(c, pc, c->r[0], c->r[1], c->r[2], c->r[3]);
+         inside = false;
++        built(layout);
+         const u32 root = kernel::guest_readable(layout + 0x1c, 4) ? r32(layout + 0x1c) : 0;
+         const u32 sp = c->r[13], vec = sp - 0x20;
+         auto call = [&](u32 at, u32 slot, float a, float b) {

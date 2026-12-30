@@ -1,0 +1,902 @@
+Changeable keys and buttons, and their pictures
+
+diff --git a/runtime/bind.cpp b/runtime/bind.cpp
+new file mode 100644
+index 0000000..5c30125
+--- /dev/null
++++ b/runtime/bind.cpp
+@@ -0,0 +1,341 @@
++// Changeable controls (bind.h).
++#include "bind.h"
++
++#include <vector>
++#include <algorithm>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++
++#include "gpu/texpack.h"
++#include "lang.h"
++#include "profile.h"
++#include "quicksave.h"
++#include "rt.h"
++
++std::string frontend_key_text(int scancode);  // (frontend.cpp: what the keyboard's layout prints on that key, UTF-8)
++
++namespace bind {
++namespace {
++
++constexpr int kSouth = SDL_GAMEPAD_BUTTON_SOUTH, kEast = SDL_GAMEPAD_BUTTON_EAST, kWest = SDL_GAMEPAD_BUTTON_WEST,
++              kNorth = SDL_GAMEPAD_BUTTON_NORTH, kLS = SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, kRS = SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER;
++
++struct Def {
++    const char *id, *name;
++    int key, key2;     // (key2: a second default, while the first one is the default too)
++    int south, other;  // the gamepad's: Xbox and PlayStation, Nintendo
++};
++// (Xbox and PlayStation pads: the 3DS L and R on the triggers, where most PC games put them, and ZL and ZR on the
++// shoulders; Nintendo pads as on the 3DS. Fast forward and the team view share ZR and ZL: see shares())
++const Def kDef[COUNT] = {
++    {"a", "A: confirm", SDL_SCANCODE_X, 0, kSouth, kEast},
++    {"b", "B: back", SDL_SCANCODE_Z, 0, kEast, kSouth},
++    {"x", "X", SDL_SCANCODE_S, 0, kNorth, kNorth},
++    {"y", "Y", SDL_SCANCODE_A, 0, kWest, kWest},
++    {"l", "L", SDL_SCANCODE_Q, 0, kLeftTrigger, kLS},
++    {"r", "R", SDL_SCANCODE_W, 0, kRightTrigger, kRS},
++    {"zl", "ZL", SDL_SCANCODE_1, 0, kLS, kLeftTrigger},
++    {"zr", "ZR", SDL_SCANCODE_2, 0, kRS, kRightTrigger},
++    {"start", "Start", SDL_SCANCODE_RETURN, 0, SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_START},
++    {"select", "Select", SDL_SCANCODE_BACKSPACE, SDL_SCANCODE_RSHIFT, SDL_GAMEPAD_BUTTON_BACK, SDL_GAMEPAD_BUTTON_BACK},
++    {"up", "D-pad up", SDL_SCANCODE_I, 0, SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_DPAD_UP},
++    {"down", "D-pad down", SDL_SCANCODE_K, 0, SDL_GAMEPAD_BUTTON_DPAD_DOWN, SDL_GAMEPAD_BUTTON_DPAD_DOWN},
++    {"left", "D-pad left", SDL_SCANCODE_J, 0, SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_LEFT},
++    {"right", "D-pad right", SDL_SCANCODE_L, 0, SDL_GAMEPAD_BUTTON_DPAD_RIGHT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT},
++    {"mup", "Move up", SDL_SCANCODE_UP, 0, -1, -1},
++    {"mdown", "Move down", SDL_SCANCODE_DOWN, 0, -1, -1},
++    {"mleft", "Move left", SDL_SCANCODE_LEFT, 0, -1, -1},
++    {"mright", "Move right", SDL_SCANCODE_RIGHT, 0, -1, -1},
++    {"fast", "Fast forward, held", SDL_SCANCODE_SPACE, 0, kRS, kRightTrigger},
++    {"team", "Both teams in battle, held", SDL_SCANCODE_C, 0, kLS, kLeftTrigger},
++    {"menu", "This menu", SDL_SCANCODE_ESCAPE, 0, SDL_GAMEPAD_BUTTON_GUIDE, SDL_GAMEPAD_BUTTON_GUIDE},
++    {"qsave", "Quick save", SDL_SCANCODE_F5, 0, -1, -1},
++    {"qload", "Load the quick save", SDL_SCANCODE_F9, 0, -1, -1},
++    {"qslot", "Next quick save slot", SDL_SCANCODE_F6, 0, -1, -1},
++    {"swap", "Swap the two screens", SDL_SCANCODE_TAB, 0, SDL_GAMEPAD_BUTTON_RIGHT_STICK, SDL_GAMEPAD_BUTTON_RIGHT_STICK},
++    {"item", "Use the stored item", SDL_SCANCODE_E, 0, SDL_GAMEPAD_BUTTON_LEFT_STICK, SDL_GAMEPAD_BUTTON_LEFT_STICK},
++    {"full", "Fullscreen on or off", SDL_SCANCODE_F11, 0, -1, -1},
++    {"layout", "Next screen layout", SDL_SCANCODE_F2, 0, -1, -1},
++    {"scale", "Next resolution", SDL_SCANCODE_F3, 0, -1, -1},
++    {"tex", "Texture pack on or off", SDL_SCANCODE_F4, 0, -1, -1},
++};
++
++// what the player chose: keys, and gamepad buttons for each family (0: Nintendo, 1: Xbox and PlayStation)
++constexpr int kDefault = -2;
++struct Chosen {
++    int key = kDefault, pad[2] = {kDefault, kDefault};
++};
++Chosen chosen[COUNT];
++bool south = true;
++std::string pad_kind = "xbox";
++
++int &slot(Action a, Device d) { return d == KEY ? chosen[a].key : chosen[a].pad[south]; }
++bool game_button(Action a) { return a <= MRIGHT; }
++// two that may be on the same button: ZL and ZR go on playing what a game reads there
++bool shares(Action a, Action b) {
++    if (a > b) std::swap(a, b);
++    return (a == ZR && b == FAST) || (a == ZL && b == TEAM);
++}
++// keys that type nothing: these go on playing while the game's own keyboard is up
++bool types_nothing(int k) {
++    return (k >= SDL_SCANCODE_RIGHT && k <= SDL_SCANCODE_UP) || k == SDL_SCANCODE_LSHIFT || k == SDL_SCANCODE_RSHIFT;
++}
++// these open and close the menu whatever "This menu" is set to
++bool always_menu(Device d, int c) { return d == KEY ? c == SDL_SCANCODE_ESCAPE : c == SDL_GAMEPAD_BUTTON_GUIDE; }
++bool key2_free(Action a) {  // a second default another action has not taken
++    for (int i = 0; i < COUNT; i++)
++        if (i != a && code((Action)i, KEY) == kDef[a].key2) return false;
++    return kDef[a].key2 != 0;
++}
++
++}  // namespace
++
++void set_pad(bool south_confirms, const std::string &kind) {
++    south = south_confirms;
++    pad_kind = kind.empty() || kind == "keyboard" ? "xbox" : kind;
++}
++
++int default_code(Action a, Device d) { return d == KEY ? kDef[a].key : south ? kDef[a].south : kDef[a].other; }
++int code(Action a, Device d) {
++    const int c = slot(a, d);
++    return c == kDefault ? default_code(a, d) : c;
++}
++bool changed(Action a, Device d) { return code(a, d) != default_code(a, d); }
++bool any_changed() {
++    for (const Chosen &c : chosen)
++        if (c.key != kDefault || c.pad[0] != kDefault || c.pad[1] != kDefault) return true;
++    return false;
++}
++
++bool applies(Action a) {
++    switch (a) {
++    // (a game with a team view reads neither ZL nor ZR: those need the New 3DS or a Circle Pad Pro)
++    case ZL: case ZR: return !profile::uses_runtime("teamkey");
++    case TEAM: return profile::uses_runtime("teamkey");
++    case QUICKSAVE: case QUICKLOAD: case QUICKSLOT: return quicksave::configured();
++    case ITEM: return profile::has_hud();
++    case TEXTURES: return texpack::present();
++#if TARGET_OS_IOS
++    case FULLSCREEN: return false;
++#endif
++    default: return a > NONE && a < COUNT;
++    }
++}
++
++bool held(Action a, const bool *keys, SDL_Gamepad *pad, bool typing) {
++    const int k = code(a, KEY);
++    if (k > 0 && keys[k] && (!typing || types_nothing(k))) return true;
++    if (!changed(a, KEY) && kDef[a].key2 && keys[kDef[a].key2] && key2_free(a)) return true;
++    if (!pad) return false;
++    const int p = code(a, PAD);
++    if (p == kLeftTrigger) return SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 16000;
++    if (p == kRightTrigger) return SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16000;
++    return p >= 0 && SDL_GetGamepadButton(pad, (SDL_GamepadButton)p);
++}
++
++Input pressed(const SDL_Event &ev) {
++    Input in;
++    if (ev.type == SDL_EVENT_KEY_DOWN) {
++        in.code = ev.key.scancode ? (int)ev.key.scancode : -1;
++        in.repeat = ev.key.repeat;
++    } else if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
++        in.dev = PAD;
++        in.code = ev.gbutton.button;
++    } else if (ev.type == SDL_EVENT_GAMEPAD_AXIS_MOTION &&
++               (ev.gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || ev.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)) {
++        static bool down[2];
++        const int i = ev.gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
++        const bool now = ev.gaxis.value > (down[i] ? 12000 : 16000);  // (a finger resting on the edge is one press)
++        in.dev = PAD;
++        if (now && !down[i]) in.code = i ? kRightTrigger : kLeftTrigger;
++        down[i] = now;
++    }
++    return in;
++}
++
++bool is(Action a, const Input &in) {
++    if (!in) return false;
++    return in.code == code(a, in.dev) ||
++           (in.dev == KEY && !changed(a, KEY) && kDef[a].key2 == in.code && key2_free(a));
++}
++
++bool set(Action a, const Input &in, Action &other) {
++    other = NONE;
++    if (!in) return false;
++    // (F12 writes what a problem report needs; the system's own keys do not reach the game reliably. The four
++    // directions of the gamepad's own stick are not buttons)
++    if (in.dev == KEY && (in.code == SDL_SCANCODE_F12 || in.code == SDL_SCANCODE_LGUI || in.code == SDL_SCANCODE_RGUI ||
++                          in.code == SDL_SCANCODE_CAPSLOCK || in.code == SDL_SCANCODE_PRINTSCREEN))
++        return false;
++    if (in.dev == PAD && a >= MUP && a <= MRIGHT) return false;
++    if (a != MENU && always_menu(in.dev, in.code)) return false;
++    const int old = code(a, in.dev);
++    if (old == in.code) return true;
++    bool kept = false;  // (an action that shares this one's button stays there: it cannot be handed on)
++    for (int i = 0; i < COUNT; i++) kept |= i != a && applies((Action)i) && shares(a, (Action)i) && code((Action)i, in.dev) == old;
++    std::vector<std::pair<Action, int>> moved;  // (two that share a button move together)
++    for (int i = 0; i < COUNT; i++) {
++        const Action o = (Action)i;
++        if (o == a || !applies(o) || shares(a, o) || code(o, in.dev) != in.code) continue;
++        // (what this one leaves behind can be Esc or Guide, which only the menu can have: nothing, then)
++        const bool none = kept || (in.dev == KEY ? old <= 0 : old < 0) || always_menu(in.dev, old);
++        if (other == NONE) other = o;
++        if (none && (game_button(o) || (o == MENU && in.dev == KEY))) return other = o, false;
++        moved.push_back({o, !none ? old : in.dev == KEY ? 0 : -1});
++    }
++    for (auto &[o, c] : moved) slot(o, in.dev) = c == default_code(o, in.dev) ? kDefault : c;
++    slot(a, in.dev) = in.code == default_code(a, in.dev) ? kDefault : in.code;
++    return true;
++}
++
++void reset() {
++    for (Chosen &c : chosen) c = Chosen();
++}
++
++// "a:k9 fast:p10 ff:n5": a key, a gamepad button on Xbox and PlayStation pads, one on Nintendo pads
++std::string save() {
++    std::string s;
++    for (int i = 0; i < COUNT; i++) {
++        const std::pair<char, int> all[] = {{'k', chosen[i].key}, {'p', chosen[i].pad[1]}, {'n', chosen[i].pad[0]}};
++        for (auto &[c, v] : all)
++            if (v != kDefault) s += (s.empty() ? "" : " ") + std::string(kDef[i].id) + ":" + c + std::to_string(v);
++    }
++    return s;
++}
++void load(const std::string &s) {
++    reset();
++    for (size_t p = 0; p < s.size();) {
++        size_t e = s.find(' ', p);
++        if (e == std::string::npos) e = s.size();
++        char id[16] = {}, dev = 0;
++        int v = 0;
++        if (sscanf(s.substr(p, e - p).c_str(), "%15[^:]:%c%d", id, &dev, &v) == 3)
++            for (int i = 0; i < COUNT; i++)
++                if (!strcmp(id, kDef[i].id)) {
++                    if (i != MENU && always_menu(dev == 'k' ? KEY : PAD, v)) continue;
++                    if (dev == 'k' && v >= 0 && v < SDL_SCANCODE_COUNT) chosen[i].key = v;
++                    if ((dev == 'p' || dev == 'n') && v >= -1 && (v < SDL_GAMEPAD_BUTTON_COUNT || v == kLeftTrigger || v == kRightTrigger))
++                        chosen[i].pad[dev == 'p'] = v;
++                }
++        p = e + 1;
++    }
++}
++
++// ---- names
++const char *action_name(Action a) { return kDef[a].name; }
++
++namespace {
++struct PadName {
++    int code;
++    const char *xbox, *playstation, *nintendo;
++};
++const PadName kPad[] = {
++    {kSouth, "A", "Cross", "B"},
++    {kEast, "B", "Circle", "A"},
++    {kWest, "X", "Square", "Y"},
++    {kNorth, "Y", "Triangle", "X"},
++    {kLS, "LB", "L1", "L"},
++    {kRS, "RB", "R1", "R"},
++    {kLeftTrigger, "LT", "L2", "ZL"},
++    {kRightTrigger, "RT", "R2", "ZR"},
++    {SDL_GAMEPAD_BUTTON_START, "Start", "Options", "+"},
++    {SDL_GAMEPAD_BUTTON_BACK, "View", "Share", "-"},
++    {SDL_GAMEPAD_BUTTON_GUIDE, "Guide", "PS", "Home"},
++    {SDL_GAMEPAD_BUTTON_LEFT_STICK, "LS click", "L3", "LS click"},
++    {SDL_GAMEPAD_BUTTON_RIGHT_STICK, "RS click", "R3", "RS click"},
++    {SDL_GAMEPAD_BUTTON_DPAD_UP, "D-pad up", "D-pad up", "D-pad up"},
++    {SDL_GAMEPAD_BUTTON_DPAD_DOWN, "D-pad down", "D-pad down", "D-pad down"},
++    {SDL_GAMEPAD_BUTTON_DPAD_LEFT, "D-pad left", "D-pad left", "D-pad left"},
++    {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, "D-pad right", "D-pad right", "D-pad right"},
++    {SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1, "P1", "R4", "P1"},
++    {SDL_GAMEPAD_BUTTON_LEFT_PADDLE1, "P2", "L4", "P2"},
++    {SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2, "P3", "R5", "P3"},
++    {SDL_GAMEPAD_BUTTON_LEFT_PADDLE2, "P4", "L5", "P4"},
++    {SDL_GAMEPAD_BUTTON_TOUCHPAD, "Pad", "Pad", "Pad"},
++    {SDL_GAMEPAD_BUTTON_MISC1, "Share", "Mic", "Capture"},
++};
++std::string pad_name(int code) {
++    for (const PadName &p : kPad)
++        if (p.code == code) return pad_kind == "playstation" ? p.playstation : pad_kind == "nintendo" ? p.nintendo : p.xbox;
++    return "#" + std::to_string(code);
++}
++const struct {
++    int code;
++    const char *name, *art;
++} kKeys[] = {
++    {SDL_SCANCODE_RETURN, "Enter", "Enter"},
++    {SDL_SCANCODE_ESCAPE, "Esc", "Esc"},
++    {SDL_SCANCODE_BACKSPACE, "Backspace", "BkSp"},
++    {SDL_SCANCODE_TAB, "Tab", "Tab"},
++    {SDL_SCANCODE_SPACE, "Space", "Spc"},
++    {SDL_SCANCODE_UP, "Up", "UP"},  // (arrows in a picture: keyart.cpp draws these four)
++    {SDL_SCANCODE_DOWN, "Down", "DOWN"},
++    {SDL_SCANCODE_LEFT, "Left", "LEFT"},
++    {SDL_SCANCODE_RIGHT, "Right", "RIGHT"},
++    {SDL_SCANCODE_LSHIFT, "Left Shift", "Shift"},
++    {SDL_SCANCODE_RSHIFT, "Right Shift", "Shift"},
++    {SDL_SCANCODE_LCTRL, "Left Ctrl", "Ctrl"},
++    {SDL_SCANCODE_RCTRL, "Right Ctrl", "Ctrl"},
++    {SDL_SCANCODE_LALT, "Left Alt", "Alt"},
++    {SDL_SCANCODE_RALT, "Right Alt", "Alt"},
++    {SDL_SCANCODE_DELETE, "Delete", "Del"},
++    {SDL_SCANCODE_INSERT, "Insert", "Ins"},
++    {SDL_SCANCODE_HOME, "Home", "Home"},
++    {SDL_SCANCODE_END, "End", "End"},
++    {SDL_SCANCODE_PAGEUP, "Page Up", "PgUp"},
++    {SDL_SCANCODE_PAGEDOWN, "Page Down", "PgDn"},
++};
++std::string key_name(int code, bool art) {
++    for (const auto &k : kKeys)
++        if (k.code == code) return art ? std::string(lang::tr(k.art)) : std::string(lang::tr(k.name));
++    std::string s = frontend_key_text(code);
++    if (s.empty()) {
++        s = SDL_GetScancodeName((SDL_Scancode)code);
++        if (s.rfind("Keypad ", 0) == 0) s = art ? s.substr(7) : lang::fmt("Number pad %s", s.substr(7).c_str());
++    }
++    return s.empty() ? "?" : s;
++}
++}  // namespace
++
++std::string code_name(Device d, int c) {
++    if (d == KEY) return c > 0 ? key_name(c, false) : "-";
++    if (c < 0) return "-";
++    const std::string s = pad_name(c);
++    return s == "Home" ? s : std::string(lang::tr(s));  // (a button of that name, not the keyboard's key)
++}
++std::string name(Action a, Device d) {
++    if (d == PAD && a >= MUP && a <= MRIGHT) return lang::tr("Left stick");
++    return code_name(d, code(a, d));
++}
++std::string both(Action a) {
++    const std::string k = name(a, KEY), p = name(a, PAD);
++    return p == "-" ? k : k == "-" ? p : lang::fmt("%s or %s", k.c_str(), p.c_str());
++}
++std::string keyed(std::string s, std::initializer_list<std::pair<const char *, Action>> keys) {
++    // (from the end of the text for each: a name put in is not looked at again)
++    std::vector<std::pair<size_t, std::pair<size_t, std::string>>> at;
++    for (auto &[was, a] : keys) {
++        if (!changed(a, KEY)) continue;
++        const size_t n = strlen(was);
++        for (size_t p = s.find(was); p != std::string::npos; p = s.find(was, p + 1))
++            if ((p == 0 || !isalnum((u8)s[p - 1])) && (p + n == s.size() || !isalnum((u8)s[p + n]))) {
++                at.push_back({p, {n, name(a, KEY)}});
++                break;
++            }
++    }
++    std::sort(at.rbegin(), at.rend());
++    for (auto &[p, r] : at) s.replace(p, r.first, r.second);
++    return s;
++}
++std::string art_name(Device d, int c) {
++    if (d == KEY) return key_name(c, true);
++    if (c == SDL_GAMEPAD_BUTTON_START) return pad_kind == "xbox" ? "MENU" : pad_kind == "playstation" ? "OPTIONS" : "+";
++    if (c == SDL_GAMEPAD_BUTTON_LEFT_STICK) return pad_kind == "playstation" ? "L3" : "LS";
++    if (c == SDL_GAMEPAD_BUTTON_RIGHT_STICK) return pad_kind == "playstation" ? "R3" : "RS";
++    std::string s = pad_name(c);
++    if (pad_kind == "playstation" && c <= kNorth) s[0] = (char)(s[0] + 32);  // (a shape)
++    return s;
++}
++
++}  // namespace bind
+diff --git a/runtime/bind.h b/runtime/bind.h
+new file mode 100644
+index 0000000..87ea35b
+--- /dev/null
++++ b/runtime/bind.h
+@@ -0,0 +1,62 @@
++// Which key and which gamepad button plays what: the 3DS's buttons and the port's own (fast forward, quick save, the
++// menu, ...). Each has a default; the menu's Controls page changes them, one key and one gamepad button each, kept in
++// settings.ini ("binds", only what differs from the defaults). The names shown to the player (the menu, the drawn
++// prompts: keyart.h) come from here too.
++#pragma once
++#include <SDL3/SDL.h>
++
++#include <initializer_list>
++#include <string>
++#include <utility>
++#include <vector>
++
++namespace bind {
++
++enum Action {
++    A, B, X, Y, L, R, ZL, ZR, START, SELECT, DUP, DDOWN, DLEFT, DRIGHT,  // the 3DS's
++    MUP, MDOWN, MLEFT, MRIGHT,                                          // the circle pad, from the keyboard
++    FAST, TEAM, MENU, QUICKSAVE, QUICKLOAD, QUICKSLOT, SWAP, ITEM, FULLSCREEN, LAYOUT, SCALE, TEXTURES,
++    COUNT,
++    NONE = -1
++};
++enum Device { KEY, PAD };
++constexpr int kLeftTrigger = 100, kRightTrigger = 101;  // gamepad codes past SDL_GamepadButton's: the triggers
++
++// the gamepad's family (the defaults differ, and each keeps its own changes): true for Xbox and PlayStation pads,
++// whose bottom button confirms; and how its buttons are called ("xbox", "playstation", "nintendo")
++void set_pad(bool south_confirms, const std::string &kind);
++
++int code(Action a, Device d);        // the key (SDL_Scancode) or gamepad button bound; 0 / -1: none
++int default_code(Action a, Device d);
++bool changed(Action a, Device d);    // not the default one
++bool any_changed();
++bool applies(Action a);              // this game has it (the page shows it, and it can be in another one's way)
++// it is held now. typing: the keyboard types into the game, so only keys that type nothing count
++bool held(Action a, const bool *keys, SDL_Gamepad *pad, bool typing);
++
++struct Input {
++    Device dev = KEY;
++    int code = -1;  // -1: the event is not a press
++    bool repeat = false;
++    explicit operator bool() const { return code >= 0; }
++};
++Input pressed(const SDL_Event &ev);  // the press an event is (call it once per event: the triggers' edges are kept)
++bool is(Action a, const Input &in);  // it is that action's
++
++// binds it. In another's way: the two swap, if the other gets something from it ("other" is set). false: refused, since
++// "other" would be left with nothing and the game needs it, or (other NONE) the key cannot be used
++bool set(Action a, const Input &in, Action &other);
++void reset();                                // all of them back to the defaults
++void load(const std::string &s);
++std::string save();
++
++const char *action_name(Action a);           // English (a key of lang.cpp's table)
++std::string name(Action a, Device d);        // what the player reads: "X", "Space", "LB" ("-": none)
++std::string code_name(Device d, int code);
++std::string both(Action a);                  // "Space or RB", for a sentence
++// the default keys named in a text (already in the game's language), as they are set now ("F9" as a word of its own)
++std::string keyed(std::string s, std::initializer_list<std::pair<const char *, Action>> keys);
++// the same for a small picture: short, in capitals; a shape's name for PlayStation's (cross, circle, square, triangle)
++std::string art_name(Device d, int code);
++
++}  // namespace bind
+diff --git a/runtime/keyart.cpp b/runtime/keyart.cpp
+new file mode 100644
+index 0000000..459c7f2
+--- /dev/null
++++ b/runtime/keyart.cpp
+@@ -0,0 +1,439 @@
++// Pictures of keys and gamepad buttons (keyart.h).
++#include "keyart.h"
++
++#include <algorithm>
++#include <atomic>
++#include <cmath>
++#include <cstdio>
++#include <cstring>
++#include <fstream>
++#include <sstream>
++
++#include "bind.h"
++#include "lang.h"
++#include "loader.h"
++#include "text.h"
++
++namespace keyart {
++namespace {
++
++struct Colour {
++    int r, g, b, a = 255;
++};
++constexpr Colour kWhite{255, 255, 255}, kRim{20, 20, 20}, kFace{60, 62, 70};
++
++// a picture drawn kSS times as large and reduced at the end
++constexpr int kSS = 4;
++struct Canvas {
++    int w, h;
++    u32 clear;
++    std::vector<u32> px;  // RGBA8
++    Canvas(int w_, int h_, Colour c) : w(w_ * kSS), h(h_ * kSS), clear(rgba(c)), px((size_t)w * h, clear) {}
++    static u32 rgba(Colour c) { return (u32)c.r | (u32)c.g << 8 | (u32)c.b << 16 | (u32)c.a << 24; }
++    template <class In> void fill(float x0, float y0, float x1, float y1, Colour c, In in) {
++        const u32 v = rgba(c);
++        const int ya = std::max(0, (int)std::floor(y0)), yb = std::min(h, (int)std::ceil(y1));
++        const int xa = std::max(0, (int)std::floor(x0)), xb = std::min(w, (int)std::ceil(x1));
++        for (int y = ya; y < yb; y++)
++            for (int x = xa; x < xb; x++)
++                if (in(x + 0.5f, y + 0.5f)) px[(size_t)y * w + x] = v;
++    }
++    void rrect(float x0, float y0, float x1, float y1, float r, Colour c) {
++        r = std::max(0.0f, std::min({r, (x1 - x0) / 2, (y1 - y0) / 2}));
++        fill(x0, y0, x1, y1, c, [&](float x, float y) {
++            const float dx = std::max({x0 + r - x, x - (x1 - r), 0.0f}), dy = std::max({y0 + r - y, y - (y1 - r), 0.0f});
++            return x >= x0 && x <= x1 && y >= y0 && y <= y1 && dx * dx + dy * dy <= r * r;
++        });
++    }
++    void ellipse(float x0, float y0, float x1, float y1, Colour c, float ring = 0) {  // ring: its width (0: filled)
++        const float cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, a = (x1 - x0) / 2, b = (y1 - y0) / 2;
++        fill(x0, y0, x1, y1, c, [&](float x, float y) {
++            const float u = (x - cx) / a, v = (y - cy) / b;
++            if (u * u + v * v > 1) return false;
++            if (!ring) return true;
++            const float p = (x - cx) / (a - ring), q = (y - cy) / (b - ring);
++            return p * p + q * q >= 1;
++        });
++    }
++    void poly(const std::vector<std::pair<float, float>> &p, Colour c) {
++        float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
++        for (auto &[x, y] : p) x0 = std::min(x0, x), y0 = std::min(y0, y), x1 = std::max(x1, x), y1 = std::max(y1, y);
++        fill(x0, y0, x1, y1, c, [&](float x, float y) {
++            bool in = false;
++            for (size_t i = 0, j = p.size() - 1; i < p.size(); j = i++)
++                if ((p[i].second > y) != (p[j].second > y) &&
++                    x < (p[j].first - p[i].first) * (y - p[i].second) / (p[j].second - p[i].second) + p[i].first)
++                    in = !in;
++            return in;
++        });
++    }
++    void line(float ax, float ay, float bx, float by, float width, Colour c) {
++        const float l = std::hypot(bx - ax, by - ay), nx = -(by - ay) / l * width / 2, ny = (bx - ax) / l * width / 2;
++        poly({{ax + nx, ay + ny}, {bx + nx, by + ny}, {bx - nx, by - ny}, {ax - nx, ay - ny}}, c);
++    }
++    void blend(const text::Pixels &t, int ox, int oy) {  // (premultiplied, over what is there)
++        for (int y = 0; y < t.h; y++)
++            for (int x = 0; x < t.w; x++) {
++                const u32 s = t.px[(size_t)y * t.w + x], a = s >> 24;
++                if (!a || ox + x < 0 || oy + y < 0 || ox + x >= w || oy + y >= h) continue;
++                u32 &d = px[(size_t)(oy + y) * w + ox + x];
++                const float da = (d >> 24) / 255.0f, sa = a / 255.0f, out = sa + da * (1 - sa);
++                u32 v = (u32)std::lround(out * 255) << 24;
++                for (int k = 0; k < 24; k += 8)
++                    v |= (u32)std::clamp((int)std::lround(((s >> k & 0xff) + (d >> k & 0xff) * da * (1 - sa)) / out), 0, 255) << k;
++                d = v;
++            }
++    }
++    std::vector<u32> reduce() const {
++        const int ow = w / kSS, oh = h / kSS;
++        std::vector<u32> out((size_t)ow * oh);
++        for (int y = 0; y < oh; y++)
++            for (int x = 0; x < ow; x++) {
++                u32 a = 0, c[3] = {};
++                for (int j = 0; j < kSS; j++)
++                    for (int i = 0; i < kSS; i++) {
++                        const u32 p = px[(size_t)(y * kSS + j) * w + x * kSS + i], pa = p >> 24;
++                        a += pa;
++                        for (int k = 0; k < 3; k++) c[k] += (p >> (8 * k) & 0xff) * pa;
++                    }
++                u32 v = clear & 0xffffff;
++                if (a) v = c[0] / a | (c[1] / a) << 8 | (c[2] / a) << 16;
++                out[(size_t)y * ow + x] = v | (a / (kSS * kSS)) << 24;
++            }
++        return out;
++    }
++};
++
++struct Box {
++    float x0, y0, x1, y1;
++    float w() const { return x1 - x0; }
++    float h() const { return y1 - y0; }
++    Box in(float mx, float my) const { return {x0 + mx, y0 + my, x1 - mx, y1 - my}; }
++};
++
++// where a text's ink is in its picture
++Box ink(const text::Pixels &t) {
++    Box b{1e9f, 1e9f, -1, -1};
++    for (int y = 0; y < t.h; y++)
++        for (int x = 0; x < t.w; x++)
++            if (t.px[(size_t)y * t.w + x] >> 24 > 40)
++                b = {std::min(b.x0, (float)x), std::min(b.y0, (float)y), std::max(b.x1, x + 1.0f), std::max(b.y1, y + 1.0f)};
++    return b.x1 < 0 ? Box{0, 0, 1, 1} : b;
++}
++// a text in the middle of the box, as large as fits (up to that size)
++void fit(Canvas &c, Box b, const std::string &s, Colour col, float size) {
++    const SDL_Color sc{(u8)col.r, (u8)col.g, (u8)col.b, 255};
++    text::Pixels t;
++    Box i{};
++    for (int n = 0; n < 4; n++) {
++        t = text::pixels(s, std::max(4.0f, size), sc, true);
++        i = ink(t);
++        const float f = std::min(b.w() / i.w(), b.h() / i.h());
++        if (f >= 0.999f || size <= 4) break;
++        size *= f * 0.99f;
++    }
++    c.blend(t, (int)std::lround((b.x0 + b.x1 - i.w()) / 2 - i.x0), (int)std::lround((b.y0 + b.y1 - i.h()) / 2 - i.y0));
++}
++
++// what a label can be besides a text: PlayStation's shapes, a keyboard's arrows
++bool shape(Canvas &c, Box b, const std::string &s, Colour col) {
++    const float cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2, r = std::min(b.w(), b.h()) / 2, t = r * 0.4f;
++    if (s == "triangle") {
++        const std::pair<float, float> p[3] = {{cx, cy - r * 0.95f}, {cx + r, cy + r * 0.75f}, {cx - r, cy + r * 0.75f}};
++        for (int i = 0; i < 3; i++) {
++            c.line(p[i].first, p[i].second, p[(i + 1) % 3].first, p[(i + 1) % 3].second, t * 0.8f, col);
++            c.ellipse(p[i].first - t * 0.4f, p[i].second - t * 0.4f, p[i].first + t * 0.4f, p[i].second + t * 0.4f, col);
++        }
++    } else if (s == "square") {
++        const float q = r * 0.8f;
++        for (int i = 0; i < 4; i++) {
++            const float a = i < 2 ? -q : q;
++            if (i % 2) c.line(cx - q - t * 0.4f, cy + a, cx + q + t * 0.4f, cy + a, t * 0.8f, col);
++            else c.line(cx + a, cy - q - t * 0.4f, cx + a, cy + q + t * 0.4f, t * 0.8f, col);
++        }
++    } else if (s == "circle") {
++        c.ellipse(cx - r * 0.95f, cy - r * 0.95f, cx + r * 0.95f, cy + r * 0.95f, col, t * 0.85f);
++    } else if (s == "cross") {
++        c.line(cx - r * 0.8f, cy - r * 0.8f, cx + r * 0.8f, cy + r * 0.8f, t, col);
++        c.line(cx - r * 0.8f, cy + r * 0.8f, cx + r * 0.8f, cy - r * 0.8f, t, col);
++    } else if (s == "UP" || s == "DOWN" || s == "LEFT" || s == "RIGHT") {
++        const float dx = s == "LEFT" ? -1 : s == "RIGHT" ? 1 : 0, dy = s == "UP" ? -1 : s == "DOWN" ? 1 : 0, q = r * 0.85f;
++        c.poly({{cx + dx * q, cy + dy * q}, {cx - dx * q * 0.7f - dy * q, cy - dy * q * 0.7f - dx * q},
++                {cx - dx * q * 0.7f + dy * q, cy - dy * q * 0.7f + dx * q}}, col);
++    } else return false;
++    return true;
++}
++void label(Canvas &c, Box b, const std::string &s, Colour col, float size) {
++    if (!shape(c, b, s, col)) fit(c, b, s, col, size);
++}
++
++Colour face_colour(const std::string &s) {
++    static const std::pair<const char *, Colour> k[] = {
++        {"A", {16, 140, 40}}, {"B", {200, 30, 30}}, {"X", {20, 90, 200}}, {"Y", {230, 180, 20}}, {"cross", {40, 110, 220}},
++        {"circle", {220, 40, 50}}, {"square", {210, 90, 190}}, {"triangle", {30, 180, 150}}};
++    for (auto &[n, v] : k)
++        if (s == n) return v;
++    return {90, 90, 90};
++}
++
++// a keyboard's key: dark rim, white frame, dark face; greys while it does nothing
++void cap(Canvas &c, Box b, const std::string &s, bool dim, float rim, float frame) {
++    const Colour white = dim ? Colour{150, 150, 150} : kWhite, face = dim ? Colour{52, 52, 52} : kFace;
++    const float n = std::min(b.w(), b.h()), m = rim + frame, h = b.h();
++    c.rrect(b.x0, b.y0, b.x1, b.y1, n * 0.2f, kRim);
++    c.rrect(b.x0 + rim, b.y0 + rim, b.x1 - rim, b.y1 - rim, n * 0.17f, white);
++    c.rrect(b.x0 + m, b.y0 + m, b.x1 - m, b.y1 - m, n * 0.1f, face);
++    const float i = n * (s.size() == 1 ? 0.2f : 0.17f);
++    label(c, b.in(i, i), s, white, h * 0.72f);
++}
++// four keys, one over three: up, left, down, right
++void four(Canvas &c, Box b, const std::vector<std::string> &s) {
++    const float kw = b.w() / 3, kh = std::min(b.h() / 2, kw * 1.35f), top = b.y0 + (b.h() - 2 * kh) / 2;
++    static const int at[4][2] = {{1, 0}, {0, 1}, {1, 1}, {2, 1}};
++    for (int i = 0; i < 4 && i < (int)s.size(); i++) {
++        const float x = b.x0 + at[i][0] * kw, y = top + at[i][1] * kh;
++        cap(c, {x, y, x + kw, y + kh}, s[i], false, kw * 0.05f, kw * 0.07f);
++    }
++}
++// the gamepad's cross, with one of its arms lit (0 up, 1 down, 2 left, 3 right)
++void dpad(Canvas &c, Box b, int arm, bool dim) {
++    const float n = std::min(b.w(), b.h()), cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2, r = n / 2;
++    auto cross = [&](float e, Colour col) {
++        const float a = r * 0.36f - e, l = r - e;
++        c.rrect(cx - a, cy - l, cx + a, cy + l, r * 0.1f, col);
++        c.rrect(cx - l, cy - a, cx + l, cy + a, r * 0.1f, col);
++    };
++    cross(0, kRim);
++    cross(r * 0.09f, dim ? Colour{80, 80, 80} : Colour{130, 130, 130});
++    const float a = r * 0.27f, l = r * 0.91f, dx = arm == 2 ? -1 : arm == 3 ? 1 : 0, dy = arm == 0 ? -1 : arm == 1 ? 1 : 0;
++    if (dx) c.rrect(dx < 0 ? cx - l : cx + a, cy - a, dx < 0 ? cx - a : cx + l, cy + a, r * 0.08f, dim ? Colour{170, 170, 170} : kWhite);
++    if (dy) c.rrect(cx - a, dy < 0 ? cy - l : cy + a, cx + a, dy < 0 ? cy - a : cy + l, r * 0.08f, dim ? Colour{170, 170, 170} : kWhite);
++}
++
++enum Class { FACE, SHOULDER, STICK, ARM, OTHER };
++Class pad_class(int code) {
++    if (code >= SDL_GAMEPAD_BUTTON_SOUTH && code <= SDL_GAMEPAD_BUTTON_NORTH) return FACE;
++    if (code == SDL_GAMEPAD_BUTTON_LEFT_STICK || code == SDL_GAMEPAD_BUTTON_RIGHT_STICK) return STICK;
++    if (code >= SDL_GAMEPAD_BUTTON_DPAD_UP && code <= SDL_GAMEPAD_BUTTON_DPAD_RIGHT) return ARM;
++    if (code == SDL_GAMEPAD_BUTTON_START || code == SDL_GAMEPAD_BUTTON_BACK || code == SDL_GAMEPAD_BUTTON_GUIDE ||
++        code == SDL_GAMEPAD_BUTTON_TOUCHPAD || code == SDL_GAMEPAD_BUTTON_MISC1) return OTHER;
++    return SHOULDER;  // (shoulders, triggers, paddles)
++}
++
++// a gamepad button in the place of one of the game's icons, whose style it keeps where it is of that kind of button
++void pad_icon(Canvas &c, Box b, std::string style, int code, bool dim) {
++    const std::string s = bind::art_name(bind::PAD, code);
++    const Class k = pad_class(code);
++    const bool wide = b.w() > b.h() * 1.5f;
++    const float h = b.h();
++    if (k == ARM) return dpad(c, b, code - SDL_GAMEPAD_BUTTON_DPAD_UP, dim);
++    if (k == STICK || (k == FACE && style != "hex")) {  // round
++        if (wide) b = {(b.x0 + b.x1 - h) / 2, b.y0, (b.x0 + b.x1 + h) / 2, b.y1};
++        c.ellipse(b.x0, b.y0, b.x1, b.y1, kRim);
++        const Colour light = dim ? Colour{170, 170, 170} : kWhite;
++        if (k == STICK) {
++            const Box a = b.in(h * 0.08f, h * 0.08f), f = b.in(h * 0.2f, h * 0.2f);
++            c.ellipse(a.x0, a.y0, a.x1, a.y1, {200, 200, 200});
++            c.ellipse(f.x0, f.y0, f.x1, f.y1, {96, 96, 96});
++            return fit(c, b.in(h * 0.28f, h * 0.28f), s, light, h * 0.5f);
++        }
++        const Box f = b.in(h * 0.06f, h * 0.06f);
++        c.ellipse(f.x0, f.y0, f.x1, f.y1, dim ? Colour{62, 62, 62} : face_colour(s));
++        return label(c, b.in(h * 0.26f, h * 0.26f), s, light, h * 0.62f);
++    }
++    if (style == "hex" && k == FACE) {
++        auto hex = [&](float f, float g, Colour col) {
++            const float cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2, w2 = b.w() / 2 * f, h2 = h / 2 * g, s2 = b.w() * 0.28f * f;
++            c.poly({{cx - s2, cy - h2}, {cx + s2, cy - h2}, {cx + w2, cy}, {cx + s2, cy + h2}, {cx - s2, cy + h2}, {cx - w2, cy}}, col);
++        };
++        hex(0.95f, 0.88f, kRim);
++        hex(0.78f, 0.69f, {250, 60, 150});
++        return label(c, b.in(b.w() * 0.3f, h * 0.24f), s, {20, 10, 20}, h * 0.7f);
++    }
++    if (style == "label") {  // the game's orange START box
++        c.rrect(b.x0, b.y0, b.x1, b.y1, 0, {120, 40, 0});
++        const Box f = b.in(h * 0.08f, h * 0.08f);
++        c.rrect(f.x0, f.y0, f.x1, f.y1, 0, {255, 128, 0});
++        return fit(c, b.in(b.w() * 0.08f, h * 0.2f), s, {30, 20, 10}, h * 0.75f);
++    }
++    if (style == "plate" || k == OTHER) {
++        c.rrect(b.x0, b.y0, b.x1, b.y1, h * 0.16f, {30, 30, 30});
++        const Box f = b.in(h * 0.1f, h * 0.1f);
++        c.rrect(f.x0, f.y0, f.x1, f.y1, h * 0.1f, dim ? Colour{70, 70, 70} : Colour{120, 120, 120});
++        return fit(c, b.in(h * 0.14f, h * 0.2f), s, dim ? Colour{170, 170, 170} : Colour{245, 245, 245}, h * 0.75f);
++    }
++    // a shoulder key
++    if (style == "key") {
++        c.rrect(b.x0, b.y0, b.x1, b.y1, h * 0.16f, kWhite);
++        const Box f = b.in(h * 0.1f, h * 0.1f);
++        c.rrect(f.x0, f.y0, f.x1, f.y1, h * 0.1f, {64, 64, 64});
++        return fit(c, b.in(h * 0.13f, h * 0.18f), s, kWhite, h * 0.8f);
++    }
++    if (h > b.w() * 0.9f) b.y0 += h * 0.08f, b.y1 -= h * 0.08f;  // (a little flatter than a disc)
++    const float q = b.h(), m = q * 0.07f;
++    c.rrect(b.x0, b.y0, b.x1, b.y1, q * 0.16f, {0, 0, 0});
++    c.rrect(b.x0 + m, b.y0 + m, b.x1 - m, b.y1 - m, q * 0.13f, dim ? Colour{120, 120, 120} : Colour{200, 200, 200});
++    c.rrect(b.x0 + m * 2.2f, b.y0 + m * 2.2f, b.x1 - m * 2.2f, b.y1 - m * 2.2f, q * 0.08f, dim ? Colour{58, 58, 58} : Colour{102, 102, 102});
++    fit(c, b.in(m * 2.8f, m * 3.2f), s, dim ? Colour{170, 170, 170} : Colour{238, 238, 238}, q * 0.8f);
++}
++void key_icon(Canvas &c, Box b, int code, bool dim) {
++    const std::string s = bind::art_name(bind::KEY, code);
++    const float h = b.h();
++    const bool one = s.size() == 1 || s == "UP" || s == "DOWN" || s == "LEFT" || s == "RIGHT" || (u8)s[0] >= 0xc0;
++    if (one && b.w() > h * 1.2f) b = {(b.x0 + b.x1 - h) / 2, b.y0, (b.x0 + b.x1 + h) / 2, b.y1};
++    cap(c, b, s, dim, h * 0.05f, h * 0.08f);
++}
++
++// ---- where the game shows its buttons: glyphs/icons.txt (tools/make_glyphs.py), a line for each texture or part of one
++struct Icon {
++    std::string name, style, button;
++    float x0, y0, x1, y1;
++    bool dim;
++};
++const std::vector<Icon> &icons() {
++    static const std::vector<Icon> list = [] {
++        std::vector<Icon> v;
++        std::ifstream f(g_game.dir + "/glyphs/icons.txt");
++        for (std::string line; std::getline(f, line);) {
++            std::istringstream s(line);
++            Icon i;
++            std::string dim;
++            if (line.empty() || line[0] == '#' || !(s >> i.name >> i.style >> i.x0 >> i.y0 >> i.x1 >> i.y1 >> i.button)) continue;
++            s >> dim;
++            i.dim = dim == "dim";
++            v.push_back(i);
++        }
++        return v;
++    }();
++    return list;
++}
++
++using namespace bind;
++const struct {
++    const char *part, *button;
++    std::vector<Action> actions;
++} kShown[] = {{"a", "A", {A}}, {"b", "B", {B}}, {"x", "X", {X}}, {"y", "Y", {Y}}, {"l", "L", {L}}, {"r", "R", {R}},
++              {"start", "START", {START}}, {"dpad", "DPAD", {DUP, DLEFT, DDOWN, DRIGHT}},
++              {"stick", "STICK", {MUP, MLEFT, MDOWN, MRIGHT}}};
++std::atomic<u64> gen{1};
++
++}  // namespace
++
++std::vector<std::string> parts(const std::string &kind) {
++    std::vector<std::string> out;
++    const Device d = kind == "keyboard" ? KEY : PAD;
++    if (kind.empty()) return out;
++    for (const auto &s : kShown) {
++        bool own = false;
++        for (Action a : s.actions) own = own || bind::changed(a, d);
++        if (d == PAD && s.actions[0] == MUP) own = false;  // (the stick is not changed)
++        if (!own) continue;
++        std::string p = std::string(s.part) + "_";
++        for (Action a : s.actions) p += (d == KEY ? "k" : "p") + std::to_string(code(a, d));
++        if (d == KEY) {  // (and what the keyboard's layout has there: another layout, another picture)
++            p += "_";
++            for (Action a : s.actions)
++                for (const char c : art_name(d, code(a, d))) {
++                    char b[4];
++                    snprintf(b, sizeof b, "%02x", (u8)c);
++                    p += b;
++                }
++        } else p += "_" + kind;
++        out.push_back(p);
++    }
++    return out;
++}
++
++std::vector<Picture> draw(const std::string &part) {
++    std::vector<Picture> out;
++    for (const auto &s : kShown) {
++        const std::string head = std::string(s.part) + "_";
++        if (part.rfind(head, 0) != 0) continue;
++        // (the numbers from the name: what it shows does not change with the bindings later)
++        const Device d = part[head.size()] == 'k' ? KEY : PAD;
++        std::vector<int> codes;
++        for (size_t i = head.size(); i < part.size() && (part[i] == 'k' || part[i] == 'p') && isdigit((u8)part[i + 1]);) {
++            codes.push_back(atoi(part.c_str() + ++i));
++            while (i < part.size() && isdigit((u8)part[i])) i++;
++        }
++        if (codes.empty()) return out;
++        for (const Icon &ic : icons()) {
++            if (ic.button != s.button || ic.style == "blank") continue;
++            Picture p;
++            p.name = ic.name + ".png";
++            const size_t at = ic.name.find('@');
++            int x, y, up = 4;
++            if (at != std::string::npos) {
++                if (sscanf(ic.name.c_str() + at, "@%d,%d,%d,%d", &x, &y, &p.w, &p.h) != 4) continue;
++                up = 8;
++            } else if (sscanf(ic.name.c_str(), "tex1_%dx%d", &p.w, &p.h) != 2) continue;
++            p.w *= up, p.h *= up;
++            Canvas c(p.w, p.h, {255, 255, 255, 0});
++            const float k = (float)up * kSS;
++            const Box b{ic.x0 * k, ic.y0 * k, ic.x1 * k, ic.y1 * k};
++            if (codes.size() == 4) {
++                std::vector<std::string> names;
++                for (int n : codes) names.push_back(art_name(d, n));
++                four(c, b, names);
++            } else if (d == KEY) key_icon(c, b, codes[0], ic.dim);
++            else pad_icon(c, b, ic.style, codes[0], ic.dim);
++            p.px = c.reduce();
++            out.push_back(std::move(p));
++        }
++        break;
++    }
++    return out;
++}
++
++u64 generation() { return gen; }
++void changed() { gen++; }
++
++bool prompt(const std::string &action, bool pad, Prompt &out) {
++    const bool team = action == "team";
++    if (!team && action != "start") return false;
++    const Action a = team ? TEAM : START;
++    const Device d = pad ? PAD : KEY;
++    const int n = code(a, d);
++    if (d == KEY ? n <= 0 : n < 0) return false;
++    const std::string before = team ? "" : lang::tr("Press [key] to start"), mark = "[key]";
++    std::string words[2] = {"", team ? lang::tr("Teams") : ""};
++    if (const size_t p = before.find(mark); !team && p != std::string::npos) {
++        words[0] = before.substr(0, p);
++        words[1] = before.substr(p + mark.size());
++        while (!words[0].empty() && words[0].back() == ' ') words[0].pop_back();
++        while (!words[1].empty() && words[1][0] == ' ') words[1].erase(0, 1);
++    }
++    out.h = team ? 14 : 18;
++    constexpr int kUp = 8;
++    const float h = out.h * kUp * kSS, pt = h * 0.6f, m = h * (team ? 0.12f : 0.14f), kh = h - 2 * m, gap = h * 0.24f, pad_x = h * (team ? 0.2f : 0.45f);
++    const std::string s = art_name(d, n);
++    const Class k = d == PAD ? pad_class(n) : SHOULDER;
++    text::Pixels t[2];
++    for (int i = 0; i < 2; i++)
++        if (!words[i].empty()) t[i] = text::pixels_outlined(words[i], pt, (int)(pt * 0.12f) + 1);
++    float kw = kh;  // the key: square or round, or wider for a longer name
++    if (d == KEY || k == SHOULDER || k == OTHER) kw = std::max(kh, ink(text::pixels(s, kh * 0.62f, {255, 255, 255, 255}, true)).w() + kh * 0.5f);
++    if (d == KEY && (s == "UP" || s == "DOWN" || s == "LEFT" || s == "RIGHT")) kw = kh;
++    const float w = pad_x + (t[0].w ? t[0].w + gap * 0.6f : 0) + kw + gap * 0.6f + t[1].w + pad_x;
++    out.pw = (int)std::ceil(w / kSS), out.ph = (int)out.h * kUp;
++    out.w = (float)out.pw / kUp;
++    Canvas c(out.pw, out.ph, {10, 12, 20, 0});
++    c.rrect(0, 0, (float)c.w, h, h / 2, {10, 12, 20, 165});  // a dark pill behind it all, so that it reads on any background
++    float x = pad_x;
++    if (team) x = m * 1.6f;
++    if (t[0].w) c.blend(t[0], (int)x, (int)((h - t[0].h) / 2)), x += t[0].w + gap * 0.6f;
++    const Box b{x, m, x + kw, h - m};
++    if (d == KEY) cap(c, b, s, false, 0, kh * 0.11f);
++    else if (k == OTHER) {
++        c.rrect(b.x0, b.y0, b.x1, b.y1, kh / 2, kWhite);
++        const Box f = b.in(kh * 0.11f, kh * 0.11f);
++        c.rrect(f.x0, f.y0, f.x1, f.y1, kh / 2, kFace);
++        fit(c, b.in(kh * 0.22f, kh * 0.2f), s, kWhite, kh * 0.62f);
++    } else pad_icon(c, b, "key", n, false);
++    x += kw + gap * 0.6f;
++    if (t[1].w) c.blend(t[1], (int)x, (int)((h - t[1].h) / 2));
++    out.px = c.reduce();
++    return true;
++}
++
++}  // namespace keyart
+diff --git a/runtime/keyart.h b/runtime/keyart.h
+new file mode 100644
+index 0000000..3f2f0e9
+--- /dev/null
++++ b/runtime/keyart.h
+@@ -0,0 +1,34 @@
++// Pictures of keys and gamepad buttons, drawn when they are needed: the button prompts of controls the player changed
++// (bind.h), for any key and any button. The prompts of the default controls are ready-made pictures (the game folder's
++// glyphs/ and ui/); these follow their shapes and colours.
++#pragma once
++#include <string>
++#include <vector>
++
++#include "rt.h"
++
++namespace keyart {
++
++struct Picture {
++    std::string name;     // as in the glyphs folder: tex1_<w>x<h>_<hash>_<format>[@x,y,w,h].png
++    int w = 0, h = 0;
++    std::vector<u32> px;  // RGBA8, rows from the top
++};
++// the folders inside glyphs/<kind>/ whose pictures show the keys or buttons in use where they are not the kind's own
++// (texpack::set_pad's parts): "a_x", ...
++std::vector<std::string> parts(const std::string &kind);
++// the pictures of such a folder, for one that does not exist (glyphs/icons.txt says where the game shows its buttons)
++std::vector<Picture> draw(const std::string &part);
++
++// A prompt of the profile's own ("image ... for <action>") with the action's present key or button and its words. The
++// words come from here (they are in lang.cpp). false: that action has none
++struct Prompt {
++    float w, h;           // on the screen, in its pixels
++    int pw, ph;
++    std::vector<u32> px;
++};
++bool prompt(const std::string &action, bool pad, Prompt &out);
++u64 generation();         // changes with the controls and the pad's kind
++void changed();
++
++}  // namespace keyart

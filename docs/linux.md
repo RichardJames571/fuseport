@@ -1,6 +1,6 @@
 # The Linux release
 
-**Status: newer and LESS TESTED than the Windows release.** Built and checked in a container (the builder window
+**Status: barely tested, far less than the Windows release. Expect bugs.** Built and checked in a container (the builder window
 renders, the release packs, the pipeline's pieces run); not yet played through on a real Linux PC or a Steam Deck
 from a real dump. Linux players are asked to report problems on GitHub (README, `builder/README.txt`, the builder's
 window and the CHANGELOG say so).
@@ -27,7 +27,7 @@ Everything the build does on the player's PC is `builder/builder.py`, the same f
 (3dsrecomp's `extract.py`, which decrypts with the player's own boot9.bin; on Linux AES comes from the system's
 libcrypto), translate the code (`tools.recomp.gen`), compile every generated file and link the module, and put the
 folder together (profile, glyphs, text, HUD pictures, the app). The window's steps and texts are the same, with a
-"Linux: less tested" note.
+"barely tested" note.
 
 ## Why these choices
 

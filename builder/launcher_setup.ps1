@@ -7,7 +7,7 @@
 #
 # The player's files: FUSEPORT_GAME (the .3ds / .cci) and FUSEPORT_UPDATE (the 2.2.0 update .cia). Both left out:
 # built again from what the last build kept (the launcher does that after an update of this release).
-# FUSEPORT_TEXTURES, FUSEPORT_LANGUAGES, FUSEPORT_SAVE, FUSEPORT_BOOT9 and
+# FUSEPORT_TEXTURES, FUSEPORT_LANGUAGES, FUSEPORT_JAPANESE, FUSEPORT_SAVE, FUSEPORT_BOOT9, FUSEPORT_SEEDDB and
 # FUSEPORT_AESKEYS (the optional extras) are read by builder.py itself (EXTRAS).
 $ErrorActionPreference = 'Stop'
 # (the launcher reads UTF-8: file names in Python's lines keep their letters; fails without a console, harmless)

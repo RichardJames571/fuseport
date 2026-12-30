@@ -45,6 +45,15 @@ try:
                 PII_PATTERNS.append(("private word", re.compile(re.escape(_w.strip()), re.I)))
 except OSError:
     pass
+# The project relay's address (relay/address.txt, read by the build scripts) goes into the program, not the repository
+RELAY_FILE = "relay/address.txt"
+try:
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", RELAY_FILE), "rb") as _f:
+        _host = _f.read().strip().split(b"//")[-1]
+        if _host:
+            PII_PATTERNS.append(("the relay's address", re.compile(re.escape(_host), re.I)))
+except OSError:
+    pass
 # Emails that are fine to appear (license text, placeholders, bot trailers)
 EMAIL_ALLOW = re.compile(rb"(noreply|no-reply|example\.(com|org)|fsf\.org|gnu\.org|users\.noreply\.github\.com)", re.I)
 # Long hex strings are only allowed in files meant to pin retail versions, or as NAME_COMMIT= pins
@@ -74,6 +83,8 @@ def check(path, data, release=False):
     ext = os.path.splitext(base)[1]
     if ext in BLOCKED_EXT or base in BLOCKED_NAMES:
         problems.append("game file type")
+    if path.replace(os.sep, "/").endswith(RELAY_FILE):
+        problems.append("the relay's address (this file stays out of the repository)")
     if len(data) > MAX_BYTES and not (release and path.lower().endswith((".exe", ".dll", ".a"))):
         problems.append(f"file is {len(data) // 1024} KB (over {MAX_BYTES // 1024} KB)")
     for off, magic in MAGICS:

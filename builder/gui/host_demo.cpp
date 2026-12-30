@@ -4,6 +4,7 @@
 //
 // Set up by environment variables:
 //   FUSEPORT_DEMO_STATE   fresh (nothing downloaded yet), ready (tools there; the default) or built
+//   FUSEPORT_DEMO_WRONG   1: --check-files refuses the update
 //   FUSEPORT_DEMO_UPDATE  1: --check-update finds a new version
 //   FUSEPORT_DEMO_PACK    1: a texture pack is installed
 //   FUSEPORT_DEMO_FAIL    1: the build fails while compiling
@@ -116,6 +117,13 @@ int run(const std::vector<std::string> &args, const std::string &, const std::fu
         return pause(ms, stop);
     };
     const bool built = exists(join(g_root, "fuseport/build/built.json"));
+    if (flag == "--probe") return 0;  // (nothing read: no build is simulated for it)
+    if (flag == "--check-files") {  // (FUSEPORT_DEMO_WRONG: a wrong update was picked)
+        if (env("FUSEPORT_DEMO_WRONG") != "1") return 0;
+        on_line("wrong update the update file is the game itself, not its 2.2.0 update: choose the 2.2.0 update (.cia) "
+                "as the update (or leave it out, if your game file has 2.2.0 in it)");
+        return 2;
+    }
     if (flag == "--status") return built ? 0 : 1;
     if (flag == "--pack-status") {
         if (!exists(join(g_root, "fuseport/textures/pack"))) return 1;
@@ -211,6 +219,7 @@ std::string pick_file(SDL_Window *, Pick what, const std::string &) {
     case Pick::Update: return "D:\\Dumps\\Dragon Ball Fusions (USA) (Update 2.2.0) (Decrypted).cia";
     case Pick::Pack: return "D:\\Downloads\\Dragon Ball Fusions 4K Textures.rar";
     case Pick::Key: return "D:\\3DS\\boot9.bin";
+    case Pick::JpGame: return "D:\\Dumps\\Dragon Ball Fusions (Japan).3ds";
     case Pick::EuUpdate: return "D:\\Dumps\\Dragon Ball Fusions (Europe) (Update 2.2.0).cia";
     }
     return "";

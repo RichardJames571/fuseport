@@ -1,0 +1,31 @@
+# The relay on Cloudflare: README.md says what to do. The name becomes the first part of the address.
+name = "relay"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+preview_urls = false
+send_metrics = false
+
+[observability]  # nothing about players is logged
+enabled = false
+
+[vars]
+GAMES = ""            # who may meet and leave StreetPass messages; empty: this project's games (core.js: GAMES)
+MESSAGES_AS_ONE = 20  # so many messages count as one request (README.md: "Not certain"). 1: the careful way
+
+[[durable_objects.bindings]]
+name = "LOBBY"
+class_name = "Lobby"
+[[durable_objects.bindings]]
+name = "ROOM"
+class_name = "Room"
+[[durable_objects.bindings]]
+name = "PASSES"
+class_name = "Passes"
+[[durable_objects.bindings]]
+name = "DAY"
+class_name = "Day"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Lobby", "Room", "Passes", "Day"]

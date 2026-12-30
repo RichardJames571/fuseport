@@ -1,0 +1,1868 @@
+Sharp character icons; a new kernel for sharp textures
+
+diff --git a/runtime/gpu/gpu.cpp b/runtime/gpu/gpu.cpp
+index ac63453..f8c8835 100644
+--- a/runtime/gpu/gpu.cpp
++++ b/runtime/gpu/gpu.cpp
+@@ -705,6 +705,13 @@ bool idle_poll() {
+     return g_hw->late_pending && g_hw->late_pending();
+ }
+ 
++bool capture_possible() { return inited && g_hw && g_hw->capture; }
++bool capture(const std::shared_ptr<Capture> &c) {
++    if (!inited || !g_hw || !g_hw->capture) return false;
++    g_hw->capture(c);
++    return true;
++}
++
+ void process_command_list(u32 paddr, u32 size_bytes) {
+     ensure_init();
+     hw_poll();
+diff --git a/runtime/gpu/metal.mm b/runtime/gpu/metal.mm
+index 2baa751..8b03c74 100644
+--- a/runtime/gpu/metal.mm
++++ b/runtime/gpu/metal.mm
+@@ -781,14 +781,14 @@ struct MTex {
+     int req = 0;               // texture filter requested when it was made (0: none)
+     u32 ul = 0;                // log2 of the upscale factor (0: not upscaled)
+     u32 wraps = 0;             // wrap modes of the neighbourhood it was upscaled with
+-    size_t bytes = 0;          // GPU memory of an upscaled texture (with src and mid)
++    size_t bytes = 0;          // GPU memory of an upscaled texture (with src)
+     u64 last_use = 0;          // flush_no
+     u32 changes = 0;           // content changes seen
+     u64 win_start = 0;         // complete re-upscales since win_start (flush_no): textures the game keeps
+     u32 win_changes = 0;       // rewriting completely (video) are no longer upscaled
+     // A texture the game has rewritten (animated tiles in an atlas) keeps what its upscaled image was made
+     // from, so that the next updates only redo the 8x8 tiles that changed.
+-    id<MTLTexture> src, mid;   // level 0 as decoded; the sharp filter's 2x image (at 4x)
++    id<MTLTexture> src;        // level 0 as decoded
+     std::vector<u32> prev;     // level 0 as decoded (CPU copy, compared with the new contents)
+ };
+ std::unordered_map<u64, MTex> tex_cache;
+@@ -930,7 +930,7 @@ id<MTLTexture> get_texture(const TexEntry *e, const TexUnitState *up = nullptr,
+                     off += (size_t)r.w * r.h * 4;
+                 }
+                 [be endEncoding];
+-                texfilter_encode(dev, tf_cb, tf_mode, m.src, m.tex, m.mid, f, wraps & 3, wraps >> 2, rc.data(), (u32)rc.size());
++                texfilter_encode(dev, tf_cb, tf_mode, m.src, m.tex, f, wraps & 3, wraps >> 2, rc.data(), (u32)rc.size());
+                 be = [tf_cb blitCommandEncoder];
+                 for (const TfRect &r : rc)  // the game's level 0
+                     [be copyFromTexture:m.src sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(r.x, r.y, 0)
+@@ -962,7 +962,7 @@ id<MTLTexture> get_texture(const TexEntry *e, const TexUnitState *up = nullptr,
+     m.req = want;
+     m.wraps = wraps;
+     m.hash = e->hash;
+-    m.src = m.mid = nil;
++    m.src = nil;
+     m.prev.clear();
+     m.prev.shrink_to_fit();
+     if (f && (m.win_changes > 6 || gpu_outs.made(rts, e->addr, e->size))) f = 0;
+@@ -970,7 +970,7 @@ id<MTLTexture> get_texture(const TexEntry *e, const TexUnitState *up = nullptr,
+     const bool keep = f && m.changes > 0 && nl == 1;
+     size_t bytes = 0;
+     for (u32 l = 0; l < nl + u; l++) bytes += (size_t)std::max(1u, (w * f) >> l) * std::max(1u, (h * f) >> l) * 4;
+-    if (keep) bytes += (size_t)w * h * 4 * (tf_mode == kTexFilterSharp && f == 4 ? 5 : 1);
++    if (keep) bytes += (size_t)w * h * 4;
+     if (f && tf_bytes + bytes > kTfBudget) {
+         for (auto it = tex_cache.begin(); it != tex_cache.end();)
+             if (it->second.bytes && it->second.last_use + 120 < flush_no) {
+@@ -1005,9 +1005,8 @@ id<MTLTexture> get_texture(const TexEntry *e, const TexUnitState *up = nullptr,
+             [src replaceRegion:MTLRegionMake2D(0, 0, im.w, im.h) mipmapLevel:l withBytes:im.data.data()
+                    bytesPerRow:im.w * 4];
+         }
+-        id<MTLTexture> mid = keep && tf_mode == kTexFilterSharp && f == 4 ? texfilter_new_mid(dev, w, h) : nil;
+         tf_cb_begin();
+-        if (t && src && texfilter_encode(dev, tf_cb, tf_mode, src, t, mid, f, wraps & 3, wraps >> 2)) {
++        if (t && src && texfilter_encode(dev, tf_cb, tf_mode, src, t, f, wraps & 3, wraps >> 2)) {
+             id<MTLBlitCommandEncoder> be = [tf_cb blitCommandEncoder];
+             for (u32 l = 0; l < nl; l++) {
+                 const TexImage &im = e->lv[l];
+@@ -1023,7 +1022,6 @@ id<MTLTexture> get_texture(const TexEntry *e, const TexUnitState *up = nullptr,
+             tf_bytes += bytes;
+             if (keep) {
+                 m.src = src;
+-                m.mid = mid;
+                 m.prev = e->lv[0].data;
+             }
+             if (ul) *ul = u;
+diff --git a/runtime/gpu/pica.h b/runtime/gpu/pica.h
+index cb2ab61..cad0a9d 100644
+--- a/runtime/gpu/pica.h
++++ b/runtime/gpu/pica.h
+@@ -584,6 +584,7 @@ struct HwBackend {
+     bool (*change_pending)();
+     void (*apply_pending)();
+     void (*present_images_done)();  // (null: copy_to is complete when it returns)
++    void (*capture)(const std::shared_ptr<Capture> &c) = nullptr;  // (gpu_iface.h; any thread; null: not supported)
+ };
+ // set_present_extensions' list (for the backend's init)
+ const std::vector<std::string> &present_extensions();
+diff --git a/runtime/gpu/texfilter.h b/runtime/gpu/texfilter.h
+index dd382b1..6482b4f 100644
+--- a/runtime/gpu/texfilter.h
++++ b/runtime/gpu/texfilter.h
+@@ -15,11 +15,9 @@ struct TfRect {
+ // (w*factor x h*factor), then levels 1..log2(factor)-1 of dst by alpha-aware 2x2 reduction of level 0.
+ // wrap_s / wrap_t: how the neighbourhood continues past the edges (0 clamp, 1 repeat, 2 mirror), so that
+ // tiled textures get no seams. rects (source texels): only update these parts (all if none); the output there
+-// depends on the source up to 3 texels around them. mid: the intermediate image of the sharp filter at 4x
+-// (texfilter_new_mid; a partial update needs the one of the previous update), else nil. False if the kernels
++// depends on the source up to 3 texels around them. False if the kernels
+ // are unavailable.
+ bool texfilter_encode(id<MTLDevice> dev, id<MTLCommandBuffer> cb, int mode, id<MTLTexture> src, id<MTLTexture> dst,
+-                      id<MTLTexture> mid, u32 factor, u32 wrap_s, u32 wrap_t, const TfRect *rects = nullptr,
++                      u32 factor, u32 wrap_s, u32 wrap_t, const TfRect *rects = nullptr,
+                       u32 nrects = 0);
+-id<MTLTexture> texfilter_new_mid(id<MTLDevice> dev, u32 w, u32 h);
+ }  // namespace gpu
+diff --git a/runtime/gpu/texfilter.mm b/runtime/gpu/texfilter.mm
+index 9125835..c56796b 100644
+--- a/runtime/gpu/texfilter.mm
++++ b/runtime/gpu/texfilter.mm
+@@ -7,17 +7,13 @@
+ // that the colour of fully transparent texels (often black) does not bleed into cut-out edges, while texels
+ // that are all transparent (or alpha used as a mask) keep their own colours.
+ //
+-// - Sharp: an edge-directed 2x pass in the spirit of xBR (applied twice for 4x). For each output quarter
+-//   of a source texel E it compares, over a 5x5 neighbourhood, how much the colours vary along the two
+-//   diagonals around the corner; when the diagonal towards the corner is crossed by an edge (the other
+-//   diagonal being the more uniform one), the corner takes the colour of the side it belongs to, which
+-//   turns staircases into straight diagonal edges. A corner is only cut when the edge continues along the
+-//   diagonal (one of the two texels diagonally next to E is close to E), which keeps square corners square.
+-//   Half the corner quarter is cut for a 45 degree edge; for a shallower or steeper one (the far side also
+-//   continues beside or above E) three quarters of it and a quarter of the next quarter. The base is a
+-//   contrast-adaptive bilinear 2x: it interpolates between similar texels (gradients, shading, compression
+-//   noise) and across ramps (anti-aliased edges), and keeps hard steps, so that only real edges become crisp
+-//   and smooth areas do not turn into flat blocks.
++// - Sharp: made for drawn art (icons, panels, lettering, cartoon textures), whose edges are anti-aliased steps a texel
++//   or two wide. The texels are read as one smooth surface (a cubic B-spline of all channels together, so that an
++//   edge between two colours of the same brightness counts too), whose slope and curvature tell how far the
++//   output texel is from the middle of the nearest edge. The colour is then taken from a little further away from
++//   that edge, on the same side: the step gets narrow and follows the curve the anti-aliasing describes, with no
++//   staircase. Only the place a colour is read from changes, never the colour, and the result stays within the
++//   range of the 4 nearest texels: no halos, no new colours. Weak changes (shading, noise) are left as they are.
+ // - Smooth: an edge-adaptive Lanczos-2 resampler (in the spirit of FSR1's EASU). The local structure
+ //   tensor of the 2x2 texels around the sample gives the edge direction and how directional it is; the
+ //   16-tap kernel is stretched along edges and narrowed across them, and the result is clamped to the
+@@ -45,31 +41,7 @@ inline int tf_wrap(int v, int n, uint m) {
+ inline float4 tf_fetch(texture2d<float, access::read> t, int2 p, constant TFP &P) {
+     return t.read(uint2(tf_wrap(p.x, int(P.sw), P.wrap_s), tf_wrap(p.y, int(P.sh), P.wrap_t)));
+ }
+-// perceptual difference of two texels (luma + chroma), counting colour less where both are transparent
+-inline float tf_dist(float4 a, float4 b) {
+-    const float3 d = a.rgb - b.rgb;
+-    const float y = dot(d, float3(0.299, 0.587, 0.114));
+-    const float cb = (d.b - y) * 0.564, cr = (d.r - y) * 0.713;
+-    const float vis = 0.25 + 0.75 * max(a.a, b.a);
+-    return (abs(y) + 0.5 * (abs(cb) + abs(cr))) * vis + abs(a.a - b.a);
+-}
+-// how surely two texels are on different sides of an edge
+-inline float tf_step(float d) { return smoothstep(0.15, 0.45, d); }
+-// a texel as one value (coverage and brightness), to tell ramps from steps
+-inline float tf_val(float4 c) { return c.a * (0.5 + 0.5 * dot(c.rgb, float3(0.299, 0.587, 0.114))); }
+-// how much the change b -> c is part of a ramp (anti-aliasing, gradient): the change continues in the same
+-// direction on a side (a -> b or c -> d) by a fair part of it
+-inline float tf_ramp(float a, float b, float c, float d) {
+-    const float s = c - b, m = abs(s) + 1e-4;
+-    const float l = s * (b - a) > 0.0 ? abs(b - a) / m : 0.0, r = s * (d - c) > 0.0 ? abs(d - c) / m : 0.0;
+-    return smoothstep(0.15, 0.4, max(l, r));
+-}
+ constant float kEps = 1.0 / 64.0;  // colour weight of a fully transparent texel relative to an opaque one
+-// a * (1 - t) + b * t, the colours weighted by alpha
+-inline float4 tf_mix(float4 a, float4 b, float t) {
+-    const float wa = (1.0 - t) * (a.a + kEps), wb = t * (b.a + kEps);
+-    return float4((a.rgb * wa + b.rgb * wb) / (wa + wb), mix(a.a, b.a, t));
+-}
+ // the output texel gid of thread tid: grid z = rectangle rc[z] (x, y, w, h), x / y within it
+ #define TF_RECT(W, H) \
+     const uint4 r = rc[tid.z]; \
+@@ -77,81 +49,84 @@ inline float4 tf_mix(float4 a, float4 b, float t) {
+     const uint2 gid = r.xy + tid.xy; \
+     if (gid.x >= (W) || gid.y >= (H)) return
+ 
+-// Sharp, the corner of the centre texel E of the 5x5 neighbourhood n (n[y][x], E = n[2][2]) towards s (each
+-// component +-1). The neighbourhood is read mirrored so that this corner is always the bottom-right one:
+-//        B  C
+-//     D  E  F  F4
+-//     G  H  I  I4
+-//        H5 I5
+-// px: the colour of the other side of a diagonal edge cutting the corner; a: how surely there is one;
+-// shallow / steep: the edge is closer to horizontal / vertical (it also cuts the next quarter of E).
+-struct TfCorner {
+-    float4 px;
+-    float a, shallow, steep;
+-};
+-inline TfCorner tf_corner(thread const float4 (&n)[5][5], int2 s) {
+-#define R(dx, dy) n[2 + (dy) * s.y][2 + (dx) * s.x]
+-    const float4 E = R(0, 0), F = R(1, 0), H = R(0, 1), I = R(1, 1);
+-    const float4 B = R(0, -1), D = R(-1, 0), C = R(1, -1), G = R(-1, 1);
+-    const float4 F4 = R(2, 0), H5 = R(0, 2), I4 = R(2, 1), I5 = R(1, 2);
+-#undef R
+-    const float dEF = tf_dist(E, F), dEH = tf_dist(E, H), dEC = tf_dist(E, C), dEG = tf_dist(E, G);
+-    const float dFG = tf_dist(F, G), dHC = tf_dist(H, C);
+-    // the variation along the anti-diagonal (parallel to F-H) against the variation along the diagonal
+-    // (parallel to E-I): an edge parallel to F-H separates E from I, E's corner belongs to the F/H side ...
+-    const float wa = dEC + dEG + tf_dist(I, F4) + tf_dist(I, H5) + 4.0 * tf_dist(F, H);
+-    const float wd = tf_dist(H, D) + tf_dist(H, I5) + tf_dist(F, I4) + tf_dist(F, B) + 4.0 * tf_dist(E, I);
+-    const float edge = saturate(2.0 * (wd - wa) / (wd + 1e-3));
+-    // ... if the edge runs on along the diagonal (else E is the corner of a square block: keep it)
+-    const bool f_side = dEF <= dEH;
+-    const float dEP = f_side ? dEF : dEH;
+-    const float cont = 1.0 - smoothstep(0.3, 0.6, min(dEC, dEG) / (dEP + 1e-3));
+-    TfCorner k;
+-    k.px = f_side ? F : H;
+-    k.a = edge * cont * tf_step(dEP);
+-    // shallow: the far side continues under D (G like F, unlike E and D); steep: likewise above, at C
+-    k.shallow = 2.0 * dFG <= dHC && dEG > 0.1 && tf_dist(D, G) > 0.1 ? 1.0 : 0.0;
+-    k.steep = 2.0 * dHC <= dFG && dEC > 0.1 && tf_dist(B, C) > 0.1 ? 1.0 : 0.0;
+-    return k;
++// the 4 weights of a cubic B-spline at t (0..1 between the middle two), of its slope and of its curvature
++inline void tf_spline(float t, thread float4 (&w)[3]) {
++    const float s = 1.0 - t;
++    w[0] = float4(s * s * s, (3.0 * t - 6.0) * t * t + 4.0, ((-3.0 * t + 3.0) * t + 3.0) * t + 1.0, t * t * t) / 6.0;
++    w[1] = float4(-s * s, (3.0 * t - 4.0) * t, (-3.0 * t + 2.0) * t + 1.0, t * t) * 0.5;
++    w[2] = float4(s, 3.0 * t - 2.0, 1.0 - 3.0 * t, t);
++}
++inline float tf_cubic(float x) {  // Catmull-Rom
++    x = abs(x);
++    return x < 1.0 ? (1.5 * x - 2.5) * x * x + 1.0 : x < 2.0 ? ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0 : 0.0;
+ }
+ 
+-// Sharp: one 2x pass (P.sw x P.sh -> P.dw x P.dh), a thread per source texel (rectangles in source texels)
++// Sharp: one pass, any integer factor
+ kernel void k_tf_sharp(texture2d<float, access::read> src [[texture(0)]], texture2d<float, access::write> dst [[texture(1)]],
+                        constant TFP &P [[buffer(0)]], device const uint4 *rc [[buffer(1)]],
+                        uint3 tid [[thread_position_in_grid]]) {
+-    TF_RECT(P.sw, P.sh);
+-    const int2 e = int2(gid);
+-    float4 n[5][5];
+-    for (int y = 0; y < 5; y++)
+-        for (int x = 0; x < 5; x++)
+-            n[y][x] = (x == 0 || x == 4) && (y == 0 || y == 4) ? float4(0) : tf_fetch(src, e + int2(x - 2, y - 2), P);
+-    TfCorner k[2][2];
+-    for (int j = 0; j < 2; j++)
+-        for (int i = 0; i < 2; i++) k[j][i] = tf_corner(n, int2(i ? 1 : -1, j ? 1 : -1));
+-    const float4 E = n[2][2];
+-    const float vE = tf_val(E);
+-    for (int j = 0; j < 2; j++)
+-        for (int i = 0; i < 2; i++) {
+-            // the quarter of E towards s
+-            const int2 s = int2(i ? 1 : -1, j ? 1 : -1);
+-            const float4 F = n[2][2 + s.x], H = n[2 + s.y][2], I = n[2 + s.y][2 + s.x];
+-            // contrast-adaptive bilinear: interpolates between texels of the same surface (gradients, shading,
+-            // compression noise) and across anti-aliased edges (ramps over several texels), keeps hard steps
+-            const float vF = tf_val(F), vH = tf_val(H);
+-            const float rx = tf_ramp(tf_val(n[2][2 - s.x]), vE, vF, tf_val(n[2][2 + 2 * s.x]));
+-            const float ry = tf_ramp(tf_val(n[2 - s.y][2]), vE, vH, tf_val(n[2 + 2 * s.y][2]));
+-            const float wx = 0.25 * (1.0 - tf_step(tf_dist(E, F)) * (1.0 - rx));
+-            const float wy = 0.25 * (1.0 - tf_step(tf_dist(E, H)) * (1.0 - ry));
+-            float4 o = tf_mix(tf_mix(E, F, wx), tf_mix(H, I, wx * (1.0 - tf_step(tf_dist(E, I)))), wy);
+-            // diagonal edges: this quarter's corner (half of it beyond a 45 degree edge, three quarters beyond
+-            // a shallower or steeper one), and the shallow / steep edges of the corners next to it
+-            const TfCorner kc = k[j][i], kh = k[j][1 - i], kv = k[1 - j][i];
+-            o = tf_mix(o, kc.px, kc.a * (0.5 + 0.25 * max(kc.shallow, kc.steep)));
+-            o = tf_mix(o, kh.px, 0.25 * kh.a * kh.shallow);
+-            o = tf_mix(o, kv.px, 0.25 * kv.a * kv.steep);
+-            const uint2 g = gid * 2 + uint2(i, j);
+-            if (g.x < P.dw && g.y < P.dh) dst.write(o, g);
++    TF_RECT(P.dw, P.dh);
++    const float2 p = (float2(gid) + 0.5) / float(P.factor) - 0.5;
++    const float2 fl = floor(p), f = p - fl;
++    const int2 b = int2(fl);
++    // the picture as a smooth surface (cubic B-spline of the colours times their alpha): slopes and curvatures at p
++    float4 wx[3], wy[3];
++    tf_spline(f.x, wx);
++    tf_spline(f.y, wy);
++    float4 gx = float4(0.0), gy = float4(0.0), xx = float4(0.0), xy = float4(0.0), yy = float4(0.0);
++    for (int j = 0; j < 4; j++)
++        for (int i = 0; i < 4; i++) {
++            const float4 t = tf_fetch(src, b + int2(i - 1, j - 1), P), c = float4(t.rgb * t.a, t.a) * float4(0.5, 0.8, 0.35, 0.6);
++            gx += c * (wx[1][i] * wy[0][j]);
++            gy += c * (wx[0][i] * wy[1][j]);
++            xx += c * (wx[2][i] * wy[0][j]);
++            xy += c * (wx[1][i] * wy[1][j]);
++            yy += c * (wx[0][i] * wy[2][j]);
+         }
++    // n: the direction the colours change in most; v: how they change along it; d: where p is, seen from the middle of
++    // the edge (0 where the curvature changes its sign), in texels
++    const float a = dot(gx, gx), m = dot(gx, gy), e = dot(gy, gy);
++    const float ang = abs(m) + abs(a - e) > 1e-12 ? 0.5 * atan2(2.0 * m, a - e) : 0.0;
++    const float2 n = float2(cos(ang), sin(ang));
++    const float4 v = gx * n.x + gy * n.y;
++    const float vv = dot(v, v);
++    const float d = -0.33 * dot(xx * (n.x * n.x) + xy * (2.0 * n.x * n.y) + yy * (n.y * n.y), v) / (vv + 1e-6);
++    // the colour is taken from further away from the edge than p is, so that the change happens within a fraction of a
++    // texel; weak changes (shading, noise) stay as they are
++    const float ad = abs(d);
++    const float move = 0.4 * min(ad / 0.15, clamp((0.8 - ad) / 0.65, 0.0, 1.0)) * smoothstep(0.04, 0.12, sqrt(vv));
++    const float2 q = p + n * (d < 0.0 ? -move : move);
++    // there: Catmull-Rom, colours weighted by alpha, within the range of the 4 nearest texels (no halos)
++    const float2 ql = floor(q), g = q - ql;
++    const int2 qb = int2(ql);
++    float3 rgb = float3(0.0);
++    float cs = 0.0, as = 0.0;
++    float4 lo = float4(1.0), hi = float4(0.0);
++    float3 clo = float3(1.0), chi = float3(0.0);
++    bool any = false;
++    for (int j = 0; j < 4; j++)
++        for (int i = 0; i < 4; i++) {
++            const float4 c = tf_fetch(src, qb + int2(i - 1, j - 1), P);
++            const float w = tf_cubic(float(i - 1) - g.x) * tf_cubic(float(j - 1) - g.y), wc = w * (c.a + kEps);
++            rgb += c.rgb * wc;
++            cs += wc;
++            as += c.a * w;
++            if (i >= 1 && i <= 2 && j >= 1 && j <= 2) {
++                lo = min(lo, c);
++                hi = max(hi, c);
++                if (c.a > 0.02) {
++                    clo = min(clo, c.rgb);
++                    chi = max(chi, c.rgb);
++                    any = true;
++                }
++            }
++        }
++    if (!any) {
++        clo = lo.rgb;
++        chi = hi.rgb;
++    }
++    const float4 o = float4(clamp(abs(cs) > 1e-4 ? rgb / cs : lo.rgb, clo, chi), clamp(as, lo.a, hi.a));
++    dst.write(o, gid);
+ }
+ 
+ inline float tf_luma(float4 c) { return dot(c.rgb, float3(0.299, 0.587, 0.114)) * (0.3 + 0.7 * c.a) * 0.7 + c.a * 0.3; }
+@@ -298,7 +273,7 @@ void dispatch(id<MTLDevice> dev, id<MTLComputeCommandEncoder> ce, const TfRect *
+ }  // namespace
+ 
+ bool texfilter_encode(id<MTLDevice> dev, id<MTLCommandBuffer> cb, int mode, id<MTLTexture> src, id<MTLTexture> dst,
+-                      id<MTLTexture> mid, u32 factor, u32 wrap_s, u32 wrap_t, const TfRect *rects, u32 nrects) {
++                      u32 factor, u32 wrap_s, u32 wrap_t, const TfRect *rects, u32 nrects) {
+     if (!tf_init(dev) || (factor != 2 && factor != 4)) return false;
+     const u32 w = (u32)src.width, h = (u32)src.height;
+     const TfRect all = {0, 0, w, h};
+@@ -308,33 +283,12 @@ bool texfilter_encode(id<MTLDevice> dev, id<MTLCommandBuffer> cb, int mode, id<M
+     }
+     id<MTLTexture> top = dst.mipmapLevelCount > 1 ? level_view(dst, 0) : dst;
+     id<MTLComputeCommandEncoder> ce = [cb computeCommandEncoder];
+-    if (mode == kTexFilterSmooth) {
+-        const TFP p = {w, h, w * factor, h * factor, wrap_s, wrap_t, factor, 0};
+-        [ce setComputePipelineState:k_smooth];
+-        [ce setTexture:src atIndex:0];
+-        [ce setTexture:top atIndex:1];
+-        [ce setBytes:&p length:sizeof p atIndex:0];
+-        dispatch(dev, ce, rects, nrects, factor, 1);
+-    } else {
+-        // 2x, or 2x twice through the intermediate texture mid
+-        [ce setComputePipelineState:k_sharp];
+-        if (factor == 4 && !mid) mid = texfilter_new_mid(dev, w, h);
+-        id<MTLTexture> in = src;
+-        u32 iw = w, ih = h, scale = 1;
+-        for (u32 f = factor; f > 1; f /= 2) {
+-            id<MTLTexture> out = f > 2 ? mid : top;
+-            const TFP q = {iw, ih, iw * 2, ih * 2, wrap_s, wrap_t, 2, 0};
+-            [ce setTexture:in atIndex:0];
+-            [ce setTexture:out atIndex:1];
+-            [ce setBytes:&q length:sizeof q atIndex:0];
+-            dispatch(dev, ce, rects, nrects, scale, 1);  // a thread per input texel
+-            scale *= 2;
+-            if (f > 2) [ce memoryBarrierWithScope:MTLBarrierScopeTextures];
+-            in = out;
+-            iw *= 2;
+-            ih *= 2;
+-        }
+-    }
++    const TFP p = {w, h, w * factor, h * factor, wrap_s, wrap_t, factor, 0};
++    [ce setComputePipelineState:mode == kTexFilterSmooth ? k_smooth : k_sharp];
++    [ce setTexture:src atIndex:0];
++    [ce setTexture:top atIndex:1];
++    [ce setBytes:&p length:sizeof p atIndex:0];
++    dispatch(dev, ce, rects, nrects, factor, 1);
+     // the levels between the upscaled one and the original size
+     u32 ul = 0;
+     while ((1u << ul) < factor) ul++;
+@@ -354,14 +308,4 @@ bool texfilter_encode(id<MTLDevice> dev, id<MTLCommandBuffer> cb, int mode, id<M
+     return true;
+ }
+ 
+-id<MTLTexture> texfilter_new_mid(id<MTLDevice> dev, u32 w, u32 h) {
+-    MTLTextureDescriptor *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+-                                                                                 width:w * 2
+-                                                                                height:h * 2
+-                                                                             mipmapped:NO];
+-    d.storageMode = MTLStorageModePrivate;
+-    d.usage = MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+-    return [dev newTextureWithDescriptor:d];
+-}
+-
+ }  // namespace gpu
+diff --git a/runtime/gpu/texpack.cpp b/runtime/gpu/texpack.cpp
+index b63c904..4cb3a15 100644
+--- a/runtime/gpu/texpack.cpp
++++ b/runtime/gpu/texpack.cpp
+@@ -3,6 +3,7 @@
+ #include "gpu/texpack.h"
+ 
+ #include <algorithm>
++#include <climits>
+ #include <cmath>
+ #include <condition_variable>
+ #include <deque>
+@@ -16,7 +17,9 @@
+ 
+ #include "cityhash/cityhash.h"
+ #include "kernel.h"
++#include "keyart.h"
+ #include "loader.h"
++#include "mods.h"
+ #include "platform.h"
+ #include "rt.h"
+ 
+@@ -42,9 +45,11 @@ struct File {
+     std::weak_ptr<Job> job;  // while a texture holds it, the image is not loaded twice
+     std::shared_ptr<Job> keep;  // (a button prompt: loaded ahead, and kept)
+     u32 w = 0, h = 0;           // (a button prompt: the game's texture)
++    bool flip = true;           // its rows go top down
+ };
+ std::mutex mu;  // the maps below (the GX thread looks up; set_enabled reloads from the window's thread)
+ std::unordered_map<u64, File> files;  // by hash
++size_t pack_count = 0;  // (without the mods' textures)
+ bool inited = false, on = true, new_hash = false, flip_png = true, forced_hash = false;
+ u32 other_hits = 0;
+ std::atomic<bool> have_pack{false};
+@@ -98,10 +103,31 @@ std::deque<Work> queue;
+ bool worker_started = false;
+ 
+ std::vector<u8> read_file(const std::string &path) {
++    if (!path.compare(0, 4, "mod:")) {  // (a mod's file, which can be in a zip)
++        std::vector<u8> b;
++        mods::read(path, b);
++        return b;
++    }
+     std::ifstream f(fs::path(path), std::ios::binary);
+     return std::vector<u8>((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+ }
+ 
++// pictures without a file (keyart.h), by the path they would have
++struct Drawn {
++    int w, h;
++    std::vector<u32> px;  // rows from the top
++};
++std::unordered_map<std::string, Drawn> drawn;
++std::mutex drawn_mu;
++bool read_drawn(const std::string &path, std::vector<u32> &px, int &w, int &h) {
++    std::lock_guard<std::mutex> l(drawn_mu);
++    const auto it = drawn.find(path);
++    if (it == drawn.end()) return false;
++    w = it->second.w, h = it->second.h;
++    px = it->second.px;
++    return true;
++}
++
+ // box filter to half the size (each side at least 1)
+ void halve(const std::vector<u32> &src, u32 w, u32 h, std::vector<u32> &dst) {
+     const u32 nw = std::max(1u, w / 2), nh = std::max(1u, h / 2);
+@@ -217,17 +243,12 @@ void apply_patches(const Work &wk, Image &img) {
+     const u32 s = img.w / wk.w;
+     for (const Patch &pt : wk.patches) {
+         if (pt.x + pt.w > wk.w || pt.y + pt.h > wk.h) continue;  // (a box for a texture of another size)
+-        const std::vector<u8> data = read_file(pt.path);
+-        int iw = 0, ih = 0, comp = 0;
+-        stbi_uc *p = data.empty() ? nullptr : stbi_load_from_memory(data.data(), (int)data.size(), &iw, &ih, &comp, 4);
+-        if (!p || iw <= 0 || ih <= 0) {
++        int iw = 0, ih = 0;
++        std::vector<u32> px, tmp;
++        if (!load_png(pt.path, px, iw, ih)) {
+             LOG("texpack: cannot read %s\n", pt.path.c_str());
+-            if (p) stbi_image_free(p);
+             continue;
+         }
+-        std::vector<u32> px((size_t)iw * ih), tmp;
+-        memcpy(px.data(), p, px.size() * 4);
+-        stbi_image_free(p);
+         u32 cw = (u32)iw, ch = (u32)ih;
+         const u32 nw = pt.w * s, nh = pt.h * s;
+         while (cw >= nw * 2 && ch >= nh * 2) {
+@@ -351,6 +372,9 @@ void load(Work &wk) {
+         iw = (int)std::min(wk.w * 4, max_side);
+         ih = (int)std::max(1u, wk.h * (u32)iw / wk.w);
+         resize(wk.px, wk.w, wk.h, px, (u32)iw, (u32)ih);
++    } else if (std::vector<u32> rows; read_drawn(wk.path, rows, iw, ih)) {
++        px.resize(rows.size());
++        for (int y = 0; y < ih; y++) memcpy(&px[(size_t)(ih - 1 - y) * iw], &rows[(size_t)y * iw], (size_t)iw * 4);
+     } else {
+     const std::vector<u8> data = read_file(wk.path);
+     if (data.size() > 4 && memcmp(data.data(), "DDS ", 4) == 0) {
+@@ -536,13 +560,34 @@ std::string find_dir() {
+     return "";
+ }
+ 
++void scan_pack(const std::string &dir);
+ void scan() {
+     files.clear();
+     for (auto &d : pads) d.second.others.clear();
+     for (auto &c : crops) c.second.job.reset();  // (cut again from the pack found now)
+     have_pack = false;
++    pack_count = 0;
+     const std::string dir = find_dir();
+-    if (dir.empty() || !on) return;
++    if (!dir.empty() && on) scan_pack(dir);
++    else new_hash = false, flip_png = true;
++    pack_count = files.size();
++    // the mods' textures come before the pack's, whether or not the pack is on
++    size_t n = 0;
++    for (const mods::Texture &t : mods::textures()) {
++        unsigned w = 0, h = 0, fmt = 0, mip = 0;
++        unsigned long long hash = 0;
++        const int got = sscanf(lower(t.name).c_str(), "tex1_%ux%u_%llx_%u_mip%u", &w, &h, &hash, &fmt, &mip);
++        if (got < 4 || (got == 5 && mip != 0)) continue;
++        File &f = files[hash];
++        f = File{};
++        f.path = t.path;
++        f.flip = t.flip;
++        n++;
++    }
++    have_pack = !files.empty();
++    if (n) LOG("texpack: %zu textures of mods\n", n);
++}
++void scan_pack(const std::string &dir) {
+     // without a pack.json: Azahar's "legacy" defaults (the hash of the decoded texture)
+     new_hash = false;
+     flip_png = true;
+@@ -579,9 +624,8 @@ void scan() {
+         unsigned long long hash = 0;
+         const int n = sscanf(name.c_str(), "tex1_%ux%u_%llx_%u_mip%u", &w, &h, &hash, &fmt, &mip);
+         if (n >= 4 && !(n == 5 && mip != 0)) hashes.push_back(hash);  // (the smaller levels are made from level 0)
+-        for (u64 hv : hashes) files[hv].path = p.string();
++        for (u64 hv : hashes) files[hv].path = p.string(), files[hv].flip = flip_png;
+     }
+-    have_pack = !files.empty();
+     LOG("texpack: %zu textures in %s (%s hash%s)\n", files.size(), dir.c_str(), new_hash ? "new" : "legacy",
+         other ? "; KTX files are not read, only PNG and DDS" : "");
+ }
+@@ -637,7 +681,8 @@ void init() {
+     scan_glyphs();
+ }
+ 
+-bool active() { return have_pack || have_glyphs; }
++std::shared_ptr<Job> (*made)(const u8 *raw, u32 raw_size, u32 w, u32 h, u32 fmt, const u32 *decoded);
++bool active() { return have_pack || have_glyphs || made; }
+ bool dumping() { return !dump_dir.empty(); }
+ void set_dump(bool v) {  // (a profile's texdump rule: the textures first seen while it holds, into <save>/texdump)
+     static bool from_env = !dump_dir.empty();
+@@ -657,7 +702,10 @@ u64 pad_generation() { return pad_gen; }
+ bool enabled() { return on; }
+ size_t count() {
+     std::lock_guard<std::mutex> l(mu);
+-    return files.size();
++    return pack_count;
++}
++bool inflate(const u8 *in, size_t n, u8 *out, size_t size) {
++    return n <= INT_MAX && size <= INT_MAX && stbi_zlib_decode_noheader_buffer((char *)out, (int)size, (const char *)in, (int)n) == (int)size;
+ }
+ bool present() {
+     std::lock_guard<std::mutex> l(mu);
+@@ -704,35 +752,41 @@ static std::vector<u64> same_textures(u64 hash) {
+     return {hash};
+ }
+ 
++// takes one picture of a folder into the lists; false: not named as one
++static bool take_picture(const std::string &path, std::string name, Prompts *pads) {
++    const bool text = !pads;
++    const size_t plus = name.find("+_");
++    if (plus != std::string::npos) name.erase(plus, 1);
++    unsigned w = 0, h = 0, fmt = 0;
++    unsigned long long hash = 0;
++    unsigned px = 0, py = 0, pw = 0, ph = 0;
++    if (!text && sscanf(name.c_str(), "tex1_%ux%u_%llx_%u@%u,%u,%u,%u", &w, &h, &hash, &fmt, &px, &py, &pw, &ph) == 8) {
++        if (pw && ph && w <= 8192 && h <= 8192 && px < w && py < h && pw <= w - px && ph <= h - py) {
++            for (u64 t : plus != std::string::npos ? same_textures(hash) : std::vector<u64>{hash}) {
++                pads->patched[t].list.push_back({path, px, py, pw, ph});
++                prompt_names.insert(t);
++            }
++            return true;
++        }
++        LOG("texpack: %s: the box is outside the texture\n", name.c_str());
++    } else if (sscanf(name.c_str(), "tex1_%ux%u_%llx_%u", &w, &h, &hash, &fmt) == 4) {
++        File &f = (text ? sheets : pads->glyphs)[hash];
++        f.path = path;
++        f.w = w;
++        f.h = h;
++        if (!text) prompt_names.insert(hash);
++        return true;
++    }
++    return false;
++}
++
+ // reads the list of a folder's pictures. pads: a device's prompts, else the text folder
+ static size_t scan_dir(const std::string &dir, Prompts *pads) {
+-    const bool text = !pads;
+     size_t n = 0;
+     std::error_code ec;
+     for (fs::directory_iterator it(fs::path(dir), ec), end; !ec && it != end; it.increment(ec)) {
+         if (lower(it->path().extension().string()) != ".png") continue;
+-        std::string name = lower(it->path().filename().string());
+-        const size_t plus = name.find("+_");
+-        if (plus != std::string::npos) name.erase(plus, 1);
+-        unsigned w = 0, h = 0, fmt = 0;
+-        unsigned long long hash = 0;
+-        unsigned px = 0, py = 0, pw = 0, ph = 0;
+-        if (!text && sscanf(name.c_str(), "tex1_%ux%u_%llx_%u@%u,%u,%u,%u", &w, &h, &hash, &fmt, &px, &py, &pw, &ph) == 8) {
+-            if (pw && ph && w <= 8192 && h <= 8192 && px < w && py < h && pw <= w - px && ph <= h - py) {
+-                for (u64 t : plus != std::string::npos ? same_textures(hash) : std::vector<u64>{hash}) {
+-                    pads->patched[t].list.push_back({it->path().string(), px, py, pw, ph});
+-                    prompt_names.insert(t);
+-                }
+-                n++;
+-            } else LOG("texpack: %s: the box is outside the texture\n", name.c_str());
+-        } else if (sscanf(name.c_str(), "tex1_%ux%u_%llx_%u", &w, &h, &hash, &fmt) == 4) {
+-            File &f = (text ? sheets : pads->glyphs)[hash];
+-            f.path = it->path().string();
+-            f.w = w;
+-            f.h = h;
+-            if (!text) prompt_names.insert(hash);
+-            n++;
+-        }
++        n += take_picture(it->path().string(), lower(it->path().filename().string()), pads);
+     }
+     return n;
+ }
+@@ -774,7 +828,14 @@ static void use_pad() {
+         // letter folders have from the first use of the keyboard on, not before: none now, every one is in xbox too)
+         for (const std::string &p : pad_parts) {
+             const std::string dir = pad_kind + "/" + p;
+-            if (!prompts.count(dir)) scan_dir(g_game.dir + "/glyphs/" + dir, &prompts[dir]);
++            if (!prompts.count(dir) && !scan_dir(g_game.dir + "/glyphs/" + dir, &prompts[dir]))
++                for (keyart::Picture &p2 : keyart::draw(p)) {  // (a control the player changed: drawn now)
++                    const std::string path = g_game.dir + "/glyphs/" + dir + "/" + p2.name;
++                    if (take_picture(path, lower(p2.name), &prompts[dir])) {
++                        std::lock_guard<std::mutex> l(drawn_mu);
++                        drawn[path] = {p2.w, p2.h, std::move(p2.px)};
++                    }
++                }
+             add(dir);
+         }
+         for (auto &g : to.glyphs) {
+@@ -840,7 +901,7 @@ bool is_hidden(const u8 *raw, u32 raw_size, u32 w, u32 h, u32 fmt, const u32 *de
+     return false;
+ }
+ 
+-std::shared_ptr<Job> find(const u8 *raw, u32 raw_size, u32 w, u32 h, u32 fmt, const u32 *decoded, bool *prompt, bool now) {
++static std::shared_ptr<Job> find_file(const u8 *raw, u32 raw_size, u32 w, u32 h, u32 fmt, const u32 *decoded, bool *prompt, bool now) {
+     *prompt = false;
+     if (!have_pack && !have_glyphs) return nullptr;
+     std::lock_guard<std::mutex> l(mu);
+@@ -905,7 +966,7 @@ std::shared_ptr<Job> find(const u8 *raw, u32 raw_size, u32 w, u32 h, u32 fmt, co
+                 j->first = img;
+             }
+             if (have) return j;
+-            if (base) wk.path = base->path, wk.flip = flip_png;
++            if (base) wk.path = base->path, wk.flip = base->flip;
+             else wk.px.assign(decoded, decoded + (size_t)w * h);
+             post(std::move(wk), true);
+             return j;
+@@ -925,7 +986,7 @@ std::shared_ptr<Job> find(const u8 *raw, u32 raw_size, u32 w, u32 h, u32 fmt, co
+                 wk.path = f->second.path;
+                 wk.w = w;
+                 wk.h = h;
+-                wk.flip = flip_png;
++                wk.flip = f->second.flip;
+                 wk.crop = true;
+                 wk.round = c->second.round;
+                 memcpy(wk.box, c->second.box, sizeof wk.box);
+@@ -958,12 +1019,35 @@ std::shared_ptr<Job> find(const u8 *raw, u32 raw_size, u32 w, u32 h, u32 fmt, co
+     wk.path = it->second.path;
+     wk.w = w;
+     wk.h = h;
+-    wk.flip = flip_png;
++    wk.flip = it->second.flip;
+     wk.px.assign(decoded, decoded + (size_t)w * h);  // (for restore_hidden_colour)
+     post(std::move(wk));
+     return j;
+ }
+ 
++std::shared_ptr<Job> find(const u8 *raw, u32 raw_size, u32 w, u32 h, u32 fmt, const u32 *decoded, bool *prompt, bool now) {
++    auto j = find_file(raw, raw_size, w, h, fmt, decoded, prompt, now);
++    return j || !made || *prompt ? j : made(raw, raw_size, w, h, fmt, decoded);
++}
++u64 new_image_id() { return image_ids++; }
++void look_again() { gen++; }
++std::vector<u8> png(const u32 *px, u32 stride, u32 w, u32 h) {
++    int len = 0;
++    unsigned char *p = stbi_write_png_to_mem((const unsigned char *)px, (int)stride * 4, (int)w, (int)h, 4, &len);
++    std::vector<u8> v(p, p ? p + len : p);
++    free(p);
++    return v;
++}
++void load_file(const std::shared_ptr<Job> &job, const std::string &path, u32 w, u32 h) {
++    Work wk;
++    wk.job = job;
++    wk.path = path;
++    wk.w = w;
++    wk.h = h;
++    wk.always = true;
++    post(std::move(wk), true);
++}
++
+ void dump(const u8 *raw, u32 raw_size, u32 w, u32 h, u32 fmt, const u32 *decoded) {
+     if (dump_dir.empty() || (w & (w - 1)) || (h & (h - 1))) return;
+     const u64 hv = dump_legacy ? hash_legacy(raw, w, h, fmt, decoded) : hash_new(raw, raw_size);
+@@ -1229,6 +1313,7 @@ std::shared_ptr<Job> find_cache(u32 paddr, u32 w, u32 h, u32 fmt, const u32 *dec
+ }
+ 
+ bool load_png(const std::string &path, std::vector<u32> &px, int &w, int &h) {
++    if (read_drawn(path, px, w, h)) return true;
+     const std::vector<u8> png = read_file(path);
+     int n;
+     u8 *p = png.empty() ? nullptr : stbi_load_from_memory(png.data(), (int)png.size(), &w, &h, &n, 4);
+diff --git a/runtime/gpu/texpack.h b/runtime/gpu/texpack.h
+index 3bf1bc6..428c9a1 100644
+--- a/runtime/gpu/texpack.h
++++ b/runtime/gpu/texpack.h
+@@ -39,9 +39,10 @@ u64 generation();       // changes when the pack is reloaded (set_enabled)
+ u64 pad_generation();   // changes when the button prompts do (set_pad): the textures find() called prompts
+ void set_enabled(bool on);
+ bool enabled();
+-size_t count();         // textures in the pack
++size_t count();         // textures in the pack (without the mods')
+ // a PNG file's pixels (RGBA8, rows from the top); false if it cannot be read
+ bool load_png(const std::string &path, std::vector<u32> &px, int &w, int &h);
++bool inflate(const u8 *in, size_t n, u8 *out, size_t size);  // raw deflate data (a zip's); false unless it gives size bytes
+ bool present();         // a pack folder exists (whether or not it is switched on)
+ 
+ // The replacement of a texture, by its level 0 as stored by the game (raw) and as decoded (bottom up RGBA): null
+@@ -49,6 +50,13 @@ bool present();         // a pack folder exists (whether or not it is switched o
+ // *prompt: it is a button prompt, whose image also changes with the device (pad_generation). now: nothing is shown in
+ // its place yet, so a prompt's image has to be there at once (job->img, or job->first), not the 3DS's icon first.
+ std::shared_ptr<Job> find(const u8 *raw, u32 raw_size, u32 w, u32 h, u32 fmt, const u32 *decoded, bool *prompt, bool now);
++// Pictures made while the game runs (portraits.h): asked by find() for a texture that has none of a mod, a pack or the
++// text folder. Null: nothing to show; a job without a picture yet may get one later (img, then state 1).
++extern std::shared_ptr<Job> (*made)(const u8 *raw, u32 raw_size, u32 w, u32 h, u32 fmt, const u32 *decoded);
++u64 new_image_id();
++void load_file(const std::shared_ptr<Job> &job, const std::string &path, u32 w, u32 h);  // a PNG for a texture of w x h
++std::vector<u8> png(const u32 *px, u32 stride, u32 w, u32 h);  // a PNG file's bytes (stride in texels, the top row first)
++void look_again();  // every texture is looked up again (generation)
+ void dump(const u8 *raw, u32 raw_size, u32 w, u32 h, u32 fmt, const u32 *decoded);
+ 
+ // Textures the game's profile hides ("hidetex": a menu's backdrop, so that the menu floats over the other screen):
+@@ -64,7 +72,7 @@ bool any_hidden();
+ // button icons are replaced with that device's, from <game folder>/glyphs/<kind>/ (those it has no image for, and all
+ // of them for a kind without a folder, stay the game's). parts: folders inside that one whose images come with it (the
+ // keyboard's letters, which depend on its layout: "a_x" holds the 3DS's A button as the key X); one that is not there
+-// leaves the game's own icons.
++// is drawn by keyart.h (a control the player changed), or leaves the game's own icons.
+ void set_pad(const std::string &kind, const std::vector<std::string> &parts = {});
+ bool ui();            // replacements also in draws without a depth test (menus, text): a setting
+ void set_ui(bool on);
+diff --git a/runtime/gpu/transfer.cpp b/runtime/gpu/transfer.cpp
+index 696f46a..2775401 100644
+--- a/runtime/gpu/transfer.cpp
++++ b/runtime/gpu/transfer.cpp
+@@ -257,7 +257,10 @@ void texture_copy(u32 in_paddr, u32 out_paddr, u32 size, u32 in_width_gap, u32 o
+     raster_flush_touching(out_paddr, out_total);
+     note_transfer_output(out_paddr, out_total);
+     hw_poll();
++    static const bool xferlog = getenv("GPU_XFERLOG");
++    if (xferlog) LOG("gpu copy: %08x -> %08x, %x bytes, %x + %x -> %x + %x\n", in_paddr, out_paddr, remaining, in_width, in_gap, out_width, out_gap);
+     if (hw_texture_copy(in_paddr, out_paddr, remaining, in_width, in_gap, out_width, out_gap)) return;
++    if (xferlog) LOG("gpu copy: made by the CPU\n");
+     hw_guest_read(in_paddr, in_total);
+     const bool from_gpu = hw_gpu_made(in_paddr, in_total);
+     hw_guest_prewrite(out_paddr, out_total);
+diff --git a/runtime/gpu/vk_texfilter.cpp b/runtime/gpu/vk_texfilter.cpp
+index 74c6c62..a6783ca 100644
+--- a/runtime/gpu/vk_texfilter.cpp
++++ b/runtime/gpu/vk_texfilter.cpp
+@@ -21,26 +21,7 @@ int tf_wrap(int v, int n, uint m) {
+ vec4 tf_fetch(ivec2 p) {
+     return texelFetch(src, ivec2(tf_wrap(p.x, int(P.sw), P.wrap_s), tf_wrap(p.y, int(P.sh), P.wrap_t)), 0);
+ }
+-// perceptual difference of two texels (luma + chroma), counting colour less where both are transparent
+-float tf_dist(vec4 a, vec4 b) {
+-    const vec3 d = a.rgb - b.rgb;
+-    const float y = dot(d, vec3(0.299, 0.587, 0.114));
+-    const float cb = (d.b - y) * 0.564, cr = (d.r - y) * 0.713;
+-    const float vis = 0.25 + 0.75 * max(a.a, b.a);
+-    return (abs(y) + 0.5 * (abs(cb) + abs(cr))) * vis + abs(a.a - b.a);
+-}
+-float tf_step(float d) { return smoothstep(0.15, 0.45, d); }
+-float tf_val(vec4 c) { return c.a * (0.5 + 0.5 * dot(c.rgb, vec3(0.299, 0.587, 0.114))); }
+-float tf_ramp(float a, float b, float c, float d) {
+-    const float s = c - b, m = abs(s) + 1e-4;
+-    const float l = s * (b - a) > 0.0 ? abs(b - a) / m : 0.0, r = s * (d - c) > 0.0 ? abs(d - c) / m : 0.0;
+-    return smoothstep(0.15, 0.4, max(l, r));
+-}
+ const float kEps = 1.0 / 64.0;  // colour weight of a fully transparent texel relative to an opaque one
+-vec4 tf_mix(vec4 a, vec4 b, float t) {
+-    const float wa = (1.0 - t) * (a.a + kEps), wb = t * (b.a + kEps);
+-    return vec4((a.rgb * wa + b.rgb * wb) / (wa + wb), mix(a.a, b.a, t));
+-}
+ // the output texel gid of this invocation: grid z = rectangle rc[z], x / y within it
+ #define TF_RECT(W, H) \
+     const uvec3 tid = gl_GlobalInvocationID; \
+@@ -51,61 +32,81 @@ vec4 tf_mix(vec4 a, vec4 b, float t) {
+ )";
+ 
+ const char *const kTfSharp = R"(
+-vec4 n[5][5];  // the 5x5 neighbourhood of the centre texel E = n[2][2]
+-struct TfCorner {
+-    vec4 px;
+-    float a, shallow, steep;
+-};
+-TfCorner tf_corner(ivec2 s) {
+-#define R(dx, dy) n[2 + (dy) * s.y][2 + (dx) * s.x]
+-    const vec4 E = R(0, 0), F = R(1, 0), H = R(0, 1), I = R(1, 1);
+-    const vec4 B = R(0, -1), D = R(-1, 0), C = R(1, -1), G = R(-1, 1);
+-    const vec4 F4 = R(2, 0), H5 = R(0, 2), I4 = R(2, 1), I5 = R(1, 2);
+-#undef R
+-    const float dEF = tf_dist(E, F), dEH = tf_dist(E, H), dEC = tf_dist(E, C), dEG = tf_dist(E, G);
+-    const float dFG = tf_dist(F, G), dHC = tf_dist(H, C);
+-    const float wa = dEC + dEG + tf_dist(I, F4) + tf_dist(I, H5) + 4.0 * tf_dist(F, H);
+-    const float wd = tf_dist(H, D) + tf_dist(H, I5) + tf_dist(F, I4) + tf_dist(F, B) + 4.0 * tf_dist(E, I);
+-    const float edge = clamp(2.0 * (wd - wa) / (wd + 1e-3), 0.0, 1.0);
+-    const bool f_side = dEF <= dEH;
+-    const float dEP = f_side ? dEF : dEH;
+-    const float cont = 1.0 - smoothstep(0.3, 0.6, min(dEC, dEG) / (dEP + 1e-3));
+-    TfCorner k;
+-    k.px = f_side ? F : H;
+-    k.a = edge * cont * tf_step(dEP);
+-    k.shallow = 2.0 * dFG <= dHC && dEG > 0.1 && tf_dist(D, G) > 0.1 ? 1.0 : 0.0;
+-    k.steep = 2.0 * dHC <= dFG && dEC > 0.1 && tf_dist(B, C) > 0.1 ? 1.0 : 0.0;
+-    return k;
++// the 4 weights of a cubic B-spline at t (0..1 between the middle two), of its slope and of its curvature
++void tf_spline(float t, out vec4 w[3]) {
++    const float s = 1.0 - t;
++    w[0] = vec4(s * s * s, (3.0 * t - 6.0) * t * t + 4.0, ((-3.0 * t + 3.0) * t + 3.0) * t + 1.0, t * t * t) / 6.0;
++    w[1] = vec4(-s * s, (3.0 * t - 4.0) * t, (-3.0 * t + 2.0) * t + 1.0, t * t) * 0.5;
++    w[2] = vec4(s, 3.0 * t - 2.0, 1.0 - 3.0 * t, t);
++}
++float tf_cubic(float x) {  // Catmull-Rom
++    x = abs(x);
++    return x < 1.0 ? (1.5 * x - 2.5) * x * x + 1.0 : x < 2.0 ? ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0 : 0.0;
+ }
+-// one 2x pass (P.sw x P.sh -> P.dw x P.dh), an invocation per source texel (rectangles in source texels)
++// one pass, any integer factor
+ void main() {
+-    TF_RECT(P.sw, P.sh);
+-    const ivec2 e = ivec2(gid);
+-    for (int y = 0; y < 5; y++)
+-        for (int x = 0; x < 5; x++)
+-            n[y][x] = (x == 0 || x == 4) && (y == 0 || y == 4) ? vec4(0.0) : tf_fetch(e + ivec2(x - 2, y - 2));
+-    TfCorner k[2][2];
+-    for (int j = 0; j < 2; j++)
+-        for (int i = 0; i < 2; i++) k[j][i] = tf_corner(ivec2(i != 0 ? 1 : -1, j != 0 ? 1 : -1));
+-    const vec4 E = n[2][2];
+-    const float vE = tf_val(E);
+-    for (int j = 0; j < 2; j++)
+-        for (int i = 0; i < 2; i++) {
+-            const ivec2 s = ivec2(i != 0 ? 1 : -1, j != 0 ? 1 : -1);
+-            const vec4 F = n[2][2 + s.x], H = n[2 + s.y][2], I = n[2 + s.y][2 + s.x];
+-            const float vF = tf_val(F), vH = tf_val(H);
+-            const float rx = tf_ramp(tf_val(n[2][2 - s.x]), vE, vF, tf_val(n[2][2 + 2 * s.x]));
+-            const float ry = tf_ramp(tf_val(n[2 - s.y][2]), vE, vH, tf_val(n[2 + 2 * s.y][2]));
+-            const float wx = 0.25 * (1.0 - tf_step(tf_dist(E, F)) * (1.0 - rx));
+-            const float wy = 0.25 * (1.0 - tf_step(tf_dist(E, H)) * (1.0 - ry));
+-            vec4 o = tf_mix(tf_mix(E, F, wx), tf_mix(H, I, wx * (1.0 - tf_step(tf_dist(E, I)))), wy);
+-            const TfCorner kc = k[j][i], kh = k[j][1 - i], kv = k[1 - j][i];
+-            o = tf_mix(o, kc.px, kc.a * (0.5 + 0.25 * max(kc.shallow, kc.steep)));
+-            o = tf_mix(o, kh.px, 0.25 * kh.a * kh.shallow);
+-            o = tf_mix(o, kv.px, 0.25 * kv.a * kv.steep);
+-            const uvec2 g = gid * 2u + uvec2(i, j);
+-            if (g.x < P.dw && g.y < P.dh) imageStore(dst, ivec2(g), o);
++    TF_RECT(P.dw, P.dh);
++    const vec2 p = (vec2(gid) + 0.5) / float(P.factor) - 0.5;
++    const vec2 fl = floor(p), f = p - fl;
++    const ivec2 b = ivec2(fl);
++    // the picture as a smooth surface (cubic B-spline of the colours times their alpha): slopes and curvatures at p
++    vec4 wx[3], wy[3];
++    tf_spline(f.x, wx);
++    tf_spline(f.y, wy);
++    vec4 gx = vec4(0.0), gy = vec4(0.0), xx = vec4(0.0), xy = vec4(0.0), yy = vec4(0.0);
++    for (int j = 0; j < 4; j++)
++        for (int i = 0; i < 4; i++) {
++            const vec4 t = tf_fetch(b + ivec2(i - 1, j - 1)), c = vec4(t.rgb * t.a, t.a) * vec4(0.5, 0.8, 0.35, 0.6);
++            gx += c * (wx[1][i] * wy[0][j]);
++            gy += c * (wx[0][i] * wy[1][j]);
++            xx += c * (wx[2][i] * wy[0][j]);
++            xy += c * (wx[1][i] * wy[1][j]);
++            yy += c * (wx[0][i] * wy[2][j]);
++        }
++    // n: the direction the colours change in most; v: how they change along it; d: where p is, seen from the middle of
++    // the edge (0 where the curvature changes its sign), in texels
++    const float a = dot(gx, gx), m = dot(gx, gy), e = dot(gy, gy);
++    const float ang = abs(m) + abs(a - e) > 1e-12 ? 0.5 * atan(2.0 * m, a - e) : 0.0;
++    const vec2 n = vec2(cos(ang), sin(ang));
++    const vec4 v = gx * n.x + gy * n.y;
++    const float vv = dot(v, v);
++    const float d = -0.33 * dot(xx * (n.x * n.x) + xy * (2.0 * n.x * n.y) + yy * (n.y * n.y), v) / (vv + 1e-6);
++    // the colour is taken from further away from the edge than p is, so that the change happens within a fraction of a
++    // texel; weak changes (shading, noise) stay as they are
++    const float ad = abs(d);
++    const float move = 0.4 * min(ad / 0.15, clamp((0.8 - ad) / 0.65, 0.0, 1.0)) * smoothstep(0.04, 0.12, sqrt(vv));
++    const vec2 q = p + n * (d < 0.0 ? -move : move);
++    // there: Catmull-Rom, colours weighted by alpha, within the range of the 4 nearest texels (no halos)
++    const vec2 ql = floor(q), g = q - ql;
++    const ivec2 qb = ivec2(ql);
++    vec3 rgb = vec3(0.0);
++    float cs = 0.0, as = 0.0;
++    vec4 lo = vec4(1.0), hi = vec4(0.0);
++    vec3 clo = vec3(1.0), chi = vec3(0.0);
++    bool any = false;
++    for (int j = 0; j < 4; j++)
++        for (int i = 0; i < 4; i++) {
++            const vec4 c = tf_fetch(qb + ivec2(i - 1, j - 1));
++            const float w = tf_cubic(float(i - 1) - g.x) * tf_cubic(float(j - 1) - g.y), wc = w * (c.a + kEps);
++            rgb += c.rgb * wc;
++            cs += wc;
++            as += c.a * w;
++            if (i >= 1 && i <= 2 && j >= 1 && j <= 2) {
++                lo = min(lo, c);
++                hi = max(hi, c);
++                if (c.a > 0.02) {
++                    clo = min(clo, c.rgb);
++                    chi = max(chi, c.rgb);
++                    any = true;
++                }
++            }
+         }
++    if (!any) {
++        clo = lo.rgb;
++        chi = hi.rgb;
++    }
++    const vec4 o = vec4(clamp(abs(cs) > 1e-4 ? rgb / cs : lo.rgb, clo, chi), clamp(as, lo.a, hi.a));
++    imageStore(dst, ivec2(gid), o);
+ }
+ )";
+ 
+diff --git a/runtime/gpu/vulkan.cpp b/runtime/gpu/vulkan.cpp
+index f0ad40a..b88b494 100644
+--- a/runtime/gpu/vulkan.cpp
++++ b/runtime/gpu/vulkan.cpp
+@@ -642,12 +642,11 @@ void tf_dispatch(VkCommandBuffer cb, VkTfKernel k, VkImageView in, VkImageView o
+ }
+ 
+ // the upscaling of src (level 0, w x h) by factor (2 or 4) into level 0 of dst, then dst's levels 1..log2(factor)-1
+-// by alpha-aware 2x2 reduction; as texfilter_encode (rects: source texels, all if none; mid: the sharp filter's 2x
+-// image at 4x, a partial update needing the previous one's). False without the kernels.
++// by alpha-aware 2x2 reduction; as texfilter_encode (rects: source texels, all if none). False without the kernels.
+ // luminance / alpha formats (LA8, L8, A8, LA4, L4, A4): the game's glyph sheets, upscaled by the text kernel
+ static const bool tf_no_text = getenv("GPU_TF_NOTEXT") != nullptr;
+ inline bool tf_text_format(u32 fmt) { return fmt >= 5 && fmt <= 11 && fmt != 6 && !tf_no_text; }
+-bool tf_encode(int mode, Img &src, Img &dst, Img *mid, u32 factor, u32 wrap_s, u32 wrap_t, const TfRect *rects = nullptr,
++bool tf_encode(int mode, Img &src, Img &dst, u32 factor, u32 wrap_s, u32 wrap_t, const TfRect *rects = nullptr,
+                u32 nrects = 0, bool text = false) {
+     if (!tf_ok || (factor != 2 && factor != 4)) return false;
+     const u32 w = src.w, h = src.h;
+@@ -659,30 +658,8 @@ bool tf_encode(int mode, Img &src, Img &dst, Img *mid, u32 factor, u32 wrap_s, u
+     VkCommandBuffer cb = rec();
+     barrier(cb);
+     VkImageView top = level_view(dst, 0);
+-    ImgP tmp;
+-    if (mode == kVkTfSmooth || text) {
+-        const TFP p = {w, h, w * factor, h * factor, wrap_s, wrap_t, factor, 0};
+-        tf_dispatch(cb, text ? kVkTfKernText : kVkTfKernSmooth, src.view, top, p, rects, nrects, factor, 1);
+-    } else {
+-        // 2x, or 2x twice through the intermediate image mid
+-        if (factor == 4 && !mid) {
+-            tmp = make_img(w * 2, h * 2, VK_FORMAT_R8G8B8A8_UNORM, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT);
+-            mid = tmp.get();
+-            barrier(cb);
+-        }
+-        VkImageView in = src.view;
+-        u32 iw = w, ih = h, scale = 1;
+-        for (u32 f = factor; f > 1; f /= 2) {
+-            VkImageView out = f > 2 ? mid->view : top;
+-            const TFP q = {iw, ih, iw * 2, ih * 2, wrap_s, wrap_t, 2, 0};
+-            tf_dispatch(cb, kVkTfKernSharp, in, out, q, rects, nrects, scale, 1);  // an invocation per input texel
+-            scale *= 2;
+-            if (f > 2) barrier(cb);
+-            in = out;
+-            iw *= 2;
+-            ih *= 2;
+-        }
+-    }
++    const TFP p = {w, h, w * factor, h * factor, wrap_s, wrap_t, factor, 0};
++    tf_dispatch(cb, text ? kVkTfKernText : mode == kVkTfSmooth ? kVkTfKernSmooth : kVkTfKernSharp, src.view, top, p, rects, nrects, factor, 1);
+     u32 ul = 0;
+     while ((1u << ul) < factor) ul++;
+     for (u32 l = 1; l < ul; l++) {
+@@ -1148,14 +1125,14 @@ struct VTex {
+     int req = 0;               // texture filter requested when it was made (0: none)
+     u32 ul = 0;                // log2 of the upscale factor (0: not upscaled)
+     u32 wraps = 0;             // wrap modes of the neighbourhood it was upscaled with
+-    size_t bytes = 0;          // GPU memory of an upscaled texture (with src and mid)
++    size_t bytes = 0;          // GPU memory of an upscaled texture (with src)
+     u64 last_use = 0;          // flush_no
+     u32 changes = 0;           // content changes seen
+     u64 win_start = 0;         // complete re-upscales since win_start (flush_no): textures the game keeps
+     u32 win_changes = 0;       // rewriting completely (video) are no longer upscaled
+     // a texture the game has rewritten (animated tiles in an atlas) keeps what its upscaled image was made from,
+     // so that the next updates only redo the 8x8 tiles that changed
+-    ImgP src, mid;             // level 0 as decoded; the sharp filter's 2x image (at 4x)
++    ImgP src;                  // level 0 as decoded
+     std::vector<u32> prev;     // level 0 as decoded (CPU copy, compared with the new contents)
+     // a button prompt: its image for the device used before this one, for when that one is used again
+     ImgP alt;
+@@ -1295,9 +1272,7 @@ void verify_partial(const TexEntry *e, const VTex &m, u32 f, u32 u, u32 wraps) {
+     ImgP t = make_img(w * f, h * f, VK_FORMAT_R8G8B8A8_UNORM, 1 + u, kUpscaledUsage);
+     ImgP src = make_img(w, h, VK_FORMAT_R8G8B8A8_UNORM, 1, kTexUsage);
+     upload_levels(e, 1, *src);
+-    ImgP mid = m.mid ? make_img(w * 2, h * 2, VK_FORMAT_R8G8B8A8_UNORM, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT)
+-                     : nullptr;
+-    tf_encode(tf_mode, *src, *t, mid.get(), f, wraps & 3, wraps >> 2, nullptr, 0, tf_text_format(e->fmt));
++    tf_encode(tf_mode, *src, *t, f, wraps & 3, wraps >> 2, nullptr, 0, tf_text_format(e->fmt));
+     VkCommandBuffer cb = rec();
+     barrier(cb);
+     VkImageCopy c{};
+@@ -1361,7 +1336,7 @@ const Img *get_texture(const TexEntry *e, const TexUnitState *up = nullptr, u32
+         std::swap(m.rep, m.alt_rep);
+         std::swap(m.ul, m.alt_ul);
+         std::swap(m.bytes, m.alt_bytes);
+-        m.src = m.mid = nullptr;
++        m.src = nullptr;
+         m.prev.clear();
+         if (m.tex && m.rep == rep_id) {
+             m.last_use = flush_no;
+@@ -1442,7 +1417,7 @@ const Img *get_texture(const TexEntry *e, const TexUnitState *up = nullptr, u32
+         m.rep = rep_id;
+         m.wraps = wraps;
+         m.hash = ehash;
+-        m.src = m.mid = nullptr;
++        m.src = nullptr;
+         m.prev.clear();
+         m.prev.shrink_to_fit();
+         *ul = k;
+@@ -1477,7 +1452,7 @@ const Img *get_texture(const TexEntry *e, const TexUnitState *up = nullptr, u32
+                 VkCommandBuffer cb = rec();
+                 barrier(cb);
+                 vkCmdCopyBufferToImage(cb, sb.buf->b, m.src->img, VK_IMAGE_LAYOUT_GENERAL, (u32)cp.size(), cp.data());
+-                tf_encode(tf_mode, *m.src, *m.tex, m.mid.get(), f, wraps & 3, wraps >> 2, rc.data(), (u32)rc.size(), tf_text_format(e->fmt));
++                tf_encode(tf_mode, *m.src, *m.tex, f, wraps & 3, wraps >> 2, rc.data(), (u32)rc.size(), tf_text_format(e->fmt));
+                 std::vector<VkImageCopy> ic;  // the game's level 0
+                 for (const TfRect &r : rc) {
+                     VkImageCopy c{};
+@@ -1519,14 +1494,14 @@ const Img *get_texture(const TexEntry *e, const TexUnitState *up = nullptr, u32
+     m.rep = 0;
+     m.wraps = wraps;
+     m.hash = ehash;
+-    m.src = m.mid = nullptr;
++    m.src = nullptr;
+     m.prev.clear();
+     m.prev.shrink_to_fit();
+     if (f && (m.win_changes > 6 || gpu_outs.made(rts, e->addr, e->size))) f = 0;
+     const bool keep = f && m.changes > 0 && nl == 1;  // rewritten before: keep what partial updates need
+     size_t bytes = 0;
+     for (u32 l = 0; l < nl + u; l++) bytes += (size_t)std::max(1u, (w * f) >> l) * std::max(1u, (h * f) >> l) * 4;
+-    if (keep) bytes += (size_t)w * h * 4 * (tf_mode == kVkTfSharp && f == 4 ? 5 : 1);
++    if (keep) bytes += (size_t)w * h * 4;
+     if (f && tf_bytes + bytes > kTfBudget) {
+         for (auto it = tex_cache.begin(); it != tex_cache.end();)
+             if (it->second.bytes && !it->second.rep && it->second.last_use + 120 < flush_no) {
+@@ -1543,10 +1518,7 @@ const Img *get_texture(const TexEntry *e, const TexUnitState *up = nullptr, u32
+         // the decoded texture, upscaled from and copied below the upscaled levels
+         ImgP src = make_img(w, h, VK_FORMAT_R8G8B8A8_UNORM, nl, kTexUsage);
+         upload_levels(e, nl, *src);
+-        ImgP mid = keep && tf_mode == kVkTfSharp && f == 4
+-                       ? make_img(w * 2, h * 2, VK_FORMAT_R8G8B8A8_UNORM, 1, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT)
+-                       : nullptr;
+-        tf_encode(tf_mode, *src, *t, mid.get(), f, wraps & 3, wraps >> 2, nullptr, 0, tf_text_format(e->fmt));
++        tf_encode(tf_mode, *src, *t, f, wraps & 3, wraps >> 2, nullptr, 0, tf_text_format(e->fmt));
+         std::vector<VkImageCopy> ic;
+         for (u32 l = 0; l < nl; l++) {
+             const TexImage &im = e->lv[l];
+@@ -1566,7 +1538,6 @@ const Img *get_texture(const TexEntry *e, const TexUnitState *up = nullptr, u32
+         tf_bytes += bytes;
+         if (keep) {
+             m.src = src;
+-            m.mid = mid;
+             m.prev = e->lv[0].data;
+         }
+         if (ul) *ul = u;
+@@ -3787,9 +3758,68 @@ void vk_flush(const RTConfig &rt, const MBatch &mb) {
+             eager_writeback ? " (eager write-back)" : "", restore_c ? ", colour restored" : "", restore_d ? ", depth restored" : "");
+ }
+ 
++// Textures the game drew, for the CPU at the GPU's resolution (gpu_iface.h: capture)
++std::mutex capture_mtx;
++struct Capturing {
++    std::shared_ptr<Capture> c;
++    BufP buf;     // (copied to, once tl is over)
++    u64 tl = 0;
++    int polls = 0;
++};
++std::vector<Capturing> captures;  // (capture_mtx)
++std::atomic<int> capture_n{0};
++void vk_capture(const std::shared_ptr<Capture> &c) {
++    if (!active) {
++        c->state = 2;
++        return;
++    }
++    std::lock_guard<std::mutex> lk(capture_mtx);
++    captures.push_back({c});
++    capture_n++;
++}
++void serve_captures() {  // (GX thread, no batch open)
++    if (!capture_n.load(std::memory_order_relaxed)) return;
++    std::lock_guard<std::mutex> lk(capture_mtx);
++    const u64 done = completed_value();
++    for (size_t i = 0; i < captures.size();) {
++        Capturing &k = captures[i];
++        Capture &c = *k.c;
++        int end = 0;
++        if (!k.buf) {
++            GRT *r = find_color(rts, c.paddr, c.w, c.fmt);
++            if (r && r->h >= c.h && !r->clear_next && gpu_valid(*r)) {
++                c.pw = c.w * S, c.ph = c.h * S;
++                k.buf = make_buf((size_t)c.pw * c.ph * 4, Mem::Readback);
++                flat(*r);
++                VkCommandBuffer cb = new_cb(Work::WriteBack);
++                barrier(cb);
++                const VkBufferImageCopy cp = buf_copy(0, c.pw, c.ph, VK_IMAGE_ASPECT_COLOR_BIT);
++                vkCmdCopyImageToBuffer(cb, r->tex->img, VK_IMAGE_LAYOUT_GENERAL, k.buf->b, 1, &cp);
++                barrier(cb);
++                k.tl = submit();
++            } else if (++k.polls > 20) {
++                end = 2;
++            }
++        } else if (k.tl <= done) {
++            k.buf->invalidate();
++            c.px.resize((size_t)c.pw * c.ph);
++            memcpy(c.px.data(), k.buf->p, c.px.size() * 4);
++            end = 1;
++        }
++        if (!end) {
++            i++;
++            continue;
++        }
++        c.state = end;
++        captures.erase(captures.begin() + (long)i);
++        capture_n--;
++    }
++}
++
+ void vk_poll() {
+     if (!active) return;
+     reap();
++    serve_captures();
+     {  // GPU_SCALE_FLIP=<n> (tests): the internal scale is changed every n polls, 2 -> 3 -> 4 -> 2 ... (as auto scale
+        // does, rarely, in play)
+         static const u32 flip = getenv("GPU_SCALE_FLIP") ? (u32)atoi(getenv("GPU_SCALE_FLIP")) : 0;
+@@ -4534,6 +4564,8 @@ const HwBackend *vulkan_backend() {
+         .present_hold = vk_present_hold,
+         .change_pending = vk_change_pending,
+         .apply_pending = vk_apply_pending,
++        .present_images_done = nullptr,
++        .capture = vk_capture,
+     };
+     return &b;
+ }
+diff --git a/runtime/gpu_iface.h b/runtime/gpu_iface.h
+index 448e45c..ba2503b 100644
+--- a/runtime/gpu_iface.h
++++ b/runtime/gpu_iface.h
+@@ -4,6 +4,7 @@
+ 
+ #include <atomic>
+ #include <functional>
++#include <memory>
+ #include <string>
+ #include <vector>
+ 
+@@ -110,6 +111,18 @@ const char *texture_filter_name(int mode);  // "Off", "Sharp", "Smooth"
+ void set_clear_after_top_transfer(bool on);
+ // (Metal) the bottom screen's display images with black made transparent (one-screen play)
+ void set_key_black_bottom(bool on);
++// A picture the game drew into a texture of its own, as large as the GPU drew it (the internal scale times the texture's
++// size); guest memory has it in the texture's size only. capture: false if the backend cannot, else state becomes 1
++// (px is there: pw x ph texels, RGBA, the top row first) or 2 (not available) a frame or two later.
++// The texture has to stay allocated and untouched until then.
++struct Capture {
++    u32 paddr = 0, w = 0, h = 0, fmt = 0;  // the texture (its size as it is drawn, fmt as a colour buffer's: 0 RGBA8)
++    std::atomic<int> state{0};
++    u32 pw = 0, ph = 0;
++    std::vector<u32> px;
++};
++bool capture(const std::shared_ptr<Capture> &c);
++bool capture_possible();
+ void texture_copy(u32 in_paddr, u32 out_paddr, u32 size, u32 in_width_gap, u32 out_width_gap, u32 flags);
+ }
+ 
+diff --git a/runtime/portraits.cpp b/runtime/portraits.cpp
+new file mode 100644
+index 0000000..7ae3042
+--- /dev/null
++++ b/runtime/portraits.cpp
+@@ -0,0 +1,650 @@
++// Sharp character icons (portraits.h). Dragon Ball Fusions 2.2.0's addresses; what they do was read in its code.
++//
++// The menu pages' context has a photographer (made at 0x371450, stepped by 0x38b79c) that takes the pictures of the
++// player's own character. It is left alone: this makes a second one with the same constructor, in memory of ours, and
++// steps it the same way while the first has nothing to do, so no picture of the game's ever waits or gets lost.
++//   1 load    0x387178 puts a character together from the parts of its look (by the CRC of the look's name); the
++//             photographer's own step waits for the files and stands it up. The icons show pose 0 in its first moment.
++//   2 shoot   0x407a20 queues a picture of the model into a texture. The camera is the game's, "char_icon" of its camera
++//             table; the background is one flat colour, and the picture's alpha says nothing about it. So two pictures of
++//             the same moment are taken, one on black and one on white: what shows through is what differs.
++//   3 keep    the two textures at the GPU's resolution (gpu::capture), or as the game has them where the backend cannot
++//             do that. The textures are freed at once: the next scene wants the heap in one piece.
++//   4 finish  on a thread of ours: transparency, size, a check against the icon itself, the file.
++// Nothing is taken in a battle (its timeline photographs the fighters all the time), while a page opens or closes, and
++// unless an icon without a picture is on the screen.
++#include "portraits.h"
++
++#include <algorithm>
++#include <atomic>
++#include <cmath>
++#include <condition_variable>
++#include <deque>
++#include <filesystem>
++#include <fstream>
++#include <map>
++#include <memory>
++#include <mutex>
++#include <thread>
++#include <unordered_map>
++#include <vector>
++
++#include "gpu/pica.h"
++#include "gpu/texpack.h"
++#include "gameaddr.h"
++#include "gpu_iface.h"
++#include "kernel.h"
++#include "modchars.h"
++#include "mods.h"
++#include "platform.h"
++#include "settings.h"
++
++namespace fs = std::filesystem;
++
++namespace portraits {
++namespace {
++
++// ---- the game
++constexpr u32 kPictureCache = 0xf44, kPages = 0x430, kDepth = 0x508, kClosing = 0x1001, kPhotographer = 0x2a0c, kCameras = 0x2a14;  // in the menu context
++constexpr u32 kState = 0x10, kWanted = 0x14, kPicture = 0x20, kModel = 0x88, kCharacter = 0x9c, kSize = 0x39c;       // in a photographer
++constexpr u32 kLoad = 2, kShoot = 3, kIdle = 5;
++GameAddr kMake{0x38bab4}, kUnmake{0x38bb14}, kStep{0x38b79c}, kLoadModel{0x387178}, kUnload{0x3860ec};
++GameAddr kFindCamera{0x58efb0}, kFlags{0x591994};
++constexpr u32 kCameraName = 0x15515787, kCameraSize = 0x90, kCameraBack = 0x54;
++GameAddr kTake{0x407a20}, kTaken{0x40889c}, kForget{0x408210};
++GameAddr kAlloc{0x12adf0}, kFree{0x30089c}, kTexture{0x11442c}, kNoTexture{0x123f8c}, kLod{0x6fecdc};
++constexpr u32 kTextureSize = 0x128, kPixels = 0xb8;
++GameAddr kData{0x422ef0};  // characters
++constexpr u32 kRows = 0x78, kRowCount = 0x7c, kRowSize = 0x54, kRowLook = 0x10, kRowPose = 0xa;
++GameAddr kLookTables{0x6fc140}, kFiles{0x6fef00}, kBattle{0x7417dc};
++
++constexpr u32 kW = 96, kH = 160;               // the camera's picture, twice as large as the icons are (the game's
++                                               // room for one ends at 256 rows: at most 144 x 240)
++constexpr u32 kIconW = 64, kIconH = 128, kIconFmt = 13, kIconBytes = 8192, kHeader = 0x80;  // (ETC1A4)
++constexpr u32 kShownW = 48, kShownH = 70;      // the part of an icon's texture that is used, from the top left (its
++                                               // last column and row are empty, and stay so)
++constexpr u32 kAtX = 2, kAtY = 12;             // the icon's top left corner in the picture
++constexpr double kAlike = 0.75;                // (see alike)
++constexpr u64 kMostBytes = 256ull << 20;       // the folder: beyond, the ones made first go
++constexpr int kVersion = 1;                    // (in the files' names)
++
++bool configured_;
++std::atomic<bool> on_{false};
++bool trace() {
++    static const bool t = getenv("RECOMP_PORTRAITS_TRACE") != nullptr;
++    return t;
++}
++
++// ---- what there is
++struct Icon {
++    std::string file;                  // its picture ("": none yet)
++    u32 ul = 0;                        // log2 of how many times the icon's size it is
++    std::weak_ptr<texpack::Job> job;   // what the renderer shows (or waits for)
++    std::vector<u32> look;             // the icon itself, kShownW x kShownH, the top row first
++    int index = -1;                    // the game's number of it: char_icon_<index> (-1: not known yet, -2: none of them)
++    int tries = 0, looks = 0;          // pictures begun; times its file was looked for
++    bool busy = false;                 // the worker has it
++    u64 asked = 0;
++};
++std::mutex mu;
++std::unordered_map<u64, Icon> icons;   // by the texture's hash
++u64 asks;
++std::string dir;
++std::string state_;                    // of the models (mods change them)
++std::atomic<int> made_{0};
++bool scanned;
++
++u64 fnv(const void *p, size_t n, u64 h = 0xcbf29ce484222325ull) {
++    for (size_t i = 0; i < n; i++) h = (h ^ ((const u8 *)p)[i]) * 0x100000001b3ull;
++    return h;
++}
++u32 wanted_ul() { return gpu::scale() > 2 && gpu::capture_possible() ? 3 : 2; }  // (a picture has 2 texels an icon's per scale)
++
++void scan() {  // (mu held)
++    if (scanned) return;
++    scanned = true;
++    dir = kernel::save_root() + "/portraits";
++    const u64 m = mods::models_stamp();
++    char b[48];
++    snprintf(b, sizeof b, "%d%08x", kVersion, m ? (u32)(m ^ m >> 32) : 0);
++    state_ = b;
++    std::error_code ec;
++    struct Old { fs::file_time_type t; u64 size; fs::path p; };
++    std::vector<Old> all;
++    u64 total = 0;
++    for (fs::directory_iterator it(fs::path(dir), ec), end; !ec && it != end; it.increment(ec)) {
++        const std::string n = it->path().filename().string();
++        unsigned long long h = 0;
++        char st[32] = {};
++        unsigned times = 0;
++        if (n.size() > 5 && n.substr(n.size() - 5) == ".part") {
++            std::error_code e2;
++            fs::remove(it->path(), e2);
++            continue;
++        }
++        if (sscanf(n.c_str(), "%16llx_%31[0-9a-f]_%ux.png", &h, st, &times) != 3 || (times != 4 && times != 8)) continue;
++        std::error_code e2;
++        const u64 size = it->file_size(e2);
++        all.push_back({it->last_write_time(e2), size, it->path()});
++        total += size;
++        if (state_ != st) continue;
++        Icon &i = icons[h];
++        const u32 ul = times == 8 ? 3 : 2;
++        if (ul > i.ul) i.file = it->path().string(), i.ul = ul;
++    }
++    if (total > kMostBytes) {  // (other mods' pictures, mostly: the ones made first)
++        std::sort(all.begin(), all.end(), [](const Old &a, const Old &b) { return a.t < b.t; });
++        for (const Old &o : all) {
++            if (total <= kMostBytes / 4 * 3) break;
++            std::error_code e2;
++            if (!fs::remove(o.p, e2)) continue;
++            total -= o.size;
++            for (auto &[h, i] : icons)
++                if (i.file == o.p.string()) i.file.clear(), i.ul = 0;
++        }
++    }
++    int n = 0;
++    for (auto &[h, i] : icons) n += !i.file.empty();
++    made_ = n;
++    LOG("[portraits] %d sharp character icons are there\n", n);
++}
++
++// (GX thread) an icon-like texture without a picture of a mod or a pack
++std::shared_ptr<texpack::Job> asked(const u8 *raw, u32 size, u32 w, u32 h, u32 fmt, const u32 *decoded) {
++    if ((!on_ && !modchars::own_icons()) || fmt != kIconFmt || w != kIconW || h != kIconH || size != kIconBytes) return nullptr;
++    const u64 hash = texpack::hash_new(raw, size);
++    if (!on_ && !modchars::own_icon(hash)) return nullptr;
++    std::lock_guard<std::mutex> l(mu);
++    scan();
++    Icon &i = icons[hash];
++    if (i.index == -2 && i.file.empty()) return nullptr;  // (a larger one that failed: the one before it is still good)
++    i.asked = ++asks;
++    if (auto j = i.job.lock()) return j;
++    auto j = std::make_shared<texpack::Job>();
++    i.job = j;
++    if (i.look.empty()) {
++        i.look.resize((size_t)kShownW * kShownH);
++        for (u32 y = 0; y < kShownH; y++) memcpy(&i.look[(size_t)y * kShownW], &decoded[(size_t)(kIconH - 1 - y) * kIconW], kShownW * 4);
++    }
++    if (!i.file.empty()) texpack::load_file(j, i.file, w, h);
++    return j;
++}
++
++// ---- the finished picture
++struct Shot {  // a picture as it was taken, the top row first
++    std::shared_ptr<gpu::Capture> cap;
++    std::vector<u32> px;
++    u32 w = 0, h = 0;
++};
++struct Finish {
++    u64 hash = 0;
++    int index = 0;
++    std::vector<u32> look;
++    Shot black, white;
++    u32 ul = 2;
++};
++std::mutex qm;
++std::condition_variable qcv;
++std::deque<Finish> queue;
++bool worker_on;
++
++// how much a picture looks like the icon (0..1): both on grey, in the icon's size
++double alike(const std::vector<float> &px, u32 f, const std::vector<u32> &look) {
++    double err = 0, n = 0;
++    for (u32 y = 0; y < kShownH; y++)
++        for (u32 x = 0; x < kShownW - 1; x++) {
++            float s[4] = {};
++            for (u32 j = 0; j < f; j++)
++                for (u32 i = 0; i < f; i++)
++                    for (int c = 0; c < 4; c++) s[c] += px[(((size_t)y * f + j) * kShownW * f + x * f + i) * 4 + c];
++            const u32 o = look[(size_t)y * kShownW + x];
++            const float a = s[3] / (f * f), oa = (float)(o >> 24) / 255;
++            const float weight = std::max(a, oa);
++            if (weight < 0.02f) continue;
++            for (int c = 0; c < 3; c++) {
++                const float p = s[c] / (f * f) + 0.5f * (1 - a), q = (float)(o >> (8 * c) & 255) / 255 * oa + 0.5f * (1 - oa);
++                err += std::fabs(p - q) * weight / 3;
++            }
++            n += weight;
++        }
++    return n > kShownW * kShownH / 20 ? 1 - err / n * 2 : 0;
++}
++
++bool finish(const Finish &j) {
++    const u32 f = 1u << j.ul, W = kShownW * f, H = kShownH * f;
++    const Shot &b = j.black, &w = j.white;
++    if (!b.w || b.w != w.w || b.h != w.h || b.px.size() != (size_t)b.w * b.h || w.px.size() != b.px.size()) return false;
++    // colour (already times its alpha: the picture on black) and alpha for each texel, the mean of what lies in it
++    std::vector<float> px((size_t)W * H * 4);
++    const float step = (float)b.w / kW * 2 / (float)f, x0 = (float)b.w / kW * kAtX, y0 = (float)b.h / kH * kAtY;
++    for (u32 y = 0; y < H; y++)
++        for (u32 x = 0; x < W; x++) {
++            const float l = x0 + (float)x * step, t = y0 + (float)y * step, r = l + step, m = t + step;
++            float s[4] = {}, n = 0;
++            for (int v = (int)t; v < (int)std::ceil(m - 1e-4f); v++)
++                for (int u = (int)l; u < (int)std::ceil(r - 1e-4f); u++) {
++                    const float k = (std::min((float)u + 1, r) - std::max((float)u, l)) * (std::min((float)v + 1, m) - std::max((float)v, t));
++                    n += k;
++                    if (u >= (int)b.w || v >= (int)b.h) continue;
++                    const u32 p = b.px[(size_t)v * b.w + u], q = w.px[(size_t)v * b.w + u];
++                    float a = 0;
++                    for (int c = 0; c < 3; c++) {
++                        const float on_black = (float)(p >> (8 * c) & 255) / 255, on_white = (float)(q >> (8 * c) & 255) / 255;
++                        s[c] += on_black * k;
++                        a = std::max(a, 1 - std::max(0.0f, on_white - on_black));
++                    }
++                    s[3] += (a < 0.02f ? 0 : a) * k;
++                }
++            for (int c = 0; c < 4; c++) px[((size_t)y * W + x) * 4 + c] = n > 0 ? s[c] / n : 0;
++        }
++    const double same = alike(px, f, j.look);
++    if (trace()) LOG("[portraits] %d: %ux%u, %.3f like its icon\n", j.index, b.w, b.h, same);
++    auto img = std::make_shared<texpack::Image>();
++    img->w = kIconW * f;
++    img->h = kIconH * f;
++    img->ul = j.ul;
++    img->always = true;
++    img->px.assign((size_t)img->w * img->h, 0);
++    std::vector<u32> rows((size_t)img->w * img->h);
++    for (u32 y = 0; y < H; y++)
++        for (u32 x = 0; x < W; x++) {
++            if (x >= W - f || y >= H - f) continue;
++            const float *p = &px[((size_t)y * W + x) * 4];
++            u32 o = (u32)std::lround(std::min(p[3], 1.0f) * 255) << 24;
++            if (p[3] > 0)
++                for (int c = 0; c < 3; c++) o |= (u32)std::lround(std::min(p[c] / p[3], 1.0f) * 255) << (8 * c);
++            rows[(size_t)y * img->w + x] = o;
++        }
++    // see-through texels take the colour of the ones beside them, so that a smooth edge is not drawn darker
++    for (int pass = 0; pass < 4; pass++) {
++        const std::vector<u32> was = rows;
++        for (u32 y = 0; y < H; y++)
++            for (u32 x = 0; x < W; x++) {
++                u32 &o = rows[(size_t)y * img->w + x];
++                if (o) continue;
++                u32 s[3] = {}, n = 0;
++                for (int d = 0; d < 9; d++) {
++                    const int u = (int)x + d % 3 - 1, v = (int)y + d / 3 - 1;
++                    if (u < 0 || v < 0 || u >= (int)W || v >= (int)H) continue;
++                    if (const u32 q = was[(size_t)v * img->w + u]) n++, s[0] += q & 255, s[1] += q >> 8 & 255, s[2] += q >> 16 & 255;
++                }
++                if (n) o = s[0] / n | s[1] / n << 8 | s[2] / n << 16;
++            }
++    }
++    for (u32 y = 0; y < img->h; y++) memcpy(&img->px[(size_t)(img->h - 1 - y) * img->w], &rows[(size_t)y * img->w], (size_t)img->w * 4);
++    if (const char *d = getenv("RECOMP_PORTRAITS_OUT")) {
++        auto put = [&](const char *n, const std::vector<u8> &b) {
++            std::ofstream(std::string(d) + n, std::ios::binary).write((const char *)b.data(), (std::streamsize)b.size());
++        };
++        char n[64];
++        snprintf(n, sizeof n, "/p%04d_%d.png", j.index, (int)std::lround(same * 1000));
++        put(n, texpack::png(rows.data(), img->w, W, H));
++        snprintf(n, sizeof n, "/i%04d.png", j.index);
++        put(n, texpack::png(j.look.data(), kShownW, kShownW, kShownH));
++    }
++    if (same < kAlike && !modchars::own_icon(j.hash)) return false;  // (a mod's character has no icon of its own to look like)
++    // the file: written beside, then given its name
++    std::string file;
++    if (const auto png = texpack::png(rows.data(), img->w, img->w, img->h); !png.empty()) {
++        char n[96];
++        snprintf(n, sizeof n, "/%016llx_%s_%ux.png", (unsigned long long)j.hash, state_.c_str(), f);
++        const std::string to = dir + n, part = to + ".part";
++        std::error_code ec;
++        fs::create_directories(fs::path(dir), ec);
++        std::ofstream o{fs::path(part), std::ios::binary};
++        o.write((const char *)png.data(), (std::streamsize)png.size());
++        o.close();
++        if (o) fs::rename(fs::path(part), fs::path(to), ec);
++        if (o && !ec) file = to;
++        else fs::remove(fs::path(part), ec);
++    }
++    img->id = texpack::new_image_id();
++    std::lock_guard<std::mutex> l(mu);
++    Icon &i = icons[j.hash];
++    if (!file.empty()) {
++        if (i.file.empty()) made_++;
++        else if (i.file != file) {  // (a smaller one from before)
++            std::error_code ec;
++            fs::remove(fs::path(i.file), ec);
++        }
++        i.file = file;
++        i.ul = j.ul;
++    }
++    if (auto job = i.job.lock(); job && job->state == 0) {
++        job->img = img;
++        job->state = 1;
++    }
++    return true;
++}
++void worker() {
++    platform::set_thread_name("portraits");
++    for (;;) {
++        Finish j;
++        {
++            std::unique_lock<std::mutex> l(qm);
++            qcv.wait(l, [] { return !queue.empty(); });
++            j = std::move(queue.front());
++            queue.pop_front();
++        }
++        const bool good = finish(j);
++        std::lock_guard<std::mutex> l(mu);
++        Icon &i = icons[j.hash];
++        i.busy = false;
++        if (!good) i.index = -2;  // (not alike: the icon stays, for as long as the game runs)
++    }
++}
++void post(Finish &&j) {
++    std::lock_guard<std::mutex> l(qm);
++    if (!worker_on) {
++        worker_on = true;
++        std::thread(worker).detach();
++    }
++    queue.push_back(std::move(j));
++    qcv.notify_one();
++}
++
++// ---- taking one (the game's thread that updates the menu pages)
++u32 call(CPU *c, u32 fn, std::initializer_list<u32> r, std::initializer_list<u32> stack = {}) {
++    u32 a[4] = {};
++    std::copy(r.begin(), r.end(), a);
++    const u32 sp = c->r[13];
++    c->r[13] = sp - 0x40 & ~7u;
++    u32 at = c->r[13];
++    for (u32 v : stack) w32(at, v), at += 4;
++    const u32 v = rt_guest_call(c, fn, a[0], a[1], a[2], a[3]);
++    c->r[13] = sp;
++    return v;
++}
++
++struct {
++    u32 mem = 0;        // our photographer, and after it the camera
++    u32 ctx = 0;        // the menu it was made for (0: none)
++    int stage = 0;      // 0 nothing, 1 loading, 2 being taken, 3 being copied, 4 given up: textures to free
++    u64 hash = 0;
++    int index = 0;
++    u32 row = 0, ul = 2, k = 2;  // (k: the texture's size, in halves of the camera's)
++    u32 tex[2] = {}, shot[2] = {};
++    std::shared_ptr<gpu::Capture> cap[2];
++    int frames = 0;
++    u64 at = 0;  // (g_frame as frames last counted)
++    u32 page = 0;
++    int calm = 0;       // updates since the page last changed
++    int closing = 0;
++    int rest = 0;
++} now;
++constexpr int kCalm = 40;        // updates a page gets to open
++constexpr int kMostFrames = 400;
++
++bool usable(u32 ctx) {
++    const u32 p = r32(ctx + kPhotographer), t = r32(kLookTables);
++    if (!p || !r32(ctx + kCameras) || r32(kBattle) || !t || !r32(t + 0x74)) return false;
++    for (u32 o = 0x7c; o <= 0xac; o += 8)
++        if (!r32(t + o)) return false;
++    const u8 s = r8(p + kState);
++    return (s == kIdle || s == 0) && !r32(p + kWanted);
++}
++
++void drop_textures(CPU *c) {
++    for (u32 &t : now.tex)
++        if (t) {
++            call(c, kNoTexture, {t});
++            call(c, kFree, {t});
++            t = 0;
++        }
++}
++void forget_shots(CPU *c) {
++    for (u32 &s : now.shot)
++        if (s) call(c, kForget, {s}), s = 0;
++}
++void give_up(CPU *c, const char *why, bool again = false) {
++    if (trace()) LOG("[portraits] %d: given up in stage %d, %s\n", now.index, now.stage, why);
++    if (again) {
++        std::lock_guard<std::mutex> l(mu);
++        icons[now.hash].tries--;
++    }
++    forget_shots(c);
++    if (now.stage == 1 || now.stage == 2) call(c, kUnload, {now.mem + kModel});
++    now.cap[0] = now.cap[1] = nullptr;
++    // (the GPU may still be drawing into the textures: freed a few updates on, as the game does it)
++    now.stage = now.tex[0] || now.tex[1] ? 4 : 0;
++    now.frames = 0;
++    now.rest = 10;
++}
++
++// which icons these are: the game keeps the files of what a page shows, by the CRC of their names
++void identify() {  // (mu held)
++    static std::unordered_map<u32, int> names;
++    if (names.empty())
++        for (int i = 0; i < 0x440; i++) {
++            char n[48];
++            snprintf(n, sizeof n, "ui/picture/char_icon_%04d.jtex", i);
++            names[modfs::crc32(n, strlen(n))] = i;
++        }
++    const u32 m = r32(kFiles);
++    if (!m) return;
++    for (u32 b = 0; b < 32; b++)
++        for (u32 e = r32(m + 0x10 + b * 8), n = 0; e && n < 4096; e = r32(e + 4), n++) {
++            const u32 o = r32(e + 8);
++            const auto it = o ? names.find(r32(o + 8)) : names.end();
++            if (it == names.end() || !r8(o + 0x97)) continue;
++            const u32 d = r32(o + 0x8c);
++            if (!kernel::guest_readable(d, kHeader + kIconBytes) || memcmp(gptr(d), "jIMG", 4) || r32(d + 8) != (kIconH << 16 | kIconW)) continue;
++            const auto i = icons.find(texpack::hash_new(gptr(d + kHeader), kIconBytes));
++            if (i == icons.end() || i->second.index != -1) continue;
++            char n2[32];
++            snprintf(n2, sizeof n2, "char_icon_%04d.jtex", it->second);
++            i->second.index = mods::brings(n2) ? -2 : it->second;
++        }
++}
++
++// the next icon to do: the one asked for last that is still shown
++bool choose() {
++    std::lock_guard<std::mutex> l(mu);
++    const u32 ul = wanted_ul();
++    bool unknown = false;
++    auto next = [&] {
++        Icon *best = nullptr;
++        for (auto &[h, i] : icons) {
++            if (auto j = i.file.empty() ? nullptr : i.job.lock(); j && j->state == 2) {  // (its file is damaged: a new one)
++                i.file.clear(), i.ul = 0, made_--;
++                j->state = 0;
++            }
++            if ((!on_ && !modchars::own_icon(h)) || i.busy || i.index == -2 || i.ul >= ul || i.tries >= 2) continue;
++            if (i.job.expired() || i.look.empty()) continue;
++            if (i.index == -1) unknown |= i.looks++ < 40;
++            else if (!best || (i.file.empty() != best->file.empty() ? i.file.empty() : i.asked < best->asked)) best = &i, now.hash = h, now.index = i.index;
++        }
++        return best;
++    };
++    Icon *i = next();
++    if (unknown) identify(), i = next();
++    if (!i) return false;
++    i->tries++;
++    now.ul = ul;
++    return true;
++}
++
++void start(CPU *c, u32 ctx) {
++    const u32 data = call(c, kData, {});
++    if (!data || (u32)now.index >= r32(data + kRowCount)) return;
++    now.row = r32(data + kRows) + (u32)now.index * kRowSize;
++    const u32 look = r32(now.row + kRowLook);
++    if (!look) return;
++    if (!now.mem) now.mem = mem::hle_alloc(kSize + kCameraSize + 0x40);
++    if (!now.mem) return;
++    if (now.ctx != ctx) {
++        memset(gptr(now.mem), 0, kSize);
++        const u32 p = r32(ctx + kPhotographer);
++        call(c, kMake, {now.mem, ctx + kPictureCache, r32(p + 8), r32(ctx + kCameras)}, {r32(p)});
++        now.ctx = ctx;
++    }
++    // (the row's pose byte is the character's own stance; the icons show the plain one)
++    const u16 pose = r16(now.row + kRowPose);
++    w16(now.row + kRowPose, 0);
++    call(c, kLoadModel, {now.mem + kModel, look, ~0u, ~0u}, {1});
++    w16(now.row + kRowPose, pose);
++    w8(now.mem + kState, (u8)kLoad);
++    now.stage = 1;
++    now.frames = 0;
++    if (trace()) LOG("[portraits] %d: look %08x\n", now.index, look);
++}
++
++bool shoot(CPU *c) {
++    const u32 ch = r32(now.mem + kCharacter);
++    if (!ch) return false;
++    const u32 cam = call(c, kFindCamera, {r32(now.mem + 0xc), kCameraName, r32(call(c, kFlags, {ch}) + 0x1c)});
++    if (!cam) return false;
++    const u32 mine = now.mem + kSize + 4 & ~7u;
++    memcpy(gptr(mine), gptr(cam), kCameraSize);
++    now.k = gpu::capture_possible() && gpu::scale() > 1 ? 2 : 3;
++    const u32 scene = r16(ch + 0x146) == 0x202 ? r32(ch + 0x148) : 0, heap = r32(now.mem);
++    for (int i = 0; i < 2; i++) {
++        const u32 t = now.tex[i] = call(c, kAlloc, {kTextureSize, heap});
++        if (!t) return false;
++        call(c, kTexture, {t, 1, 5, kW / 2 * now.k}, {kH / 2 * now.k, 0, 0, r32(kLod)});
++        if (!r32(t + kPixels)) return false;
++        const float bg = (float)i;
++        for (u32 a = kCameraBack; a < kCameraBack + 0x30; a += 4) memcpy(gptr(mine + a), &bg, 4);
++        now.shot[i] = call(c, kTake, {t, 0, scene, mine}, {0});
++        if (!now.shot[i]) return false;
++    }
++    now.stage = 2;
++    now.frames = 0;
++    return true;
++}
++
++Shot read_shot(int i) {
++    Shot s;
++    if (auto &cap = now.cap[i]) {
++        s.w = cap->pw, s.h = cap->ph;
++        s.px = std::move(cap->px);
++        return s;
++    }
++    s.w = kW / 2 * now.k, s.h = kH / 2 * now.k;
++    std::vector<u32> px((size_t)s.w * s.h);
++    s.px.resize(px.size());
++    gpu::texture_decode(gptr(r32(now.tex[i] + kPixels)), s.w, s.h, 4, px.data());
++    for (u32 y = 0; y < s.h; y++) memcpy(&s.px[(size_t)y * s.w], &px[(size_t)(s.h - 1 - y) * s.w], (size_t)s.w * 4);
++    return s;
++}
++
++void unmake(CPU *c) {
++    if (!now.ctx) return;
++    call(c, kUnmake, {now.mem});
++    now.ctx = 0;
++}
++
++void hook(CPU *c) {
++    const u32 ctx = c->r[0];
++    if (!ctx) return;
++    if (now.ctx && now.ctx != ctx) {  // (two menus at once: the other one's turn. One whose menu is gone went with it)
++        if (++now.closing > 120) now = {.mem = now.mem};
++        return;
++    }
++    if (now.ctx) now.closing = 0;
++    if (r8(ctx + kClosing)) {
++        if (!now.ctx) return;
++        if (now.stage && now.stage != 4) give_up(c, "the menu closes", true);
++        if (now.stage == 4 && now.frames++ < 1) return;
++        drop_textures(c);
++        now.stage = 0;
++        unmake(c);
++        return;
++    }
++    const u32 depth = r32(ctx + kDepth), page = depth && depth < 8 ? r32(ctx + kPages + depth * 24 + 4) ^ depth << 28 : 0;
++    if (page != now.page) {
++        now.page = page, now.calm = 0;
++        if (trace()) LOG("[portraits] page %08x, %susable\n", page, usable(ctx) ? "" : "not ");
++    }
++    now.calm++;
++    if (now.stage == 4) {
++        if (g_frame != now.at && (now.at = g_frame, now.frames++ >= 3)) drop_textures(c), now.stage = 0;
++        return;
++    }
++    const bool on = on_ || modchars::own_icons();
++    if (now.stage && (!on || now.calm < kCalm || (now.stage < 3 && !usable(ctx)))) return give_up(c, "the game is busy", true);
++    switch (now.stage) {
++    case 0:
++        if (now.rest) now.rest--;
++        else if (on && now.calm >= kCalm && page && usable(ctx) && choose()) start(c, ctx);
++        break;
++    case 1: {
++        const u16 pose = r16(now.row + kRowPose);
++        w16(now.row + kRowPose, 0);
++        call(c, kStep, {now.mem});
++        w16(now.row + kRowPose, pose);
++        if (r8(now.mem + kState) != kShoot) {
++            if (++now.frames > kMostFrames) give_up(c, "it does not load");
++        } else if (!shoot(c)) {
++            give_up(c, "no picture");
++        }
++        break;
++    }
++    case 2: {
++        if (++now.frames > kMostFrames) return give_up(c, "it is not taken");
++        for (u32 s : now.shot)
++            if (s && !call(c, kTaken, {s})) return;
++        forget_shots(c);
++        call(c, kUnload, {now.mem + kModel});
++        for (int i = 0; i < 2; i++) {
++            auto cap = std::make_shared<gpu::Capture>();
++            cap->paddr = mem::vaddr_to_paddr(r32(now.tex[i] + kPixels));
++            cap->w = kW / 2 * now.k, cap->h = kH / 2 * now.k, cap->fmt = 4;
++            now.cap[i] = gpu::capture(cap) ? cap : nullptr;
++        }
++        now.stage = 3;
++        now.frames = 0;
++        break;
++    }
++    case 3: {
++        if (g_frame != now.at) now.at = g_frame, now.frames++;  // (pictures, not updates: fast forward runs several for one)
++        bool wait = !now.cap[0] && now.frames < 6;  // (into guest memory a frame or two later)
++        for (auto &cap : now.cap) {
++            if (!cap) continue;
++            if (cap->state == 0) wait = true;
++            if (cap->state == 2) now.cap[0] = now.cap[1] = nullptr, wait = true;
++            if (!now.cap[0]) break;
++        }
++        if (wait && now.frames < 60) return;
++        if (wait) return give_up(c, "it cannot be read");
++        Finish j;
++        j.hash = now.hash;
++        j.index = now.index;
++        j.black = read_shot(0);
++        j.white = read_shot(1);
++        j.ul = j.black.w >= kW * 3 ? now.ul : 2;
++        {
++            std::lock_guard<std::mutex> l(mu);
++            Icon &i = icons[now.hash];
++            j.look = i.look;
++            i.busy = true;
++        }
++        now.cap[0] = now.cap[1] = nullptr;
++        drop_textures(c);
++        post(std::move(j));
++        now.stage = 0;
++        now.rest = 1;
++        break;
++    }
++    }
++}
++
++}  // namespace
++
++bool configured() { return configured_; }
++int count() { return made_; }
++
++void set_on(bool on) {
++    if (!configured_ || on_.exchange(on) == on) return;
++    texpack::look_again();
++}
++
++void install(u32 menu) {
++    if (configured_) return;
++    configured_ = true;
++    on_ = g_settings.portraits;
++    rt_add_dispatch_hook(menu, hook);
++    texpack::made = asked;
++}
++
++}  // namespace portraits
+diff --git a/runtime/portraits.h b/runtime/portraits.h
+new file mode 100644
+index 0000000..d1969fa
+--- /dev/null
++++ b/runtime/portraits.h
+@@ -0,0 +1,19 @@
++// Sharp character icons, for games whose profile has an "extra portraits" line. The game's icons (Character List, teams,
++// fusions, moves, battle radar) are small pictures its makers took of the 3D models. The game still has that camera and
++// the function that takes such a picture, so while a menu shows icons it takes them again, large, one after the other,
++// and each is shown in place of the icon it was made for. They are kept in <saves>/portraits/<title id> (made on the
++// player's own machine, from the player's own game).
++//
++// An icon stays as it is when a mod or a texture pack has a picture for it, when the new picture does not look like it
++// (another pose, a changed model), or when anything goes wrong.
++#pragma once
++#include "rt.h"
++
++namespace portraits {
++
++void install(u32 menu);  // the update of the game's menu pages (the profile's "extra portraits" line)
++bool configured();
++void set_on(bool on);    // the player's setting (g_settings.portraits)
++int count();             // pictures there are
++
++}  // namespace portraits

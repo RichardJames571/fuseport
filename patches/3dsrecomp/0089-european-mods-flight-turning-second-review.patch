@@ -1,0 +1,1357 @@
+diff --git a/runtime/cloud.cpp b/runtime/cloud.cpp
+index b9440a9..689cb7a 100644
+--- a/runtime/cloud.cpp
++++ b/runtime/cloud.cpp
+@@ -16,6 +16,7 @@
+ // RECOMP_CLOUD=<connection> (tests): that bucket, nothing stored; RECOMP_CLOUD_DEVICE=<name>: another device's
+ // name and slot; RECOMP_CLOUD_EVERY=<s>: uploads that often at most.
+ #include "cloud.h"
++#include "lang.h"
+ 
+ #include "cloud_http.h"
+ #include "loader.h"
+@@ -23,6 +24,7 @@
+ #include "platform.h"
+ #include "rt.h"
+ #include "s3.h"
++#include "savecopy.h"
+ 
+ #include <fcntl.h>
+ #include <sys/stat.h>
+@@ -124,15 +126,15 @@ static bool parse_conn(std::string s, Conn *c, std::string *why) {
+     std::string scheme = "https";
+     if (!s.compare(0, 5, "s3://")) s = s.substr(5);
+     else if (!s.compare(0, 10, "s3+http://")) s = s.substr(10), scheme = "http";  // (a server on the local network)
+-    else { *why = "it should start with s3://"; return false; }
++    else { *why = lang::tr("it should start with s3://"); return false; }
+     size_t at = s.rfind('@'), colon = s.find(':');
+     if (at == std::string::npos || colon == std::string::npos || colon > at) {
+-        *why = "it should be s3://<key ID>:<application key>@<endpoint>/<bucket>";
++        *why = lang::tr("it should be s3://<key ID>:<application key>@<endpoint>/<bucket>");
+         return false;
+     }
+     std::string where = s.substr(at + 1);
+     size_t slash = where.find('/');
+-    if (slash == std::string::npos || slash + 1 >= where.size()) { *why = "the bucket's name is missing after the endpoint"; return false; }
++    if (slash == std::string::npos || slash + 1 >= where.size()) { *why = lang::tr("the bucket's name is missing after the endpoint"); return false; }
+     parse_endpoint(scheme + "://" + where.substr(0, slash), c);
+     std::string path = where.substr(slash + 1);
+     while (!path.empty() && path.back() == '/') path.pop_back();
+@@ -141,7 +143,7 @@ static bool parse_conn(std::string s, Conn *c, std::string *why) {
+     c->prefix = s2 == std::string::npos ? "" : path.substr(s2 + 1);
+     c->key_id = pct_decode(s.substr(0, colon));
+     c->secret = pct_decode(s.substr(colon + 1, at - colon - 1));
+-    if (c->host.empty() || c->bucket.empty() || c->key_id.empty() || c->secret.empty()) { *why = "a part of it is empty"; return false; }
++    if (c->host.empty() || c->bucket.empty() || c->key_id.empty() || c->secret.empty()) { *why = lang::tr("a part of it is empty"); return false; }
+     return true;
+ }
+ 
+@@ -211,9 +213,9 @@ static Resp request(const Conn &c, const std::string &method, const std::string
+     Resp r = http_send(method, url, h, body, timeout, progress);
+     if (r.error.empty() && r.status / 100 != 2) {
+         std::string code = s3::xml_one(r.body, "Code"), msg = s3::xml_one(r.body, "Message");
+-        r.error = code.empty() ? "the server answered " + std::to_string(r.status) : code + (msg.empty() ? "" : ": " + msg);
+-        if (r.status == 403 && code.empty()) r.error = "access denied (403): check the key and its bucket";
+-        if (r.status == 404 && method == "GET" && key.empty()) r.error = "there is no bucket named " + c.bucket;
++        r.error = code.empty() ? lang::fmt("the server answered %d", (int)r.status) : code + (msg.empty() ? "" : ": " + msg);
++        if (r.status == 403 && code.empty()) r.error = lang::tr("access denied (403): check the key and its bucket");
++        if (r.status == 404 && method == "GET" && key.empty()) r.error = lang::fmt("there is no bucket named %s", c.bucket.c_str());
+     }
+     return r;
+ }
+@@ -300,7 +302,7 @@ static bool snapshot(Snap *s, std::string *why) {
+     bool ok = true;
+     std::string data;
+     for (auto &e : entries) {
+-        if (!e.dir && !read_file(e.path, &data)) { *why = "could not read " + e.path.string() + ": " + strerror(errno); ok = false; break; }
++        if (!e.dir && !read_file(e.path, &data)) { *why = lang::fmt("could not read %s: %s", e.path.string().c_str(), strerror(errno)); ok = false; break; }
+         tar_add(s->tar, e.name, e.dir ? "" : data, e.dir);
+     }
+     save_unlock();
+@@ -320,14 +322,14 @@ static bool tar_list(const std::string &t, std::vector<TarEntry> *out, std::stri
+         if (zero) return true;
+         unsigned sum = 0;
+         for (int i = 0; i < 512; i++) sum += i >= 148 && i < 156 ? ' ' : h[i];
+-        if (strtoul(std::string((const char *)h + 148, 8).c_str(), nullptr, 8) != sum) { *why = "the save is damaged (a bad tar header)"; return false; }
++        if (strtoul(std::string((const char *)h + 148, 8).c_str(), nullptr, 8) != sum) { *why = lang::tr("the save is damaged (a bad tar header)"); return false; }
+         size_t size = strtoull(std::string((const char *)h + 124, 12).c_str(), nullptr, 8);
+         std::string name((const char *)h, strnlen((const char *)h, 100)), prefix((const char *)h + 345, strnlen((const char *)h + 345, 155));
+         if (!prefix.empty()) name = prefix + "/" + name;
+         char type = (char)h[156];
+         bool dir = type == '5';
+         while (!name.empty() && name.back() == '/') name.pop_back();
+-        if (at + 512 + size > t.size()) { *why = "the save is damaged (cut short)"; return false; }
++        if (at + 512 + size > t.size()) { *why = lang::tr("the save is damaged (cut short)"); return false; }
+         bool safe = !name.empty() && name[0] != '/' && name.find('\\') == std::string::npos && name.find('\0') == std::string::npos &&
+                     is_part(name.substr(0, name.find('/')));
+         for (size_t b = 0; safe && b <= name.size();) {
+@@ -337,7 +339,7 @@ static bool tar_list(const std::string &t, std::vector<TarEntry> *out, std::stri
+             safe = !part.empty() && part != "." && part != "..";
+             b = e + 1;
+         }
+-        if (!safe || (type != '0' && type != '\0' && !dir)) { *why = "the save has an entry this doesn't take: " + name; return false; }
++        if (!safe || (type != '0' && type != '\0' && !dir)) { *why = lang::fmt("the save has an entry this doesn't take: %s", name.c_str()); return false; }
+         out->push_back({name, dir, at + 512, size});
+         at += 512 + (size + 511) / 512 * 512;
+     }
+@@ -355,7 +357,7 @@ static bool tar_extract(const std::string &t, const fs::path &dst, std::string *
+         FILE *f = fopen(p.string().c_str(), "wb");
+         bool ok = f && fwrite(t.data() + e.off, 1, e.size, f) == e.size && !fflush(f) && !fsync(fileno(f));
+         if (f) ok = !fclose(f) && ok;
+-        if (!ok) { *why = "could not write " + p.string() + ": " + strerror(errno); return false; }
++        if (!ok) { *why = lang::fmt("could not write %s: %s", p.string().c_str(), strerror(errno)); return false; }
+     }
+     return true;
+ }
+@@ -430,7 +432,7 @@ static bool download(const Conn &c, const Slot &s, std::string *tar, std::string
+     Resp r = request(c, "GET", s.key, {}, "", {}, 30, p);
+     if (!r.error.empty()) { *why = r.error; return false; }
+     *tar = std::move(r.body);
+-    if (s3::sha256_hex(*tar) != s.hash) { *why = "the save is damaged (its checksum doesn't match)"; return false; }
++    if (s3::sha256_hex(*tar) != s.hash) { *why = lang::tr("the save is damaged (its checksum doesn't match)"); return false; }
+     std::vector<TarEntry> list;
+     return tar_list(*tar, &list, why);
+ }
+@@ -485,7 +487,7 @@ static void upload(const Snap &s) {
+     {
+         std::lock_guard<std::mutex> l(g_lock);
+         g_view.busy = true, g_view.progress = 0;
+-        status("Uploading the save (" + kb(s.tar.size()) + ")");
++        status(lang::fmt("Uploading the save (%s)", kb(s.tar.size()).c_str()));
+     }
+     time_t saved = local_saved(s);
+     s3::Headers meta = {{"x-amz-meta-nx-device", s3::encode(device_name())},
+@@ -499,13 +501,13 @@ static void upload(const Snap &s) {
+     std::lock_guard<std::mutex> l(g_lock);
+     g_view.busy = false, g_view.progress = -1;
+     if (!r.error.empty()) {
+-        status("Upload failed: " + r.error + " (trying again in 2 minutes)", true);
++        status(lang::fmt("Upload failed: %s (trying again in 2 minutes)", r.error.c_str()), true);
+         if (s.root == g_game_now.root) g_dirty = true, g_dirty_at = mono() + 120 - 30;
+         return;
+     }
+     state_write(s.root, {s.hash, saved});
+     g_uploaded_at = mono();
+-    status("Uploaded at " + fmt_time(time(nullptr), "%H:%M") + " (" + kb(s.tar.size()) + ")");
++    status(lang::fmt("Uploaded at %s (%s)", fmt_time(time(nullptr), "%H:%M").c_str(), kb(s.tar.size()).c_str()));
+     if (s.root != g_game_now.root) return;
+     std::vector<Slot> slots = g_slots;  // (this device's slot, as it is now)
+     std::string me = device_id();
+@@ -526,7 +528,7 @@ static Snap snap_of(const Game &g) {
+ static void upload_current(const Game &g, bool force) {
+     Snap s = snap_of(g);
+     std::string why;
+-    if (!snapshot(&s, &why)) { std::lock_guard<std::mutex> l(g_lock); status("Upload failed: " + why, true); return; }
++    if (!snapshot(&s, &why)) { std::lock_guard<std::mutex> l(g_lock); status(lang::fmt("Upload failed: %s", why.c_str()), true); return; }
+     if (!s.any || (!force && state_read(s.root).hash == s.hash)) {
+         LOG("[cloud] the save is as last synced: not uploaded\n");
+         return;
+@@ -627,7 +629,7 @@ void cloud_boot() {
+     std::vector<Slot> slots;
+     if (!list_slots(c, g.key, &slots, &why)) {
+         std::lock_guard<std::mutex> l(g_lock);
+-        status("Couldn't check the cloud saves: " + why, true);
++        status(lang::fmt("Couldn't check the cloud saves: %s", why.c_str()), true);
+         return;
+     }
+     const Slot *best = nullptr, *other = nullptr;
+@@ -637,6 +639,7 @@ void cloud_boot() {
+         else if (!other) other = &s;
+     }
+     std::string note;
++    bool used = false;  // (the save from the bucket is now the one here)
+     if (best) {
+         std::string what = "the save from " + best->device + " (" + fmt_time(best->saved) + ")";
+         LOG("[cloud] downloading %s\n", what.c_str());
+@@ -651,7 +654,7 @@ void cloud_boot() {
+             for (char &ch : device)
+                 if (strchr("/\\:*?\"<>|", ch)) ch = '-';
+             if (ok && local.any && !save_backup_now(" before the save from " + device))
+-                ok = false, why = "couldn't back up the save here first";
++                ok = false, why = lang::tr("couldn't back up the save here first");
+             if (ok) {
+                 for (const char *part : kParts) {
+                     fs::remove_all(fs::path(g.root) / part, ec);
+@@ -659,22 +662,22 @@ void cloud_boot() {
+                 }
+                 state_write(g.root, {best->hash, best->saved});
+                 local.hash = best->hash, local.any = true;
+-                note = "Using " + what;
++                note = lang::fmt("Using the save from %s (%s)", best->device.c_str(), fmt_time(best->saved).c_str()), used = true;
+             }
+             fs::remove_all(in, ec);
+         }
+-        if (!ok) note = "Couldn't use " + what + ": " + why;
++        if (!ok) note = lang::fmt("Couldn't use the save from %s (%s): %s", best->device.c_str(), fmt_time(best->saved).c_str(), why.c_str());
+     } else if (other)
+-        note = "The save from " + other->device + " (" + fmt_time(other->saved) + ") is from other game files (another "
+-               "version of the game): not used";
++        note = lang::fmt("The save from %s (%s) is from other game files (another version of the game): not used",
++                         other->device.c_str(), fmt_time(other->saved).c_str());
+     bool up = local.any;  // (unless the bucket has it already: this device's upload, or the save just used)
+-    if (best && note.compare(0, 6, "Using ") == 0) mine = best->saved;
++    if (used) mine = best->saved;
+     for (auto &s : slots) if (s.hash == local.hash && s.saved >= mine) up = false;
+     {
+         std::lock_guard<std::mutex> l(g_lock);
+         publish_slots(slots, g, local.hash);
+-        if (!note.empty()) status(note, note.compare(0, 6, "Using ") != 0);
+-        else if (!up) status("Up to date (" + fmt_time(time(nullptr), "%H:%M") + ")");
++        if (!note.empty()) status(note, !used);
++        else if (!up) status(lang::fmt("Up to date (%s)", fmt_time(time(nullptr), "%H:%M").c_str()));
+     }
+     if (up) enqueue([g] { upload_current(g, true); });  // (a save here that the bucket doesn't have)
+ }
+@@ -706,7 +709,8 @@ void cloud_quit() {
+         if (snapshot(&s, &why) && s.any && state_read(s.root).hash != s.hash) enqueue([s] { upload(s); });
+     }
+     std::unique_lock<std::mutex> l(g_lock);
+-    g_idle.wait_for(l, std::chrono::seconds(20), [] { return g_jobs.empty() && !g_working; });
++    // (the save was replaced and is locked until the restart: an upload that was about to read it would wait for ever)
++    g_idle.wait_for(l, std::chrono::seconds(savecopy::on_hold() ? 2 : 20), [] { return g_jobs.empty() && !g_working; });
+ }
+ void cloud_restored() {
+     if (mods::own_save()) return;
+@@ -745,7 +749,7 @@ static void refresh_job(bool upload_missing) {
+     {
+         std::lock_guard<std::mutex> l(g_lock);
+         g = g_game_now;
+-        if (!g.key.empty()) status("Checking the cloud saves");
++        if (!g.key.empty()) status(lang::tr("Checking the cloud saves"));
+     }
+     if (g.key.empty() || !conn(&c)) return;
+     Snap local = snap_of(g);
+@@ -756,9 +760,9 @@ static void refresh_job(bool upload_missing) {
+     for (auto &s : slots) if (s.hash == local.hash && s.saved >= local_saved(local)) up = false;
+     {
+         std::lock_guard<std::mutex> l(g_lock);
+-        if (!ok) { status("Couldn't check the cloud saves: " + why, true); return; }
++        if (!ok) { status(lang::fmt("Couldn't check the cloud saves: %s", why.c_str()), true); return; }
+         publish_slots(slots, g, local.hash);
+-        status("Checked at " + fmt_time(time(nullptr), "%H:%M"));
++        status(lang::fmt("Checked at %s", fmt_time(time(nullptr), "%H:%M").c_str()));
+     }
+     if (up) upload(local);
+ }
+@@ -767,7 +771,7 @@ bool cloud_connect(const std::string &connection, std::string *why) {
+     if (!parse_conn(connection, &c, why)) return false;
+     std::error_code ec;
+     fs::create_directories(g_save_base, ec);
+-    if (!secret_set(c.key_id, c.secret)) { *why = "couldn't store the key on this device"; return false; }
++    if (!secret_set(c.key_id, c.secret)) { *why = lang::tr("couldn't store the key on this device"); return false; }
+     secret_forget();
+     {
+         std::lock_guard<std::mutex> l(g_cfg_mx);
+@@ -820,7 +824,7 @@ void cloud_fetch(const std::string &key) {
+             g = g_game_now;
+             for (auto &x : g_slots) if (x.key == key) s = x;
+             g_view.busy = true, g_view.progress = 0;
+-            status("Downloading the save from " + s.device);
++            status(lang::fmt("Downloading the save from %s", s.device.c_str()));
+         }
+         std::string tar, why;
+         bool ok = !s.key.empty() && conn(&c) && download(c, s, &tar, &why, [](double p) {
+@@ -837,8 +841,8 @@ void cloud_fetch(const std::string &key) {
+         }
+         std::lock_guard<std::mutex> l(g_lock);
+         g_view.busy = false, g_view.progress = -1;
+-        if (!ok) { status("Download failed: " + (why.empty() ? std::string("the save is gone") : why), true); return; }
+-        status("Downloaded the save from " + s.device);
++        if (!ok) { status(lang::fmt("Download failed: %s", why.empty() ? lang::tr("the save is gone") : why.c_str()), true); return; }
++        status(lang::fmt("Downloaded the save from %s", s.device.c_str()));
+         g_view.fetched = dst.string();
+     });
+ }
+diff --git a/runtime/cloud_curl.cpp b/runtime/cloud_curl.cpp
+index f71e1f2..ac1a30f 100644
+--- a/runtime/cloud_curl.cpp
++++ b/runtime/cloud_curl.cpp
+@@ -7,6 +7,7 @@
+ #include <mutex>
+ 
+ #include "cloud_http.h"
++#include "lang.h"
+ 
+ namespace {
+ struct Xfer {
+@@ -59,7 +60,7 @@ CloudResp cloud_http_send(const std::string &method, const std::string &url, con
+     CloudResp out;
+     CURL *c = curl_easy_init();
+     if (!c) {
+-        out.error = "cannot start a request (libcurl)";
++        out.error = lang::tr("cannot start a request (libcurl)");
+         return out;
+     }
+     Xfer x{&body, 0, &out, &progress, method == "PUT"};
+diff --git a/runtime/cloud_win32.cpp b/runtime/cloud_win32.cpp
+index b6d5d02..ec9db80 100644
+--- a/runtime/cloud_win32.cpp
++++ b/runtime/cloud_win32.cpp
+@@ -1,11 +1,12 @@
+ // runtime/cloud_http.h on Windows: cloud saves are not available yet (no HTTPS client is linked).
+ #ifdef _WIN32
+ #include "cloud_http.h"
++#include "lang.h"
+ 
+ CloudResp cloud_http_send(const std::string &, const std::string &, const s3::Headers &, const std::string &, double,
+                           bool, const CloudProgress &) {
+     CloudResp r;
+-    r.error = "cloud saves are not available on Windows yet";
++    r.error = lang::tr("cloud saves are not available on Windows yet");
+     return r;
+ }
+ std::string cloud_keychain_get(const std::string &) { return ""; }
+diff --git a/runtime/hud.cpp b/runtime/hud.cpp
+index d98caa8..5bc2c6f 100644
+--- a/runtime/hud.cpp
++++ b/runtime/hud.cpp
+@@ -327,10 +327,10 @@ void draw_images(SDL_Renderer *r, const SDL_FRect &top, const SDL_FRect &bottom,
+             static std::map<std::string, Drawn> drawn;
+             static u64 gen;
+             static std::string lang;
+-            if (gen != keyart::generation() || lang != profile::language_romfs_suffix()) {
++            if (gen != keyart::generation() || lang != profile::language_code()) {
+                 for (auto &d : drawn) SDL_DestroyTexture(d.second.t);
+                 drawn.clear();
+-                gen = keyart::generation(), lang = profile::language_romfs_suffix();
++                gen = keyart::generation(), lang = profile::language_code();
+             }
+             const std::string id = im.action + (im.pad ? "|pad" : "|key");
+             auto d = drawn.find(id);
+@@ -368,7 +368,7 @@ void draw_images(SDL_Renderer *r, const SDL_FRect &top, const SDL_FRect &bottom,
+             // (the chosen language's own picture, <name>_<suffix>.png, if there is one: e.g. its word for "Back".
+             // It keeps the picture's height: a longer word is drawn wider, as far as there is room, then smaller)
+             bool own = false;
+-            const std::string sfx = profile::language_romfs_suffix();
++            const std::string code = profile::language_code(), sfx = code == "en" ? "" : code;
+             const size_t dot = path.rfind('.');
+             if (!sfx.empty() && dot != std::string::npos) {
+                 own = texpack::load_png(path.substr(0, dot) + "_" + sfx + path.substr(dot), px, w, h) && w > 0 && h > 0;
+diff --git a/runtime/lang.cpp b/runtime/lang.cpp
+index edd6cd0..f25b7c0 100644
+--- a/runtime/lang.cpp
++++ b/runtime/lang.cpp
+@@ -170,6 +170,12 @@ const Entry kTable[] = {
+     {"Flight speed", "Vitesse de vol", "Fluggeschwindigkeit", "Velocità di volo", "Velocidad de vuelo"},
+     {"How fast you fly, out in the open.", "La vitesse à laquelle vous volez, à l'extérieur.",
+      "Wie schnell du im Freien fliegst.", "La velocità di volo all'aperto.", "Lo rápido que vuelas al aire libre."},
++    {"Flight turning", "Virages en vol", "Lenkung im Flug", "Virate in volo", "Giros en vuelo"},
++    {"How quickly you turn while flying. Lower is less sensitive.",
++     "La rapidité de vos virages en vol. Plus bas : moins sensible.",
++     "Wie schnell du im Flug lenkst. Niedriger ist weniger empfindlich.",
++     "La rapidità con cui viri in volo. Più basso: meno sensibile.",
++     "Lo rápido que giras al volar. Más bajo: menos sensible."},
+     {"Add to Steam", "Ajouter à Steam", "Zu Steam hinzufügen", "Aggiungi a Steam", "Añadir a Steam"},
+     {"Added", "Ajouté", "Hinzugefügt", "Aggiunto", "Añadido"},
+     {"Puts the game in your Steam library, to start it from there. A copy of Steam's list is kept first.",
+@@ -918,6 +924,16 @@ const Entry kTable[] = {
+      "Ein Schnellspeicher wird gerade angelegt: gleich noch einmal versuchen",
+      "Un salvataggio rapido è in corso: riprova tra un momento",
+      "Se está haciendo un guardado rápido: inténtalo de nuevo en un momento"},
++    {"The game is saving: close the menu for a moment, then try again",
++     "Le jeu sauvegarde : fermez le menu un instant, puis réessayez",
++     "Das Spiel speichert gerade: Menü kurz schließen, dann noch einmal versuchen",
++     "Il gioco sta salvando: chiudi il menu per un momento, poi riprova",
++     "El juego está guardando: cierra el menú un momento e inténtalo de nuevo"},
++    {"An EX Fusion was left out: another one already gives %s.",
++     "Une fusion EX a été ignorée : une autre donne déjà %s.",
++     "Eine EX-Fusion wurde ausgelassen: Eine andere ergibt schon %s.",
++     "Una fusione EX è stata tralasciata: un'altra dà già %s.",
++     "Se omitió una fusión EX: otra ya da %s."},
+     {"The game is saving: try again in a moment", "Le jeu sauvegarde : réessayez dans un instant",
+      "Das Spiel speichert gerade: gleich noch einmal versuchen", "Il gioco sta salvando: riprova tra un momento",
+      "El juego está guardando: inténtalo de nuevo en un momento"},
+@@ -1243,6 +1259,62 @@ const Entry kTable[] = {
+     {"Not files of this game: %s and %s more.", "Pas des fichiers de ce jeu : %s et %s de plus.",
+      "Keine Dateien dieses Spiels: %s und %s weitere.", "Non sono file di questo gioco: %s e altri %s.",
+      "No son archivos de este juego: %s y %s más."},
++    // ---- texts the check (tools/check_lang.py) found without an entry
++    {"No copy of the save could be made: nothing was changed", "Aucune copie de la sauvegarde n'a pu être faite : rien n'a été modifié", "Vom Spielstand ließ sich keine Kopie anlegen: nichts wurde geändert", "Non è stato possibile copiare il salvataggio: nulla è stato modificato", "No se pudo copiar la partida: no se ha cambiado nada"},
++    {"The copy could not be made", "La copie n'a pas pu être faite", "Die Kopie ließ sich nicht anlegen", "Impossibile creare la copia", "No se pudo crear la copia"},
++    {"Skipping", "Passage en cours", "Überspringen…", "Sto saltando", "Saltando"},
++    {"Hold to skip", "Maintenir pour passer", "Halten: überspringen", "Tieni per saltare", "Mantén para saltar"},
++    {"The hero", "Le héros", "Der Held", "L'eroe", "El héroe"},
++    {"It is too large.", "Il est trop volumineux.", "Er ist zu groß.", "È troppo grande.", "Es demasiado grande."},
++    {"Stack items", "Empiler les objets", "Objekte stapeln", "Impila gli oggetti", "Apilar objetos"},
++    {"Several of the same item share one pocket, as in New Horizons. Off: stacks go back to free pockets as room allows.", "Plusieurs objets identiques partagent une poche, comme dans New Horizons. Non : les piles retournent dans des poches libres selon la place.", "Gleiche Objekte teilen sich eine Tasche, wie in New Horizons. Aus: Stapel kommen wieder in freie Taschen, soweit Platz ist.", "Più oggetti uguali stanno in una sola tasca, come in New Horizons. No: le pile tornano nelle tasche libere se c'è posto.", "Varios objetos iguales comparten un bolsillo, como en New Horizons. No: los montones vuelven a bolsillos libres si hay sitio."},
++    {"Free camera", "Caméra libre", "Freie Kamera", "Telecamera libera", "Cámara libre"},
++    {"The right stick turns the camera around Link. Z-targeting puts it back behind him.", "Le stick droit fait tourner la caméra autour de Link. Le ciblage Z la replace derrière lui.", "Der rechte Stick dreht die Kamera um Link. Die Z-Anvisierung stellt sie wieder hinter ihn.", "La levetta destra ruota la telecamera intorno a Link. Il puntamento Z la riporta dietro di lui.", "El stick derecho gira la cámara alrededor de Link. El apuntado Z la vuelve a poner detrás de él."},
++    {"Camera up/down", "Caméra haut/bas", "Kamera oben/unten", "Telecamera su/giù", "Cámara arriba/abajo"},
++    {"Inverted", "Inversée", "Umgekehrt", "Invertita", "Invertida"},
++    {"Normal", "Normale", "Normal", "Normale", "Normal"},
++    {"Pushing the stick up looks down.", "Pousser le stick vers le haut fait regarder vers le bas.", "Stick nach oben: Blick nach unten.", "Spingendo la levetta in su si guarda in giù.", "Al empujar el stick hacia arriba se mira abajo."},
++    {"Pushing the stick up looks up.", "Pousser le stick vers le haut fait regarder vers le haut.", "Stick nach oben: Blick nach oben.", "Spingendo la levetta in su si guarda in su.", "Al empujar el stick hacia arriba se mira arriba."},
++    {"Show in Finder", "Afficher dans le Finder", "Im Finder zeigen", "Mostra nel Finder", "Mostrar en el Finder"},
++    {"Where the two screens go. Touch controls go in the room the screens leave.", "La place des deux écrans. Les commandes tactiles vont dans l'espace restant.", "Wo die beiden Bildschirme liegen. Die Touch-Steuerung kommt in den freien Platz.", "Dove vanno i due schermi. I comandi touch vanno nello spazio libero.", "Dónde van las dos pantallas. Los controles táctiles ocupan el espacio libre."},
++    {"In the single-screen layouts. The swap button swaps the screens; tap the corner one to touch it.", "Pour les dispositions à un seul écran. Le bouton d'échange permute les écrans ; touchez celui du coin pour l'utiliser.", "In den Ansichten mit einem Bildschirm. Die Tauschtaste tauscht die Bildschirme; den kleinen in der Ecke antippen, um ihn zu berühren.", "Nelle disposizioni a schermo singolo. Il tasto di scambio scambia gli schermi; tocca quello nell'angolo per usarlo.", "En las vistas de una sola pantalla. El botón de cambio intercambia las pantallas; toca la de la esquina para usarla."},
++    {"Drag the tab next to it to move it; drag its handle or pinch it to resize it.", "Faites glisser l'onglet à côté pour le déplacer ; faites glisser sa poignée ou pincez-le pour le redimensionner.", "Zum Verschieben die Lasche daneben ziehen; zum Vergrößern den Griff ziehen oder zwei Finger spreizen.", "Trascina la linguetta accanto per spostarlo; trascina la maniglia o pizzicalo per ridimensionarlo.", "Arrastra la pestaña de al lado para moverla; arrastra el tirador o pellízcala para cambiar su tamaño."},
++    {"Your pockets are full", "Vos poches sont pleines", "Deine Taschen sind voll", "Le tue tasche sono piene", "Tienes los bolsillos llenos"},
++    {"Hands free", "Mains libres", "Hände frei", "Mani libere", "Manos libres"},
++    {"No tools in your pockets", "Aucun outil dans vos poches", "Keine Werkzeuge in den Taschen", "Nessun attrezzo nelle tasche", "No llevas herramientas"},
++    {"No map here", "Pas de carte ici", "Hier gibt es keine Karte", "Qui non c'è la mappa", "Aquí no hay mapa"},
++    {"it should start with s3://", "elle doit commencer par s3://", "sie muss mit s3:// beginnen", "deve iniziare con s3://", "debe empezar por s3://"},
++    {"it should be s3://<key ID>:<application key>@<endpoint>/<bucket>", "elle doit avoir la forme s3://<key ID>:<application key>@<endpoint>/<bucket>", "sie muss so aussehen: s3://<key ID>:<application key>@<endpoint>/<bucket>", "deve essere s3://<key ID>:<application key>@<endpoint>/<bucket>", "debe ser s3://<key ID>:<application key>@<endpoint>/<bucket>"},
++    {"the bucket's name is missing after the endpoint", "le nom du bucket manque après l'adresse", "nach der Adresse fehlt der Name des Buckets", "dopo l'indirizzo manca il nome del bucket", "falta el nombre del bucket tras la dirección"},
++    {"a part of it is empty", "une partie est vide", "ein Teil davon ist leer", "una parte è vuota", "una parte está vacía"},
++    {"the server answered %d", "le serveur a répondu %d", "der Server antwortete mit %d", "il server ha risposto %d", "el servidor respondió %d"},
++    {"access denied (403): check the key and its bucket", "accès refusé (403) : vérifiez la clé et son bucket", "Zugriff verweigert (403): Schlüssel und Bucket prüfen", "accesso negato (403): controlla la chiave e il bucket", "acceso denegado (403): comprueba la clave y su bucket"},
++    {"there is no bucket named %s", "aucun bucket ne s'appelle %s", "es gibt keinen Bucket namens %s", "non esiste un bucket chiamato %s", "no existe ningún bucket llamado %s"},
++    {"could not read %s: %s", "impossible de lire %s : %s", "%s ließ sich nicht lesen: %s", "impossibile leggere %s: %s", "no se pudo leer %s: %s"},
++    {"could not write %s: %s", "impossible d'écrire %s : %s", "%s ließ sich nicht schreiben: %s", "impossibile scrivere %s: %s", "no se pudo escribir %s: %s"},
++    {"the save is damaged (a bad tar header)", "la sauvegarde est endommagée (en-tête tar incorrect)", "der Spielstand ist beschädigt (falscher tar-Kopf)", "il salvataggio è danneggiato (intestazione tar errata)", "la partida está dañada (cabecera tar incorrecta)"},
++    {"the save is damaged (cut short)", "la sauvegarde est endommagée (tronquée)", "der Spielstand ist beschädigt (abgeschnitten)", "il salvataggio è danneggiato (troncato)", "la partida está dañada (incompleta)"},
++    {"the save has an entry this doesn't take: %s", "la sauvegarde contient un élément non accepté : %s", "der Spielstand enthält einen unzulässigen Eintrag: %s", "il salvataggio contiene un elemento non accettato: %s", "la partida contiene un elemento no admitido: %s"},
++    {"the save is damaged (its checksum doesn't match)", "la sauvegarde est endommagée (somme de contrôle incorrecte)", "der Spielstand ist beschädigt (Prüfsumme stimmt nicht)", "il salvataggio è danneggiato (il checksum non corrisponde)", "la partida está dañada (la suma de comprobación no coincide)"},
++    {"Uploading the save (%s)", "Envoi de la sauvegarde (%s)", "Spielstand wird hochgeladen (%s)", "Caricamento del salvataggio (%s)", "Subiendo la partida (%s)"},
++    {"Upload failed: %s (trying again in 2 minutes)", "Échec de l'envoi : %s (nouvel essai dans 2 minutes)", "Hochladen fehlgeschlagen: %s (neuer Versuch in 2 Minuten)", "Caricamento non riuscito: %s (nuovo tentativo tra 2 minuti)", "Error al subir: %s (nuevo intento en 2 minutos)"},
++    {"Upload failed: %s", "Échec de l'envoi : %s", "Hochladen fehlgeschlagen: %s", "Caricamento non riuscito: %s", "Error al subir: %s"},
++    {"Uploaded at %s (%s)", "Envoyée à %s (%s)", "Hochgeladen um %s (%s)", "Caricato alle %s (%s)", "Subida a las %s (%s)"},
++    {"Couldn't check the cloud saves: %s", "Impossible de vérifier les sauvegardes en ligne : %s", "Cloud-Spielstände ließen sich nicht prüfen: %s", "Impossibile controllare i salvataggi nel cloud: %s", "No se pudo comprobar la nube: %s"},
++    {"couldn't back up the save here first", "impossible de copier d'abord la sauvegarde d'ici", "der Spielstand hier ließ sich vorher nicht sichern", "non è stato possibile copiare prima il salvataggio di qui", "no se pudo copiar antes la partida de aquí"},
++    {"Using the save from %s (%s)", "Sauvegarde de %s utilisée (%s)", "Spielstand von %s wird benutzt (%s)", "In uso il salvataggio di %s (%s)", "Usando la partida de %s (%s)"},
++    {"Couldn't use the save from %s (%s): %s", "Impossible d'utiliser la sauvegarde de %s (%s) : %s", "Spielstand von %s (%s) nicht verwendbar: %s", "Impossibile usare il salvataggio di %s (%s): %s", "No se pudo usar la partida de %s (%s): %s"},
++    {"The save from %s (%s) is from other game files (another version of the game): not used", "La sauvegarde de %s (%s) vient d'autres fichiers du jeu (une autre version) : non utilisée", "Der Spielstand von %s (%s) stammt von anderen Spieldateien (andere Version): nicht verwendet", "Il salvataggio di %s (%s) viene da altri file di gioco (un'altra versione): non usato", "La partida de %s (%s) es de otros archivos del juego (otra versión): no se usa"},
++    {"Up to date (%s)", "À jour (%s)", "Auf dem neuesten Stand (%s)", "Aggiornato (%s)", "Al día (%s)"},
++    {"Checking the cloud saves", "Vérification des sauvegardes en ligne", "Cloud-Spielstände werden geprüft", "Controllo dei salvataggi nel cloud", "Comprobando la nube"},
++    {"Checked at %s", "Vérifié à %s", "Geprüft um %s", "Controllato alle %s", "Comprobado a las %s"},
++    {"couldn't store the key on this device", "impossible d'enregistrer la clé sur cet appareil", "der Schlüssel ließ sich auf diesem Gerät nicht speichern", "impossibile salvare la chiave su questo dispositivo", "no se pudo guardar la clave en este dispositivo"},
++    {"Downloading the save from %s", "Réception de la sauvegarde de %s", "Spielstand von %s wird geladen", "Scaricamento del salvataggio di %s", "Descargando la partida de %s"},
++    {"Download failed: %s", "Échec de la réception : %s", "Herunterladen fehlgeschlagen: %s", "Scaricamento non riuscito: %s", "Error al descargar: %s"},
++    {"the save is gone", "la sauvegarde n'existe plus", "der Spielstand ist nicht mehr da", "il salvataggio non c'è più", "la partida ya no está"},
++    {"Downloaded the save from %s", "Sauvegarde de %s reçue", "Spielstand von %s geladen", "Salvataggio di %s scaricato", "Partida de %s descargada"},
++    {"cannot start a request (libcurl)", "impossible de lancer la requête (libcurl)", "Anfrage lässt sich nicht starten (libcurl)", "impossibile avviare la richiesta (libcurl)", "no se puede iniciar la petición (libcurl)"},
++    {"cloud saves are not available on Windows yet", "les sauvegardes en ligne ne sont pas encore disponibles sous Windows", "Cloud-Spielstände gibt es unter Windows noch nicht", "i salvataggi nel cloud non sono ancora disponibili su Windows", "la nube aún no está disponible en Windows"},
+ };
+ 
+ // the days' and months' names (%a, %b, %B), from Sunday and January
+@@ -1290,7 +1362,7 @@ const Entry *find(std::string_view en) {
+ int current() {
+     std::lock_guard<std::mutex> lock(m);
+     if (cur < 0) {
+-        const std::string s = profile::language_romfs_suffix();
++        const std::string s = profile::language_code();  // (the European version has no update RomFS of its own for each)
+         cur = s == "fr" ? 1 : s == "de" ? 2 : s == "it" ? 3 : s == "es" ? 4 : 0;
+     }
+     return cur;
+diff --git a/runtime/menu.cpp b/runtime/menu.cpp
+index ae29f0d..0244ebc 100644
+--- a/runtime/menu.cpp
++++ b/runtime/menu.cpp
+@@ -40,6 +40,7 @@
+ #include "mods.h"
+ #include "skip.h"
+ #include "steam.h"
++#include "turning.h"
+ SDL_GamepadButton pad_confirm_button();  // frontend.cpp: A (cross) on Xbox / PlayStation pads, the 3DS A position on Nintendo ones
+ SDL_GamepadButton pad_back_button();
+ 
+@@ -221,7 +222,7 @@ void cloud_rows(Rows &r) {
+                char *str = SDL_GetClipboardText();
+                std::string why;
+                if (cloud_connect(str ? str : "", &why)) say("Connected");
+-               else say(T("Can't connect: ") + why);
++               else say(T("Can't connect: ") + T(why));
+                SDL_free(str);
+            });
+         return;
+@@ -288,7 +289,7 @@ void shift_clock(int tm::*field, int dir) {
+ // Cheats that give something: a copy of the save is kept before the first one of a session
+ bool backup_before_cheats() {
+     static bool done;
+-    if (!done && save_exists() && !save_settled()) return say("The game is saving: try again in a moment"), false;
++    if (!done && save_exists() && !save_settled()) return say("The game is saving: close the menu for a moment, then try again"), false;
+     if (!done && save_exists() && !save_backup_now(" before cheats")) return say("No copy of the save could be made: nothing was changed"), false;
+     return done = true;
+ }
+@@ -451,6 +452,9 @@ Rows rows(Page p) {
+         if (profile::uses_runtime("flight"))
+             val(r, "Flight speed", std::to_string(s.flight_speed) + "%", "How fast you fly, out in the open.",
+                 [&s](int d) { cycle(s.flight_speed, {100, 150, 200}, d); });
++        if (turning::available())
++            val(r, "Flight turning", std::to_string(s.flight_turning) + "%", "How quickly you turn while flying. Lower is less sensitive.",
++                [&s](int d) { cycle(s.flight_turning, {25, 50, 75, 100, 125, 150}, d); });
+         if (!profile::stacks().kinds.empty())
+             tog(r, "Stack items", s.stack_items,
+                 "Several of the same item share one pocket, as in New Horizons. Off: stacks go back to free pockets as "
+@@ -628,7 +632,7 @@ Rows rows(Page p) {
+     case SAVES: {
+         info(r, "Current save", save_summary());
+         go(r, "Back up now", "Keeps a copy of the save as it is now, in Backups.", [] {
+-            say(!save_exists() ? "Nothing to back up" : !save_settled() ? "The game is saving: try again in a moment" : save_backup_now() ? "Backed up" : "The copy could not be made");
++            say(!save_exists() ? "Nothing to back up" : !save_settled() ? "The game is saving: close the menu for a moment, then try again" : save_backup_now() ? "Backed up" : "The copy could not be made");
+         });
+         tog(r, "Automatic backups", s.auto_backup,
+             "A copy each time the game saves and when it starts. Kept: the last 6, one an hour for a day, one a day "
+@@ -664,7 +668,7 @@ Rows rows(Page p) {
+             go(r, "Delete save…", "Starts over. A copy of the save is kept in Backups.", [] {
+                 confirm("Delete the current save and restart the game? A copy is kept in the backups.", [] {
+                     if (save_delete_current()) frontend_restart();
+-                    say(save_settled() ? "Could not delete the save" : "The game is saving: try again in a moment");
++                    say(save_settled() ? "Could not delete the save" : "The game is saving: close the menu for a moment, then try again");
+                 });
+             });
+         break;
+@@ -694,7 +698,7 @@ Rows rows(Page p) {
+         go(r, "Restore this backup…", "The current save is backed up first, then the game restarts.", [] {
+             confirm("Replace the current save with this backup and restart the game? The current save is backed up first.", [] {
+                 if (save_restore(picked)) frontend_restart();
+-                say(save_settled() ? "Could not restore the backup" : "The game is saving: try again in a moment");
++                say(save_settled() ? "Could not restore the backup" : "The game is saving: close the menu for a moment, then try again");
+             });
+         });
+         go(r, "Delete this backup…", "This cannot be undone.", [] {
+diff --git a/runtime/modchars.cpp b/runtime/modchars.cpp
+index 54722d3..7cdb91c 100644
+--- a/runtime/modchars.cpp
++++ b/runtime/modchars.cpp
+@@ -26,6 +26,7 @@
+ #include "gpu/texpack.h"
+ #include "kernel.h"
+ #include "mods.h"
++#include "profile.h"
+ 
+ namespace fs = std::filesystem;
+ 
+@@ -37,7 +38,7 @@ using modfs::Entry;
+ using modfs::lower;
+ 
+ constexpr const char *kRoot = "pac/root.jarc", *kBase = "chara/param/base_param.bin", *kJoin = "chara/param/chara_member_init_param.bin",
+-                     *kLearn = "battle/pac/chara_ex_skill_learn_param.bin", *kSort = "ui/param/name_sort/name_sort_en.bin",
++                     *kLearn = "battle/pac/chara_ex_skill_learn_param.bin", *kNames = "ui/param/name_sort/name_sort_",
+                      *kLooks = "chara/param/configure.jarc", *kFusions = "battle/pac/ex_fusion_chara_no_param.bin";
+ constexpr u32 kBaseRow = 0x54, kJoinRow = 0x14, kLearnRow = 0x88, kLookSize = 0x120, kLookParts = 0xf8, kPartRow = 0x1c, kFusionRow = 0x4c;
+ constexpr u32 kAll = 1088, kNone = ~0u;
+@@ -185,9 +186,10 @@ struct Maker {
+     modfs::Arc looks;
+     std::map<std::string, Bytes> tables;
+     std::map<u32, std::u16string> texts;
+-    std::map<std::string, u32> by_name;  // full name, small letters -> id
++    std::map<std::string, u32> by_name;  // full or short name, small letters -> id
+     std::map<std::string, std::set<u32>> numbers;  // the file numbers of each kind of part in use
+     std::set<std::string> touched;
++    std::string sort_;                   // the order of names
+ 
+     explicit Maker(modfs::Layer &l) : layer(l) {}
+ 
+@@ -195,7 +197,9 @@ struct Maker {
+         Bytes root;
+         modfs::Arc a;
+         if (!layer.game_file(kRoot, root) || !modfs::arc_read(root, a)) return false;
+-        for (const char *t : {kBase, kJoin, kLearn, kSort, kLooks, kFusions}) {
++        sort_ = std::string(kNames) + profile::language_code() + ".bin";
++        if (!modfs::arc_find(a, sort_)) sort_ = std::string(kNames) + "en.bin";  // (the USA version: one order for all)
++        for (const std::string &t : {std::string(kBase), std::string(kJoin), std::string(kLearn), sort_, std::string(kLooks), std::string(kFusions)}) {
+             modfs::ArcRow *r = modfs::arc_find(a, t);
+             if (!r) return false;
+             tables[t] = r->data;
+@@ -211,11 +215,16 @@ struct Maker {
+         for (int i = 0; i < kRoom; i++)
+             if ((g32(base, (kFirst + i) * kBaseRow + 0x4c) & 0xffff) != 0xffff) return false;
+         Bytes sys;
+-        if (layer.game_file("pac/system.jarc", sys)) modfs::arc_edit(sys, "message/msg_en.jmsg", [&](Bytes &x) { return modfs::msg_read(x, texts), false; });
++        if (layer.game_texts("en", sys)) modfs::msg_read(sys, texts);
+         for (u32 i = 0; i < kFirst; i++) {
+             const u32 id = g32(base, i * kBaseRow);
+             if (const std::string n = lower(full_name(id)); !n.empty()) by_name.emplace(n, id);
+         }
++        for (u32 i = 0; i < kFirst; i++) {  // (the short name alone, as "Goku": the first of those who have it)
++            const auto t = texts.find(g32(base, i * kBaseRow + 0x18));
++            if (t == texts.end()) continue;
++            if (const std::string n = lower(modfs::utf8(t->second)); !n.empty()) by_name.emplace(n, g32(base, i * kBaseRow));
++        }
+         by_name["hero"] = 0;
+         return true;
+     }
+@@ -228,8 +237,9 @@ struct Maker {
+     }
+     void say(const Mod &m, const std::string &text, const std::string &a = "", const std::string &b = "") { layer.notes[m.n].push_back({text, a, b}); }
+ 
+-    // "0x250", "@key", "@<another mod's id>/key", a name of the game's; the mod's own keys and names first
+-    bool who(const Mod &m, const Json &v, u32 &id) {
++    // "0x250", "@key", "@<another mod's id>/key", a name of the game's; the mod's own keys and names first,
++    // then the game's, then other mods'. As what a character is made like: the game's first, for one that has the same name.
++    bool who(const Mod &m, const Json &v, u32 &id, bool model = false) {
+         if (v.type == Json::NUM) return id = (u32)(s64)v.n, true;
+         const std::string s = v.str();
+         if (s.empty()) return false;
+@@ -243,17 +253,17 @@ struct Maker {
+             }
+             return false;
+         }
+-        for (int all = 0; all < 2; all++)
+-            for (const Mod &x : mods_)
+-                if (all || &x == &m)
+-                    if (const auto k = x.keys.find(s); k != x.keys.end()) return id = k->second, true;
+-        for (int all = 0; all < 2; all++)
+-            for (const Mod &x : mods_)
+-                for (const Json &it : all || &x == &m ? x.items : std::vector<Json>{})
+-                    if (it["type"].str() == "character" && (lower(it["name"].str()) == lower(s) || lower(it["full_name"].str()) == lower(s)))
+-                        if (const auto k = x.keys.find(it["key"].str()); k != x.keys.end()) return id = k->second, true;
++        const auto in_mod = [&](const Mod &x) {
++            if (const auto k = x.keys.find(s); k != x.keys.end()) return id = k->second, true;
++            for (const Json &it : x.items)
++                if (it["type"].str() == "character" && (lower(it["name"].str()) == lower(s) || lower(it["full_name"].str()) == lower(s)))
++                    if (const auto k = x.keys.find(it["key"].str()); k != x.keys.end()) return id = k->second, true;
++            return false;
++        };
+         const auto g = by_name.find(lower(s));
+-        return g != by_name.end() && (id = g->second, true);
++        const auto in_game = [&] { return g != by_name.end() && (id = g->second, true); };
++        if (model ? in_game() || in_mod(m) : in_mod(m) || in_game()) return true;
++        return std::any_of(mods_.begin(), mods_.end(), [&](const Mod &x) { return &x != &m && in_mod(x); });
+     }
+     bool is_character(u32 id) { return row_of(tables[kBase], kBaseRow, id) != std::string::npos && (id < 0x4580 || id > 0x5110 || listed(id)); }
+     bool listed(u32 id) {
+@@ -277,7 +287,7 @@ struct Maker {
+                 const std::string key = it["key"].str(), full = m.id + "/" + key;
+                 if (it["replace"]) {
+                     u32 id;
+-                    if (who(m, it["replace"], id)) m.keys[key] = id;
++                    if (who(m, it["replace"], id, true)) m.keys[key] = id;
+                     continue;
+                 }
+                 int slot = 0;
+@@ -423,13 +433,14 @@ struct Maker {
+         Bytes &t = tables[kBase];
+         const size_t at = row_of(t, kBaseRow, id);
+         u32 like = id;
+-        if (at == std::string::npos || (added && !who(m, it["like"], like))) {
++        if (at == std::string::npos || (added && !who(m, it["like"], like, true))) {
+             say(m, "The game has no character \"%s\".", it["like"].str(it["replace"].str()));
+             m.keys.erase(k);
+             return;
+         }
+         const size_t from = row_of(t, kBaseRow, like), old = at;
+-        if (from == std::string::npos || like < 2) {
++        // (one of a mod's that is not made yet, itself above all, is only an empty place)
++        if (from == std::string::npos || like < 2 || (added && from / kBaseRow >= (size_t)kFirst && !there_.count(like))) {
+             say(m, "The game has no character \"%s\".", it["like"].str());
+             m.keys.erase(k);
+             return;
+@@ -445,7 +456,7 @@ struct Maker {
+         // texts, under numbers of their own
+         const std::string mine = "mod_character_" + std::to_string(index), full = it["full_name"].str(it["name"].str()), name = it["name"].str(full);
+         const auto text = [&](u32 key, const std::string &s) {
+-            for (const char *lang : {"en", "es", "fr"}) layer.add_text(m.n, std::string("message/msg_") + lang + ".jmsg", key, s);
++            for (const char *lang : {"en", "es", "fr", "de", "it"}) layer.add_text(m.n, std::string("message/msg_") + lang + ".jmsg", key, s);
+         };
+         if (!name.empty()) {
+             const u32 key = crc(mine);
+@@ -455,6 +466,7 @@ struct Maker {
+         if (const std::string s = it["description"].str(); !s.empty()) p32(t, at + 0x1c, crc(mine + "_text")), text(crc(mine + "_text"), cut(s, 300));
+         // its look
+         bool own_look = false;
++        u32 look_sum = 0;
+         if (it["look"]) {
+             const Bytes *d = look_data(g32(t, at + 0x10));
+             Bytes data = d ? *d : Bytes(kLookSize);
+@@ -465,6 +477,7 @@ struct Maker {
+                 p32(t, at + 0x10, key);
+                 touched.insert(kLooks);
+                 own_look = true;
++                look_sum = crc32(data.data(), data.size());
+             }
+         }
+         if (!set_fields(m, it["fields"], t, at, kBaseRow)) say(m, "A change to the table %s does not fit and was left out.", "base_param");
+@@ -482,8 +495,9 @@ struct Maker {
+             snprintf(icon, sizeof icon, "ui/picture/char_icon_%04u.jtex", (u32)(from / kBaseRow));
+             if (layer.game_file(icon, b) && b.size() == 0x80 + 8192) {
+                 // (told apart from the one it was copied from, in the part of the picture that is never shown: the last
+-                // texels in memory are the picture's right edge, the icon is 48 wide of 64)
+-                if (own_look) p32(b, b.size() - 8, index), bare_.insert(texpack::hash_new(&b[0x80], 8192));
++                // texels in memory are the picture's right edge, the icon is 48 wide of 64. By its look too: the sharp
++                // picture made of it is kept under what the icon holds, for every profile)
++                if (own_look) p32(b, b.size() - 8, look_sum ^ index), bare_.insert(texpack::hash_new(&b[0x80], 8192));
+                 snprintf(icon, sizeof icon, "ui/picture/char_icon_%04u.jtex", index);
+                 layer.put(m.n, {icon, "", false}, modfs::bytes_blob(std::move(b)));
+             }
+@@ -548,9 +562,16 @@ struct Maker {
+         return std::string::npos;
+     }
+     bool put_fusion(const Mod &m, Bytes row) {
+-        const u32 a = g32(row, 4), b = g32(row, 8);
++        const u32 to = g32(row, 0), a = g32(row, 4), b = g32(row, 8);
+         Bytes &t = tables[kFusions];
+-        if (const size_t at = fusion_of(a, b); at != std::string::npos) {
++        const size_t at = fusion_of(a, b);
++        // (the game finds the two again by the result, when a save is loaded and when they part: only one pair can give it)
++        for (size_t x = 0; to && x + kFusionRow <= t.size(); x += kFusionRow)
++            if (x != at && g32(t, x) == to) {
++                say(m, "An EX Fusion was left out: another one already gives %s.", name_now(to));
++                return false;
++            }
++        if (at != std::string::npos) {
+             std::copy(row.begin(), row.end(), t.begin() + (long)at);
+         } else {
+             for (const u32 id : {a, b})
+@@ -574,7 +595,7 @@ struct Maker {
+         for (const auto &[f, v] : {std::pair{"first", &a}, {"second", &b}, {"result", &to}})
+             if (!who(m, it[f], *v) || !is_character(*v)) return say(m, "An EX Fusion was left out: the game has no character \"%s\".", it[f].str(f));
+         if (a == b || !b) std::swap(a, b);
+-        if (!b || a == b || (!to && a)) return say(m, "An EX Fusion was left out: these two cannot fuse.");
++        if (!b || a == b || (a && (!to || to == a || to == b))) return say(m, "An EX Fusion was left out: these two cannot fuse.");
+         Bytes &t = tables[kFusions];
+         // what it says nothing about: as the fusion that gives the same character, or the one it is like
+         Bytes row(kFusionRow);
+@@ -587,7 +608,7 @@ struct Maker {
+         for (const Mod &x : mods_)
+             for (const Json &c : x.items)
+                 if (const auto k = x.keys.find(c["key"].str()); k != x.keys.end() && k->second == to && c["like"])
+-                    if (u32 like; who(x, c["like"], like)) find(like);
++                    if (u32 like; who(x, c["like"], like, true)) find(like);
+         if (model != std::string::npos) std::copy_n(t.begin() + (long)model, 0x1c, row.begin());
+         else {  // rank C, one of the result's own moves, a little of the first energy
+             row[0x1a] = 1, row[0x10] = 10;
+@@ -623,7 +644,7 @@ struct Maker {
+     void hero_fusion(const Mod &m, const Json &it) {
+         const auto k = m.keys.find(it["key"].str());
+         u32 like;
+-        if (it["replace"] || k == m.keys.end() || !who(m, it["like"], like) || fusion_of(0, k->second) != std::string::npos) return;
++        if (it["replace"] || k == m.keys.end() || !who(m, it["like"], like, true) || fusion_of(0, k->second) != std::string::npos) return;
+         const size_t at = fusion_of(0, like);
+         if (at == std::string::npos) return;
+         Bytes row(tables[kFusions].begin() + (long)at, tables[kFusions].begin() + (long)(at + kFusionRow));
+@@ -661,7 +682,7 @@ struct Maker {
+     }
+     // the order of names: every number moves up behind a new name
+     void sort_names() {
+-        Bytes &t = tables[kSort];
++        Bytes &t = tables[sort_];
+         std::vector<std::pair<u32, size_t>> v;  // (place, row)
+         for (size_t at = 0; at + 8 <= t.size(); at += 8)
+             if (g32(t, at + 4) < 1100) v.push_back({g32(t, at + 4), at});
+@@ -678,7 +699,7 @@ struct Maker {
+         u32 place = 0;
+         for (const size_t at : order)
+             if (at != std::string::npos) p32(t, at + 4, place++);
+-        touched.insert(kSort);
++        touched.insert(sort_);
+     }
+ 
+     void run() {
+@@ -779,10 +800,11 @@ bool collect(int mod, const std::string &id, const Json &man, const std::string
+     Mod m;
+     m.n = mod, m.base = base, m.files = &files;
+     m.id = man["id"].str();
+-    if (m.id.empty()) {  // (the folder's or the zip's name)
+-        m.id = lower(id);
+-        if (m.id.size() > 4 && !m.id.compare(m.id.size() - 4, 4, ".zip")) m.id.resize(m.id.size() - 4);
+-    }
++    // (its name, which a newer version keeps; else the folder's or the zip's. The saves' numbers go by it)
++    std::string file = lower(id);
++    if (file.size() > 4 && !file.compare(file.size() - 4, 4, ".zip")) file.resize(file.size() - 4);
++    if (m.id.empty()) m.id = lower(man["name"].str(file));
++    if (m.id.empty() || std::any_of(mods_.begin(), mods_.end(), [&](const Mod &x) { return x.id == m.id; })) m.id = file;
+     for (char &c : m.id)
+         if ((u8)c < 0x20) c = ' ';
+     for (const Json &it : man["items"].a)
+@@ -909,6 +931,7 @@ void save_written(const std::string &path) {
+     write_slots();
+ }
+ 
++void forget() { mods_.clear(), there_.clear(), listed_.clear(), bare_.clear(); }
+ bool shown(u32 id) { return listed_.count(id & 0xffffff) != 0; }
+ bool own_icon(u64 hash) { return bare_.count(hash) != 0; }
+ bool own_icons() { return !bare_.empty(); }
+diff --git a/runtime/modchars.h b/runtime/modchars.h
+index ed7c9e2..ed3929b 100644
+--- a/runtime/modchars.h
++++ b/runtime/modchars.h
+@@ -24,6 +24,8 @@ bool collect(int mod, const std::string &id, const Json &manifest, const std::st
+ bool knows(const std::string &type);  // is an item of this type for collect
+ void apply(modfs::Layer &layer);      // after all mods' files are in, before they are put together
+ 
++void forget();                        // the mods are left out after all: none of their characters is there
++
+ void install(u32 done, u32 field);  // "extra characters <0x591654> <field's update>"
+ void save_written(const std::string &path);  // the game changed its save: the file goes with it
+ // The game opens a file of its save to read it: null, or what it reads instead. A character whose mod is not there (or
+diff --git a/runtime/modfiles.cpp b/runtime/modfiles.cpp
+index 83156c8..70beafd 100644
+--- a/runtime/modfiles.cpp
++++ b/runtime/modfiles.cpp
+@@ -745,6 +745,20 @@ struct Layer::Impl {
+     bool donor_read = false;
+ 
+     const CpkRow &row(const Ref &r) const { return images[r.image].cpks.at(r.cpk).rows[r.row]; }
++    std::string language;
++    std::string local(const std::string &path) const {  // the language's own copy of an archive, if it has one
++        if (!ends(path, ".jarc")) return path;
++        const std::string own = path.substr(0, path.size() - 5) + "_" + language + ".jarc";
++        return index.count(own) ? own : path;
++    }
++    Target &text_target(std::string &file) {
++        const bool alone = index.count(file) != 0;
++        const std::string path = alone ? file : local("pac/system.jarc");
++        if (alone) file.clear();
++        Target &t = targets[path];
++        t.path = path;
++        return t;
++    }
+     u64 base(const Ref &r) const {
+         for (const File &f : images[r.image].files)
+             if (f.name == r.cpk) return f.off;
+@@ -814,7 +828,8 @@ struct Layer::Impl {
+     }
+ };
+ 
+-Layer::Layer(const std::vector<std::string> &paths) : p(std::make_unique<Impl>()) {
++Layer::Layer(const std::vector<std::string> &paths, const std::string &language) : p(std::make_unique<Impl>()) {
++    p->language = language;
+     for (const std::string &s : paths) p->open(s);
+ }
+ Layer::~Layer() {  // (the images stay open once views read from them)
+@@ -831,7 +846,15 @@ bool Layer::romfs_file(const std::string &name) const {
+             if (lower(f.name) == l) return true;
+     return false;
+ }
+-bool Layer::game_file(const std::string &path, Bytes &out) { return p->original(lower(path), out); }
++bool Layer::game_file(const std::string &path, Bytes &out) { return p->original(p->local(lower(path)), out); }
++bool Layer::game_texts(const std::string &language, Bytes &out) {
++    const std::string file = "message/msg_" + language + ".jmsg";
++    if (p->original(file, out)) return true;
++    Bytes b;
++    bool found = false;
++    if (game_file("pac/system.jarc", b)) arc_edit(b, file, [&](Bytes &x) { return out = x, found = true, false; });
++    return found;
++}
+ 
+ bool Layer::place(const std::string &rel, Place &out) {
+     const std::string l = lower(rel);
+@@ -850,7 +873,7 @@ bool Layer::place(const std::string &rel, Place &out) {
+             Bytes b;
+             Arc a;
+             auto &v = p->arc_names[k];
+-            if (p->original(k, b) && arc_read(b, a))
++            if (game_file(k, b) && arc_read(b, a))
+                 for (const ArcRow &r : a.rows) v.push_back(lower(r.name));
+         }
+     for (const size_t s : starts)
+@@ -873,30 +896,47 @@ bool Layer::place(const std::string &rel, Place &out) {
+ }
+ 
+ void Layer::put(int mod, const Place &at, BlobPtr data) {
++    if (const std::string own = p->local(at.path); own != at.path) {
++        if (!at.inner.empty()) return put(mod, {own, at.inner, false}, std::move(data));
++        // (the whole archive: what the mod changed in it, put into the language's)
++        Bytes b, o;
++        Arc now, was;
++        if (!data->all(b) || !arc_read(b, now) || !p->original(at.path, o) || !arc_read(o, was)) {
++            notes[mod].push_back({"%s is damaged, or not one this game can use.", leaf(at.path), ""});
++            return;
++        }
++        for (ArcRow &r : now.rows) {
++            if (r.name.empty()) continue;
++            const ArcRow *old = arc_find(was, r.name);
++            if (!old || old->data != r.data) put(mod, {own, r.name, false}, bytes_blob(std::move(r.data)));
++        }
++        return;
++    }
+     Impl::Target &t = p->targets[at.path];
+     t.path = at.path;
+     t.added = at.added && !p->index.count(at.path);
+     t.list.push_back({mod, at.inner, std::move(data), 0, "", "", 0, nullptr});
+ }
+ void Layer::put_text(int mod, const std::string &file, u32 id, const std::string &text) {
+-    Impl::Target &t = p->targets["pac/system.jarc"];
+-    t.path = "pac/system.jarc";
+-    t.list.push_back({mod, file, nullptr, id, "", text, 1, nullptr});
++    std::string in = file;
++    Impl::Target &t = p->text_target(in);
++    t.list.push_back({mod, in, nullptr, id, "", text, 1, nullptr});
+ }
+ void Layer::put_text(int mod, const std::string &file, const std::string &old, const std::string &text) {
+-    Impl::Target &t = p->targets["pac/system.jarc"];
+-    t.path = "pac/system.jarc";
+-    t.list.push_back({mod, file, nullptr, 0, old, text, 2, nullptr});
++    std::string in = file;
++    Impl::Target &t = p->text_target(in);
++    t.list.push_back({mod, in, nullptr, 0, old, text, 2, nullptr});
+ }
+ 
+ void Layer::add_text(int mod, const std::string &file, u32 id, const std::string &text) {
+-    Impl::Target &t = p->targets["pac/system.jarc"];
+-    t.path = "pac/system.jarc";
+-    t.list.push_back({mod, file, nullptr, id, "", text, 3, nullptr});
++    std::string in = file;
++    Impl::Target &t = p->text_target(in);
++    t.list.push_back({mod, in, nullptr, id, "", text, 3, nullptr});
+ }
+ void Layer::edit(int mod, const std::string &path, const std::string &inner, std::function<bool(Bytes &)> fn) {
+-    Impl::Target &t = p->targets[path];
+-    t.path = path;
++    const std::string own = p->local(path);
++    Impl::Target &t = p->targets[own];
++    t.path = own;
+     t.list.push_back({mod, inner, nullptr, 0, "", "", 4, std::move(fn)});
+ }
+ 
+diff --git a/runtime/modfiles.h b/runtime/modfiles.h
+index cb17042..36f8bf6 100644
+--- a/runtime/modfiles.h
++++ b/runtime/modfiles.h
+@@ -64,12 +64,15 @@ struct Place {
+ 
+ class Layer {
+ public:
+-    explicit Layer(const std::vector<std::string> &images);  // the RomFS images, the update's last
++    // the RomFS images, the update's last, and the language played ("de"). The European version has a copy of some
++    // archives for each language but English (pac/root_de.jarc): what is changed in or read from pac/root.jarc is that one
++    explicit Layer(const std::vector<std::string> &images, const std::string &language = "en");
+     ~Layer();
+     bool any() const;                                        // the images hold archives this can change
+     bool romfs_file(const std::string &name) const;          // "/DOF.cpk": is it in an image
+     bool place(const std::string &rel, Place &out);          // by its path, or by its name if the game has that once
+     bool game_file(const std::string &path, Bytes &out);     // the player's own (the update's if both have it)
++    bool game_texts(const std::string &language, Bytes &out);  // the game's texts (jMSG): in an archive, or a file of their own
+     // the changes, in the mods' order
+     void put(int mod, const Place &at, BlobPtr data);
+     bool put_romfs(int mod, const std::string &name, BlobPtr data, Note &note);  // a whole RomFS file (LayeredFS)
+diff --git a/runtime/mods.cpp b/runtime/mods.cpp
+index 1012b25..05ca1f9 100644
+--- a/runtime/mods.cpp
++++ b/runtime/mods.cpp
+@@ -372,10 +372,11 @@ std::string unescape(const std::string &s) {
+     return o;
+ }
+ void read_texts(int n, const Entry &e, const std::string &lang, modfs::Layer &layer) {
+-    // (the game's files: English, Spanish and French ones; another language's come in place of those, all three the same)
++    // (the USA version's files: English, Spanish and French ones; another language's come in place of those, all three the
++    // same. The European version has all five)
+     const std::string now = profile::language_romfs_suffix();
+     std::vector<std::string> files;
+-    if (lang == "de" || lang == "it") {
++    if (g_game.region != 2 && (lang == "de" || lang == "it")) {
+         if (now.find(lang) == std::string::npos) return;
+         files = {"message/msg_en.jmsg", "message/msg_es.jmsg", "message/msg_fr.jmsg"};
+     } else {
+@@ -501,7 +502,7 @@ void start(bool with_mods = false) {
+     if (up.empty() || !fs::exists(upath(up), ec)) up = g_game.dir + "/romfs_update.bin";
+     if (fs::exists(upath(up), ec)) images.push_back(up);
+     static modfs::Layer *layer;  // (kept: what it made is read from as long as the game runs)
+-    layer = new modfs::Layer(images);
++    layer = new modfs::Layer(images, profile::language_code());
+     for (const Listed &l : now().mods) {
+         if (!l.on || !with_mods) continue;
+         Mod &rep = report[l.id];
+@@ -623,6 +624,7 @@ void load() {
+     } catch (const std::exception &e) {  // (nothing a mod does may keep the game from starting)
+         LOG("[mods] left out: %s\n", e.what());
+         views[0] = views[1] = nullptr;
++        modchars::forget();
+         texture_list.clear();
+         notice = held_why = "The mods could not be read, so they are left out for now.";
+     }
+@@ -804,7 +806,7 @@ bool create(const std::string &name, bool copy_save, std::string &why) {
+     if (copy_save) {
+         if (!save_settled()) {
+             fs::remove(to, ec);
+-            return why = "The game is saving: try again in a moment", false;
++            return why = "The game is saving: close the menu for a moment, then try again", false;
+         }
+         save_lock();
+         for (const char *part : {"savedata", "savedata.format", "extdata"}) {
+@@ -854,12 +856,10 @@ bool remove(int i) {
+ static bool write_texts_now(std::string &path) {
+     std::vector<std::string> images = {g_game.dir + "/romfs.bin", g_game.dir + "/romfs_update.bin"};
+     if (const std::string s = profile::language_romfs_suffix(); !s.empty()) images.back() = g_game.dir + "/romfs_update_" + s + ".bin";
+-    modfs::Layer l(images);
++    modfs::Layer l(images, profile::language_code());
+     Bytes b;
+     std::map<u32, std::u16string> m;
+-    if (!l.game_file("pac/system.jarc", b) || !modfs::arc_edit(b, "message/msg_en.jmsg", [&](Bytes &x) { return modfs::msg_read(x, m), false; })) {
+-        if (m.empty()) return false;
+-    }
++    if (!l.game_texts("en", b) || !modfs::msg_read(b, m)) return false;
+     path = root() + "/game texts.txt";
+     std::ofstream f(upath(path), std::ios::binary);
+     f << "\xEF\xBB\xBF# The game's texts. In a mod, a file text.txt with lines like these changes them.\n";
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index 343a76d..b53e7f4 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -437,9 +437,11 @@
+ #include "search.h"
+ #include "skip.h"
+ #include "speedup.h"
++#include "turning.h"
+ #include "battlecam.h"
+ #include "battleforms.h"
+ #include "steam.h"
++#include "turning.h"
+ #include "newversion.h"
+ #include "mods.h"
+ #include "modchars.h"
+@@ -1615,6 +1617,10 @@ bool parse_line(const std::string &line, std::string &err) {
+             speedup::install(g);
+             return true;
+         }
++        if (n.size() + 2 == t.size() && k == "turning" && n.size() == 2) {
++            turning::install(n[0], n[1]);
++            return true;
++        }
+         if (n.size() + 2 == t.size() && k == "battlecam" && n.size() == 9) {
+             battlecam::install(n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7], n[8]);
+             return true;
+@@ -1652,7 +1658,7 @@ bool parse_line(const std::string &line, std::string &err) {
+             originals::install(n[0], n[1], std::vector<std::string>(t.begin() + 4, t.end()));
+             return true;
+         }
+-        err = "expected 'extra mods', 'extra steam', 'extra skip <talk update> <scene update> <title pages update>', 'extra search <list page update>', 'extra look <maker update>', 'extra characters <shown> <field update>', 'extra portraits <title pages update>', "
++        err = "expected 'extra mods', 'extra steam', 'extra turning <turn step> <updates a second>', 'extra skip <talk update> <scene update> <title pages update>', 'extra search <list page update>', 'extra look <maker update>', 'extra characters <shown> <field update>', 'extra portraits <title pages update>', "
+               "'extra gifts <field update>', 'extra speedup <scenes> <update> <tail> <6 x function, argument> <network>', 'extra battlecam <camera step> <scene end> <new look step> <draw> <shown camera> <updates a second> <animations> <all played> <sleep>', 'extra battleforms <fighters> <update> <moves> <learn> <give> <row> <effect> <second> <third>', 'extra originals <language function> <name's place above sp> <scene>...' or 'extra originals picture <changed> <original> <where>', '... in <file>...', '... file <file> <content>'";
+         return false;
+     }
+@@ -4164,6 +4170,15 @@ std::string language_romfs_suffix() {
+     return i < 0 || lang_sfx.empty() ? "" : lang_sfx[i];
+ }
+ 
++std::string language_code() {
++    if (const std::string s = language_romfs_suffix(); !s.empty()) return s;
++    const int i = language_index();
++    static const std::pair<const char *, const char *> codes[] = {{"French", "fr"}, {"German", "de"}, {"Italian", "it"}, {"Spanish", "es"}};
++    for (const auto &[name, code] : codes)
++        if (i >= 0 && i < (int)lang_opts.size() && lang_opts[(size_t)i].first == name) return code;
++    return "en";
++}
++
+ bool uses_runtime(const std::string &flag) {
+     for (const Value &v : values)
+         if (v.type == 'r' && v.flag == flag) return true;
+diff --git a/runtime/profile.h b/runtime/profile.h
+index 26237c1..de6f0ca 100644
+--- a/runtime/profile.h
++++ b/runtime/profile.h
+@@ -187,6 +187,7 @@ bool uses_runtime(const std::string &flag);        // the profile has a value re
+ // and the one chosen (the setting's name, before the game starts; read as the game sets its language)
+ const std::vector<std::pair<std::string, int>> &languages();
+ void set_language(const std::string &name);
++std::string language_code();           // the chosen language: "en", "fr", "de", "it", "es" ("en" for any other)
+ std::string language_romfs_suffix();  // the chosen language's update RomFS suffix ("": romfs_update.bin)
+ void set_runtime(const std::string &flag, s64 v);
+ // "uitouch": the screen the touch now down (or last let go) came from, set before the game reads it, and whether a
+diff --git a/runtime/savecopy.cpp b/runtime/savecopy.cpp
+index db74df9..d095990 100644
+--- a/runtime/savecopy.cpp
++++ b/runtime/savecopy.cpp
+@@ -150,6 +150,7 @@ void start(unsigned w) {
+ }  // namespace
+ 
+ bool settled() { return !writes.load() || !last_write.load() || frames - last_write >= kQuietAtQuit; }
++bool on_hold() { return held; }
+ void hold() {
+     if (worker.joinable()) worker.join();  // (before the save lock is taken: the worker needs it)
+     held = true;
+diff --git a/runtime/savecopy.h b/runtime/savecopy.h
+index 198d9cd..d66ad3e 100644
+--- a/runtime/savecopy.h
++++ b/runtime/savecopy.h
+@@ -13,6 +13,7 @@ void forget();              // the save was replaced by hand: what the game wrot
+ void flush();               // quitting: a copy under way or due is finished first
+ bool copy_now(const std::string &suffix, bool only_if_changed);  // on this thread; false: nothing made
+ bool settled();             // the game has written nothing for a while: the save on disk is whole
++bool on_hold();             // hold() was called: until the game restarts
+ void hold();                // the save is about to be replaced: a copy under way is finished, no other starts (UI thread)
+ void release();             // ...it was not replaced after all
+ 
+diff --git a/runtime/settings.cpp b/runtime/settings.cpp
+index d4e3234..9704d7c 100644
+--- a/runtime/settings.cpp
++++ b/runtime/settings.cpp
+@@ -61,6 +61,7 @@ void settings_load() {
+     num("show_fps", s.show_fps);
+     num("aim_speed", s.aim_speed);
+     num("flight_speed", s.flight_speed);
++    num("flight_turning", s.flight_turning);
+     num("skip_intro", s.skip_intro);
+     num("hold_skip", s.hold_skip);
+     num("swords", s.swords);
+@@ -98,6 +99,7 @@ void settings_load() {
+     s.volume = std::clamp(s.volume, 0, 100);
+     s.ff_speed = s.ff_speed <= 0 ? 0 : std::clamp(s.ff_speed, 150, 800);
+     s.aim_speed = std::clamp(s.aim_speed, 25, 400);
++    s.flight_turning = s.flight_turning <= 25 ? 25 : s.flight_turning >= 150 ? 150 : (s.flight_turning + 12) / 25 * 25;
+     s.flight_speed = s.flight_speed >= 200 ? 200 : s.flight_speed >= 150 ? 150 : 100;
+     s.pip = std::clamp(s.pip, 0, 2);
+     s.pip_corner = std::clamp(s.pip_corner, 0, 3);
+@@ -121,7 +123,7 @@ void settings_save() {
+       << "\nforgive_unsaved=" << s.forgive_unsaved << "\nautosave=" << s.autosave
+       << "\npip=" << s.pip << "\npip_corner=" << s.pip_corner << "\npip_x=" << s.pip_x << "\npip_y=" << s.pip_y
+       << "\npip_size=" << s.pip_size << "\nauto_focus=" << s.auto_focus << "\nhud=" << s.hud
+-      << "\ntex_filter=" << s.tex_filter << "\ntexture_pack=" << s.texture_pack << "\nportraits=" << s.portraits << "\npack_ui=" << s.pack_ui << "\nfps60=" << s.fps60 << "\noutlines=" << s.outlines << "\nwidescreen=" << s.widescreen << "\nsmooth_motion=" << s.smooth << "\nitem_stacks=" << s.stack_items << "\naim_speed=" << s.aim_speed << "\nflight_speed=" << s.flight_speed << "\nskip_intro=" << s.skip_intro << "\nhold_skip=" << s.hold_skip << "\nswords=" << s.swords << "\nclassic_layout=" << s.classic_layout
++      << "\ntex_filter=" << s.tex_filter << "\ntexture_pack=" << s.texture_pack << "\nportraits=" << s.portraits << "\npack_ui=" << s.pack_ui << "\nfps60=" << s.fps60 << "\noutlines=" << s.outlines << "\nwidescreen=" << s.widescreen << "\nsmooth_motion=" << s.smooth << "\nitem_stacks=" << s.stack_items << "\naim_speed=" << s.aim_speed << "\nflight_speed=" << s.flight_speed << "\nflight_turning=" << s.flight_turning << "\nskip_intro=" << s.skip_intro << "\nhold_skip=" << s.hold_skip << "\nswords=" << s.swords << "\nclassic_layout=" << s.classic_layout
+       << "\nfree_camera=" << s.free_camera << "\ncamera_invert_y=" << s.camera_invert_y
+       << "\npad_prompts=" << s.pad_prompts << "\ngame_language=" << s.game_language << "\n";
+     if (const std::string b = bind::save(); !b.empty()) f << "binds=" << b << "\n";
+@@ -194,18 +196,27 @@ static bool replace_save(const SaveBackup *b, const char *suffix) {
+     save_lock();
+     bool ok = !save_exists() || save_backup_now(suffix);
+     if (!ok) why = "the save here could not be copied first";
+-    std::vector<const char *> come;
++    std::vector<const char *> come, bare;
+     if (b)
+         for (const char *part : kParts) {
+             const fs::path tmp = savecopy::beside(part_path(part), ".new");
+             const fs::path src = fs::path(std::u8string(b->path.begin(), b->path.end())) / part;
+             fs::remove_all(tmp, ec);
+             if (!ok || !fs::exists(src, ec)) continue;
+-            if (fs::is_empty(src, ec)) continue;  // (an empty extdata)
++            bool files = false;
++            for (auto it = fs::recursive_directory_iterator(src, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
++                if (std::error_code fe; it->is_regular_file(fe)) files = true;
++            if (!ec && !files) {  // (extdata made and never filled: its folders alone)
++                fs::copy(src, tmp, fs::copy_options::recursive, ec);
++                if (ec) ok = false, why = ec.message();
++                else bare.push_back(part);
++                continue;
++            }
+             ok = savecopy::copy_checked(src, tmp, why);
+             come.push_back(part);
+         }
+     if (ok && b && come.empty()) ok = false, why = "the copy holds no save";
++    come.insert(come.end(), bare.begin(), bare.end());
+     std::vector<const char *> moved;
+     for (const char *part : kParts) {
+         if (!ok) break;
+diff --git a/runtime/settings.h b/runtime/settings.h
+index 34ef1f6..aef7cc0 100644
+--- a/runtime/settings.h
++++ b/runtime/settings.h
+@@ -33,6 +33,7 @@ struct Settings {
+     std::string game_language;  // the game's text language, a name of its profile's "language" rule ("": the first)
+     std::string cheats_on;   // the profile's remembered cheats ("cheat ... remember") that are on: labels, '|' between
+     bool swords = true;      // a game's original version of what a release changed (games whose profile reads "swords")
++    int flight_turning = 100;  // percent: how quickly the player turns while flying (turning.cpp)
+     int flight_speed = 100; // percent: how fast the player flies (games whose profile reads the "flight" flag: 0 = 100, 1 = 150, 2 = 200)
+     int aim_speed = 100;    // percent: aiming with the right stick and the mouse (games with an "aim" profile)
+     s64 clock_offset = 0;   // seconds added to the Mac's clock for the 3DS clock
+diff --git a/runtime/turning.cpp b/runtime/turning.cpp
+new file mode 100644
+index 0000000..3afa6a5
+--- /dev/null
++++ b/runtime/turning.cpp
+@@ -0,0 +1,67 @@
++// How quickly the player turns and climbs while flying, from the "Flight turning" setting. The game's turn step (r0 the
++// player) adds the stick's cube times a number of degrees to the two angles, at each update. There are three pairs of
++// those numbers, for flying as usual and in two faster ways; the game copies them from the area's record when flying
++// starts. Here they are copied again before each step, times the setting, so that a change shows at once and 100% is
++// the game's own. The game knows 30 updates a second only: with "60 fps" on it turned twice as fast.
++#include "turning.h"
++
++#include <cmath>
++#include <cstdlib>
++#include <cstring>
++
++#include "cpu.h"
++#include "kernel.h"
++#include "settings.h"
++
++namespace turning {
++namespace {
++bool on;
++u32 rate_;
++constexpr u32 kRecord = 0x2e98;                         // the player's: the area's record
++constexpr u32 kLevel = 0x174;                           // the record's: what is left of the angle at each update
++constexpr u32 kIdle = 0x26a9, kWait = 0x26b4;           // the player's: no stick, and the updates before that
++constexpr struct { u32 record, player; } kDegrees[] = {  // up and down, left and right
++    {0x130, 0x2600}, {0x134, 0x2620}, {0x13c, 0x2604}, {0x140, 0x2624}, {0x148, 0x25fc}, {0x14c, 0x261c}};
++
++void hook_turn(CPU *c) {
++    const u32 player = c->r[0], record = r32(player + kRecord);
++    if (!record) return;
++    const u32 rate = r32(rate_) == 60 ? 60 : 30;  // updates a second
++    for (const auto &d : kDegrees) {
++        const u32 v = r32(record + d.record);
++        float f;
++        memcpy(&f, &v, 4);
++        f *= (float)g_settings.flight_turning / 100 * 30 / (float)rate;
++        u32 w;
++        memcpy(&w, &f, 4);
++        w32(player + d.player, w);
++    }
++    // Without the stick the player levels out after a moment: a count of updates, then a part of the angle at each
++    static u32 of, own, put;
++    static bool odd;
++    if (record != of || r32(record + kLevel) != put) of = record, own = r32(record + kLevel);
++    put = own;
++    if (rate == 60) {
++        float f;
++        memcpy(&f, &own, 4);
++        f = std::sqrt(f);
++        memcpy(&put, &f, 4);
++        if (const u32 left = r32(player + kWait); (odd = !odd) && left && r8(player + kIdle)) w32(player + kWait, left + 1);
++    }
++    w32(record + kLevel, put);
++    static const bool trace = getenv("RECOMP_TURN_TRACE") != nullptr;
++    if (trace) {
++        float up, side;
++        const u32 a = r32(player + 0x34), b = r32(player + 0x38);
++        memcpy(&up, &a, 4), memcpy(&side, &b, 4);
++        LOG("[turning] %.4f %.4f\n", up, side);
++    }
++}
++}  // namespace
++
++void install(u32 turn, u32 rate) {
++    on = true, rate_ = rate;
++    rt_add_dispatch_hook(turn, hook_turn);
++}
++bool available() { return on; }
++}  // namespace turning
+diff --git a/runtime/turning.h b/runtime/turning.h
+new file mode 100644
+index 0000000..c272f99
+--- /dev/null
++++ b/runtime/turning.h
+@@ -0,0 +1,8 @@
++// "Flight turning" (Dragon Ball Fusions 2.2.0), turned on by the profile's "extra turning" line. See turning.cpp.
++#pragma once
++#include "rt.h"
++
++namespace turning {
++void install(u32 turn, u32 rate);  // the turn step, and where the game keeps its updates a second
++bool available();
++}
+diff --git a/tools/check_lang.py b/tools/check_lang.py
+new file mode 100644
+index 0000000..9aad49b
+--- /dev/null
++++ b/tools/check_lang.py
+@@ -0,0 +1,137 @@
++#!/usr/bin/env python3
++"""Lists the runtime's own texts that have no entry (or an empty one) in runtime/lang.cpp's table, and entries whose
++translations do not take the same printf arguments. Exit status 1 if there is anything to list.
++
++A text is a string literal that reaches the player: an argument of one of the calls that translate or show words
++(CALLS below), or the value given to a "why" (a reason the menu shows). What only the log sees is not looked at.
++"""
++import re
++import sys
++from pathlib import Path
++
++RUNTIME = Path(__file__).resolve().parent.parent / "runtime"
++
++# the calls that translate their words (menu.cpp's row helpers and notices, lang::tr / fmt, gifts' and look's own)
++CALLS = {"T", "F", "tr", "fmt", "say", "notice", "confirm", "finished", "sec", "info", "para", "val", "tog", "go",
++         "link", "ours", "keyed", "time_text", "status"}
++# calls whose literals are not words for the player, even inside one of the above
++NOT_WORDS = {"LOG", "getenv", "compare", "strcmp", "strncmp", "find", "rfind", "starts_with", "substr", "command",
++             "flag", "value", "printf", "fprintf"}
++NAMES = {"why", "held_why", "error", "note"}
++# files whose "why" only goes to the log
++LOG_WHY = {"profile.cpp", "quicksave.cpp", "savecopy.cpp", "settings.cpp"}
++# the same in every language (names, key names, units, formats)
++SAME = {"F2", "F4", "F5", "F6", "F9", "F11", "Esc", "Tab", "3DS", "Steam", "fps", "OK"}
++
++TOKEN = re.compile(r'//[^\n]*|/\*.*?\*/|(?P<str>"(?:\\.|[^"\\\n])*")|(?P<chr>\'(?:\\.|[^\'\\\n])+\')'
++                   r'|(?P<id>[A-Za-z_]\w*)|(?P<punct>==|!=|::|->|[^\sA-Za-z_])', re.S)
++DEVICE = re.compile(r'(?:std::string\()?"((?:\\.|[^"\\\n])*)"\)?\s*\+\s*(?:std::string\()?kDevice\)?\s*\+\s*"')
++ESCAPES = {"n": "\n", "t": "\t", '"': '"', "\\": "\\", "'": "'"}
++
++
++def unescape(s):
++    return re.sub(r"\\(.)", lambda m: ESCAPES.get(m[1], "\\" + m[1]), s[1:-1])
++
++
++def tokens(path):
++    """(kind, text, line) with neighbouring string literals joined"""
++    text = path.read_text(encoding="utf-8")
++    text = DEVICE.sub(r'"\1computer', text)  # (menu.cpp joins the computer's kind into some texts)
++    out = []
++    for m in TOKEN.finditer(text):
++        kind = m.lastgroup
++        if not kind:
++            continue
++        line = text.count("\n", 0, m.start()) + 1
++        if kind == "str":
++            if out and out[-1][0] == "str":
++                out[-1] = ("str", out[-1][1] + unescape(m[0]), out[-1][2])
++                continue
++            out.append(("str", unescape(m[0]), line))
++        else:
++            out.append((kind, m[0], line))
++    return out
++
++
++def table():
++    toks = tokens(RUNTIME / "lang.cpp")
++    start = next(i for i, t in enumerate(toks) if t[1] == "kTable")
++    entries, row, depth = {}, [], 0
++    for kind, text, line in toks[start:]:
++        if text == "{":
++            depth += 1
++            row = []
++        elif text == "}":
++            depth -= 1
++            if depth == 1 and row:
++                entries[row[0]] = row[1:]
++                row = []
++            elif depth == 0:
++                break
++        elif kind == "str" or text == "nullptr":
++            row.append(text if kind == "str" else None)
++    return entries
++
++
++def words(s):
++    return s not in SAME and re.search(r"[A-Za-zÀ-ÿ]{2}", s) is not None
++
++
++def texts(path):
++    """the literals of one file that the player is shown, with their lines"""
++    toks = tokens(path)
++    stack = []  # the call (or "") each open bracket belongs to
++    reason = False  # in a statement that gives a "why"
++    for i, (kind, text, line) in enumerate(toks):
++        if text in "([{" and kind == "punct":
++            before = toks[i - 1] if i else ("", "", 0)
++            stack.append(before[1] if text == "(" and before[0] == "id" else text if text != "(" else "")
++        elif text in ")]}" and kind == "punct":
++            if stack:
++                stack.pop()
++        elif text == ";":
++            reason = False
++        elif kind == "punct" and text == "=" and i and toks[i - 1][1] in NAMES and path.name not in LOG_WHY:
++            reason = True
++        elif kind == "str":
++            calls = [c for c in stack if c in CALLS or c in NOT_WORDS]
++            compared = toks[i - 1][1] in ("==", "!=") or i + 1 < len(toks) and toks[i + 1][1] in ("==", "!=")
++            if compared or not words(text) or (calls and calls[-1] in NOT_WORDS):
++                continue
++            if reason or calls:
++                # (a lower-case single word is a setting's or a file's name, not a text)
++                if re.fullmatch(r"[a-z0-9_.\-/]+", text):
++                    continue
++                yield text, line
++
++
++def args(s):
++    return re.findall(r"%[-+ #0]*[\d*]*(?:\.[\d*]+)?(?:hh|h|ll|l|z)?[diouxXeEfgGcsp]", s.replace("%%", ""))
++
++
++def main():
++    have = table()
++    missing = {}
++    for path in sorted(RUNTIME.rglob("*.cpp")):
++        if path.name == "lang.cpp":
++            continue
++        for text, line in texts(path):
++            if text not in have:
++                missing.setdefault(text, f"{path.relative_to(RUNTIME)}:{line}")
++    bad = 0
++    for text, at in missing.items():
++        print(f"{at}: {text!r}")
++        bad += 1
++    for en, rest in have.items():
++        if len(rest) != 4 or not all(rest):
++            print(f"lang.cpp: not all of fr, de, it, es: {en!r}")
++            bad += 1
++        elif "%a" not in en and any(args(t) != args(en) for t in rest):
++            print(f"lang.cpp: other printf arguments: {en!r}")
++            bad += 1
++    print(f"{bad} to fix, {len(have)} entries", file=sys.stderr)
++    return 1 if bad else 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())

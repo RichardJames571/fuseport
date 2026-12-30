@@ -1,0 +1,2285 @@
+diff --git a/runtime/allies.cpp b/runtime/allies.cpp
+new file mode 100644
+index 0000000..bf8096c
+--- /dev/null
++++ b/runtime/allies.cpp
+@@ -0,0 +1,505 @@
++// Allies' looks (allies.h). Dragon Ball Fusions 2.2.0's addresses; the fields were read in its code and data.
++// A character is a row of the characters' table (0x54: +0 id, +9 build, +0xa and +0xb its poses, +0x10 the CRC-32 of its
++// look's name) and a look, a record of 0x120: 19 colours from +0x14 (each three floats; the eyes' is the 17th), the
++// parts' numbers from +0xf8 (body, legs, head, hair, face), its height at +0x114. All looks lie in one archive that
++// stays loaded ([0x6fc140]+0x68, searched by name); the player's character has records of the same kind after it, made
++// from the save (+0x490 the first). Whoever needs a model, in the field, a menu, a battle or a scene, asks 0x58d1f0 for
++// the record and copies from it. So:
++//   an ally's changed look is written into the loaded archive and its poses into the loaded row: everything that is made
++//   from then on has it, and the original, kept here, goes back in the same way. The game's save knows nothing of it.
++//   the Changing Room edits the record of the player's character. While it runs an update of its own for an ally, that
++//   record holds the ally's (Lend), and is put back before anything else of the game runs.
++// Who is changed is kept in recomp_allies.txt in the save's folder, a line each, written as the game saves.
++#include "allies.h"
++#include "look.h"
++
++#include <atomic>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <filesystem>
++#include <fstream>
++#include <map>
++#include <mutex>
++#include <sstream>
++#include <utility>
++#include <vector>
++
++#include "gameaddr.h"
++#include "kernel.h"
++#include "mods.h"
++#include "search.h"
++
++namespace allies {
++namespace {
++
++GameAddr kLooks{0x6fc140}, kDb{0x6fc1d0};
++constexpr u32 kArchive = 0x68, kHeroLook = 0x490, kLookSize = 0x120, kColours = 0x14, kEyes = 0xd4, kParts = 0xf8, kSize = 0x114;
++constexpr u32 kRows = 0x78, kRowCount = 0x7c, kRowSize = 0x54, kRowLook = 0x10, kRowName = 0x18, kRecords = 0xc30, kAlly = 1;
++constexpr u32 kCharacters = 0x440, kHeroIndex = 0x44c;
++constexpr u32 kSizes = 22, kBuilds = 8, kPoses = 49;
++GameAddr kText16{0x158ee0}, kTexts{0x6fe9b8};
++GameAddr kGoTo{0x3f2b68};  // f(page, the page's name, how it changes, 0)
++GameAddr kLeaveRoom{0x369ba0};  // f(the room's page, it is left without keeping): the maker goes where it was told to
++constexpr u32 kListPage = 0x75ad07cf, kMakerPage = 0x56db2348;
++constexpr u32 kPageAsked = 0x24, kAskedSize = 0x2c, kAskedWay = 0x8, kAskedArg = 0xc, kAskedPage = 0x10, kWayTo = 2;
++GameAddr kScenes{0x518b20}, kScene{0x6fd868};  // the scene machine's update (virtual), the machine
++constexpr u32 kSceneNow = 0x464, kTitle = 0x23;
++GameAddr kListEnter{0x403ec4}, kListButton{0x403e54};  // the Character List's (virtual)
++constexpr u32 kListAt = 0xe1c, kNodeName = 0x1b0, kTapped = 0, kPressed = 5;
++
++bool on_;
++std::mutex m;  // (edits_: the icons' thread reads the stamps)
++struct Edit {
++    Look look;
++    u32 stamp = 0;        // (stamp_of)
++    u32 key = 0;          // the CRC-32 of its look's name as it was then
++    std::string line;     // as in the file, for a character that is not there now
++};
++std::map<u32, Edit> edits_;          // by the character's id
++struct Was {
++    u32 at = 0, row = 0;             // the record and the row in the game's memory
++    u8 rec[kLookSize]{}, pose[3]{};
++    Look look;
++};
++std::map<u32, Was> was_;             // by the look's CRC: the game's own, of those that were changed
++bool dirty_, pending_, titled_;
++u32 who_;                            // the ally's index (0: the player's character)
++bool picking_, chosen_;
++u32 asked_;                          // what the maker was opened with (where it leads to), and its words
++u8 asked_was[0x2c];
++Look now_;
++std::atomic<u32> changes_{0};
++
++bool trace() {
++    static const bool t = getenv("RECOMP_LOOK_TRACE") != nullptr;
++    return t;
++}
++
++std::string path() { return mods::data_root() + "/savedata/recomp_allies.txt"; }
++std::filesystem::path upath(const std::string &s) { return std::filesystem::path(std::u8string(s.begin(), s.end())); }
++
++// ---- the game's tables
++u32 row_at(u32 index) {
++    const u32 db = r32(kDb);
++    if (!db || index >= r32(db + kRowCount) || index >= kCharacters) return 0;
++    const u32 r = r32(db + kRows) + index * kRowSize;
++    return kernel::guest_readable(r, kRowSize) ? r : 0;
++}
++u32 index_of(u32 id) {
++    for (u32 i = 2; i < kCharacters; i++) {
++        const u32 r = row_at(i);
++        if (!r) break;
++        if (r32(r) == id) return i;
++    }
++    return 0;
++}
++u32 record_of(u32 look) {  // in the loaded archive: 0 none
++    const u32 l = r32(kLooks), a = l ? r32(l + kArchive) : 0;
++    if (!a || !kernel::guest_readable(a, 16) || memcmp(gptr(a), "jARC", 4)) return 0;
++    const u32 n = r32(a + 12);
++    if (n > 0x10000 || !kernel::guest_readable(a + 16, n * 20)) return 0;
++    for (u32 i = 0; i < n; i++) {
++        const u32 e = a + 16 + i * 20;
++        if (r32(e + 16) == look) return r32(e + 4) >= kLookSize && kernel::guest_readable(a + r32(e), kLookSize) ? a + r32(e) : 0;
++    }
++    return 0;
++}
++// is there such a part: its number is a kind and three fields, of which all ones fit any (as 0x58ad00 compares them)
++bool same_part(u32 a, u32 b) {
++    if ((a & 15) != (b & 15)) return false;
++    for (const auto [shift, bits] : {std::pair{4, 9}, {13, 8}, {21, 11}}) {
++        const u32 all = (1u << bits) - 1, x = a >> shift & all, y = b >> shift & all;
++        if (x != y && x != all && y != all) return false;
++    }
++    return true;
++}
++bool part_there(u32 part) {
++    const u32 l = r32(kLooks), kind = part & 15;
++    if (!l || !kind || kind == 15) return false;
++    const u32 t = kind < 8 ? l + 0x78 + 8 * (kind - 1) : l + 0xb0 + 8 * (kind - 8), size = kind < 8 ? 0x1c : 0xf4;
++    const u32 n = r32(t), rows = r32(t + 4);
++    if (n > 0x4000 || !kernel::guest_readable(rows, n * size)) return false;
++    for (u32 i = 0; i < n; i++)
++        if (same_part(part, r32(rows + i * size))) return true;
++    return false;
++}
++
++float rf(u32 a) { float f; const u32 w = r32(a); memcpy(&f, &w, 4); return f; }
++void wf(u32 a, float f) { u32 w; memcpy(&w, &f, 4); w32(a, w); }
++u32 colour_at(u32 rec, int i) { return rec + (i == 12 ? kEyes : kColours + 12 * (u32)i); }
++// (12 is kept as the eleventh here)
++constexpr int kColourOf[12] = {-1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12};
++
++Look look_in(u32 rec, u32 row) {
++    Look l;
++    l.size = r16(rec + kSize);
++    l.build = r8(row + 9), l.stand = r8(row + 0xa), l.second = r8(row + 0xb);
++    for (int i = 0; i < 5; i++) l.part[i] = r32(rec + kParts + 4 * i);
++    for (int i = 0; i < 12; i++) {
++        l.color[i] = ~0u;
++        if (kColourOf[i] < 0) continue;
++        const u32 a = colour_at(rec, kColourOf[i]);
++        if (rf(a) < 0) continue;
++        u32 w = 0;
++        for (int j = 0; j < 3; j++) w = w << 8 | (u32)std::lround(std::fmin(1.0f, std::fmax(0.0f, rf(a + 4 * j))) * 255);
++        l.color[i] = w;
++    }
++    return l;
++}
++}  // namespace
++
++void write(u32 rec, const Look &l) {
++    w16(rec + kSize, l.size);
++    for (int i = 0; i < 5; i++) w32(rec + kParts + 4 * i, l.part[i]);
++    for (int i = 1; i < 12; i++)
++        for (int j = 0; j < 3; j++) wf(colour_at(rec, kColourOf[i]) + 4 * j, l.color[i] == ~0u ? -1.0f : (float)(l.color[i] >> (16 - 8 * j) & 255) / 255);
++}
++
++namespace {
++// ---- a look into the game's memory
++Was *was_of(u32 row) {  // the game's own, read before the first change
++    const u32 key = r32(row + kRowLook), rec = record_of(key);
++    if (!rec) return nullptr;
++    Was &w = was_[key];
++    if (w.at == rec) return &w;
++    w.at = rec, w.row = row;
++    memcpy(w.rec, gptr(rec), kLookSize);
++    for (int i = 0; i < 3; i++) w.pose[i] = r8(row + 9 + i);
++    w.look = look_in(rec, row);
++    return &w;
++}
++void put(const Was &w, const Look *l) {  // (nullptr: the game's own, byte for byte)
++    memcpy(gptr(w.at), w.rec, kLookSize);
++    for (int i = 0; i < 3; i++) w8(w.row + 9 + i, w.pose[i]);
++    if (!l) return;
++    write(w.at, *l);
++    w8(w.row + 9, l->build), w8(w.row + 0xa, l->stand), w8(w.row + 0xb, l->second);
++}
++constexpr int HAIR = 3;
++// what of it this game can show: the rest as the game has it
++Look sound(const Look &l, const Look &own) {
++    Look o = l;
++    if (o.size >= kSizes) o.size = own.size;
++    if (o.build >= kBuilds) o.build = own.build;
++    if (o.stand >= kPoses) o.stand = own.stand;
++    if (o.second >= kPoses) o.second = own.second;
++    for (int i = 0; i < 5; i++) {
++        const u32 p = o.part[i], kind = p & 15;
++        if (p == own.part[i] || (i == HAIR && p == ~0u)) continue;  // (some of the game's have no hair)
++        if ((kind != (u32)i + 1 && kind != (u32)i + 8) || !part_there(p)) o.part[i] = own.part[i];
++    }
++    for (int i = 0; i < 12; i++)
++        if (own.color[i] == ~0u || o.color[i] > 0xffffff) o.color[i] = own.color[i];
++    return o;
++}
++
++// ---- the file: id, look's CRC, size, build, poses, parts, colours
++std::string line_of(u32 id, const Edit &e) {
++    char b[400];
++    const Look &l = e.look;
++    int n = snprintf(b, sizeof b, "%x %08x size %u build %u pose %u %u %d parts", id, e.key, l.size, l.build, l.stand, l.second, l.victory);
++    for (u32 p : l.part) n += snprintf(b + n, sizeof b - n, " %x", p);
++    n += snprintf(b + n, sizeof b - n, " colors");
++    for (int i = 1; i < 12; i++) n += l.color[i] == ~0u ? snprintf(b + n, sizeof b - n, " -") : snprintf(b + n, sizeof b - n, " %06x", l.color[i]);
++    return b;
++}
++u32 stamp_of(u32 id, Look k) {
++    u32 h = 0x811c9dc5;
++    k.stand = k.second = 0, k.victory = 0;  // (an icon shows the plain pose)
++    for (const char ch : line_of(id, {k, 0, 0, {}})) h = (h ^ (u8)ch) * 0x01000193;
++    return h ? h : 1;
++}
++bool parse(const std::string &line, u32 &id, Edit &e) {
++    std::istringstream s(line);
++    std::string a[5];
++    unsigned size, build, stand, second;
++    int victory;
++    if (!(s >> std::hex >> id >> e.key >> a[0] >> std::dec >> size >> a[1] >> build >> a[2] >> stand >> second >> victory >> a[3])) return false;
++    if (a[0] != "size" || a[1] != "build" || a[2] != "pose" || a[3] != "parts" || size > 0xffff || build > 255 || stand > 255 || second > 255) return false;
++    e.look.size = (u16)size, e.look.build = (u8)build, e.look.stand = (u8)stand, e.look.second = (u8)second;
++    e.look.victory = victory < 0 || victory > 200 ? 0 : victory;
++    for (u32 &p : e.look.part)
++        if (!(s >> std::hex >> p)) return false;
++    if (!(s >> a[4]) || a[4] != "colors") return false;
++    e.look.color[0] = ~0u;
++    for (int i = 1; i < 12; i++) {
++        std::string c;
++        if (!(s >> c)) return false;
++        e.look.color[i] = c == "-" ? ~0u : (u32)strtoul(c.c_str(), nullptr, 16);
++    }
++    e.line = line;
++    return true;
++}
++void read_file() {
++    std::ifstream f(upath(path()), std::ios::binary);
++    std::map<u32, Edit> all;
++    for (std::string line; std::getline(f, line) && all.size() < kCharacters;) {
++        u32 id;
++        Edit e;
++        if (!line.empty() && line.back() == '\r') line.pop_back();
++        if (!line.empty() && line[0] != '#' && parse(line, id, e)) e.stamp = stamp_of(id, e.look), all[id] = e;
++    }
++    std::lock_guard<std::mutex> l(m);
++    edits_ = std::move(all);
++    dirty_ = false;
++    LOG("[allies] %zu allies with a look of the player's\n", edits_.size());
++}
++bool apply() {  // false: the game has not loaded its tables yet
++    if (!r32(kLooks) || !r32(kDb) || !row_at(2) || !record_of(r32(row_at(2) + kRowLook))) return false;
++    for (auto &[key, w] : was_)
++        if (w.at) put(w, nullptr);
++    std::lock_guard<std::mutex> l(m);
++    for (auto &[id, e] : edits_) {
++        const u32 i = index_of(id), row = i ? row_at(i) : 0;
++        if (!row || r32(row + kRowLook) != e.key) continue;  // (a mod's character without its mod: the line stays)
++        Was *w = was_of(row);
++        if (!w) continue;
++        const Look look = sound(e.look, w->look);
++        put(*w, &look);
++        if (trace()) LOG("[allies] %x at %08x: %s\n", id, w->at, line_of(id, e).c_str());
++    }
++    changes_++;
++    return true;
++}
++
++// every update of the game's scenes: the save is read before the tables are there, and those may be loaded again
++void tick(CPU *) {
++    static u32 looks, rows;
++    const u32 l = r32(kLooks), d = r32(kDb), at = l ? r32(l + kArchive) : 0, r = d ? r32(d + kRows) : 0;
++    if (at != looks || r != rows) looks = at, rows = r, was_.clear(), pending_ = true;
++    // back at the title: what was not saved is gone, whether the game reads its files again or not
++    const u32 s = r32(kScene);
++    const bool title = s && r32(s + kSceneNow) == kTitle;
++    if (title && !titled_ && trace()) LOG("[allies] the title is up\n");
++    if (title && !titled_) read_file(), look::at_title(), pending_ = true;
++    titled_ = title;
++    if (pending_ && at && r && apply()) pending_ = false;
++}
++
++// ---- the list
++void list_enter_hook(CPU *c) {
++    if (picking_) search::lend(c->r[0]);
++}
++void choose(u32 index);
++void leave(CPU *c, u32 page) {  // to a new maker, asked for as the old one was
++    picking_ = false, chosen_ = true;
++    if (asked_) memcpy(gptr(asked_), asked_was, kAskedSize);
++    rt_guest_call(c, kGoTo, page, kMakerPage, 1, asked_);
++    c->r[0] = 1;
++}
++void list_button_hook(CPU *c) {
++    static bool inside;
++    if (!picking_ || inside) return;
++    const u32 page = c->r[0], button = c->r[1], event = c->r[2], ret = c->r[14];
++    const char *n = (const char *)gptr(button + kNodeName);
++    if (trace()) LOG("[allies] list: button %.24s event %u, at %d\n", n, event, r32(page + kListAt));
++    inside = true;
++    if (!event && !strcmp(n, "back")) {
++        leave(c, page);
++        c->pc = ret;
++    } else {
++        const u32 r = rt_guest_call(c, kListButton, page, button, event, c->r[3]);
++        c->r[0] = r;
++        c->pc = ret;
++        const u32 at = r32(page + kListAt);
++        if ((event == kTapped || event == kPressed) && !strcmp(n, "char") && can(at)) {
++            choose(at);
++            leave(c, page);
++            c->pc = ret;
++        }
++    }
++    inside = false;
++}
++}  // namespace
++
++// ---- the room
++u32 row() { return who_ ? row_at(who_) : 0; }
++const Look *now() { return row() ? &now_ : nullptr; }
++const Look *original() {
++    const u32 r = row();
++    const Was *w = r ? was_of(r) : nullptr;
++    return w ? &w->look : nullptr;
++}
++bool changed() {
++    const Look *l = original();
++    return l && !(*l == now_);
++}
++std::string name(CPU *c) {
++    const u32 r = row();
++    std::string o;
++    if (!r) return o;
++    u32 at = rt_guest_call(c, kText16, r32(kTexts), r32(r + kRowName));
++    for (int i = 0; at && i < 40; i++, at += 2) {
++        const u32 u = r16(at);
++        if (!u) break;
++        if (u < 0x80) o += (char)u;
++        else if (u < 0x800) o += (char)(0xc0 | u >> 6), o += (char)(0x80 | (u & 63));
++        else o += (char)(0xe0 | u >> 12), o += (char)(0x80 | (u >> 6 & 63)), o += (char)(0x80 | (u & 63));
++    }
++    return o;
++}
++void keep(const Look &l) {
++    const u32 r = row();
++    Was *w = r ? was_of(r) : nullptr;
++    if (!w) return;
++    const u32 id = r32(r);
++    now_ = l;
++    put(*w, &l);
++    std::lock_guard<std::mutex> k(m);
++    if (l == w->look) {
++        edits_.erase(id);
++    } else {
++        Edit &e = edits_[id];
++        e.look = l, e.key = r32(r + kRowLook), e.line.clear();
++        e.line = line_of(id, e), e.stamp = stamp_of(id, l);
++    }
++    dirty_ = true, changes_++;
++    LOG("[allies] %x: %s\n", id, edits_.count(id) ? edits_[id].line.c_str() : "as the game has it");
++}
++void room_opened() { who_ = 0, chosen_ = picking_ = false; }
++bool chosen() { return std::exchange(chosen_, false); }
++// The maker (it is a page as well, under the room's) frees its model as it goes, so it has to go with the room: its
++// own "left without keeping" is told to lead to the list.
++void to_list(CPU *c, u32 page, u32 mk) {
++    asked_ = r32(mk + kPageAsked);
++    if (!asked_) return;
++    memcpy(asked_was, gptr(asked_), kAskedSize);
++    w32(asked_ + kAskedArg, 0), w32(asked_ + kAskedPage, kListPage), w8(asked_ + kAskedWay, kWayTo);
++    picking_ = true;
++    const u8 mode = r8(asked_);
++    w8(asked_, 0);  // (2, the room: it would fade to black on the way out, as it does to the field)
++    rt_guest_call(c, kLeaveRoom, page, 1);
++    w8(asked_, mode);
++}
++
++namespace {
++void choose(u32 index) {
++    who_ = index >= kCharacters ? 0 : index;
++    if (const u32 r = row()) {
++        const u32 rec = record_of(r32(r + kRowLook));
++        was_of(r);
++        if (rec) now_ = look_in(rec, r);
++        else who_ = 0;
++        std::lock_guard<std::mutex> l(m);
++        if (const auto e = edits_.find(r32(r)); e != edits_.end()) now_.victory = e->second.look.victory;
++    }
++}
++u8 heros_[kLookSize];
++int lent_;
++}  // namespace
++
++Lend::Lend() {
++    const u32 r = row(), l = r32(kLooks), rec = r && l ? record_of(r32(r + kRowLook)) : 0;
++    if (!rec || lent_) return;
++    did = true, lent_++;
++    memcpy(heros_, gptr(l + kHeroLook), kLookSize);
++    memcpy(gptr(l + kHeroLook), gptr(rec), kLookSize);
++}
++Lend::~Lend() {
++    if (!did) return;
++    lent_--;
++    memcpy(gptr(r32(kLooks) + kHeroLook), heros_, kLookSize);
++}
++
++Own::Own(u32 look) {
++    static_assert(sizeof worn >= kLookSize);
++    const auto w = was_.find(look);
++    if (w == was_.end() || !w->second.at || w->second.at != record_of(look)) return;
++    at = w->second.at;
++    memcpy(worn, gptr(at), kLookSize);
++    memcpy(gptr(at), w->second.rec, kLookSize);
++}
++Own::~Own() {
++    if (at) memcpy(gptr(at), worn, kLookSize);
++}
++
++int victory_of(u32 look) {
++    std::lock_guard<std::mutex> l(m);
++    for (const auto &[id, e] : edits_)
++        if (e.key == look) return e.look.victory;
++    return 0;
++}
++
++bool picking() { return picking_; }
++bool can(u32 index) {
++    if (index >= kCharacters) return index == kHeroIndex;
++    const u32 db = r32(kDb), all = r32(db + kRecords), at = all ? r32(all) : 0, r = row_at(index);
++    if (index < 2 || !at || !r || !(r32(at + 16 * index + 12) & kAlly)) return false;
++    // (one single model, without legs and head of its own, has nothing to change and the maker cannot show it: the
++    // Great Apes and the like, which the game lets nobody recruit; a mod may)
++    const u32 rec = record_of(r32(r + kRowLook));
++    return rec && r32(rec + kParts + 4) != ~0u && r32(rec + kParts + 8) != ~0u;
++}
++
++u32 stamp(int index) {
++    const u32 r = index < 2 ? 0 : row_at((u32)index);
++    if (!r) return 0;
++    std::lock_guard<std::mutex> l(m);
++    const auto e = edits_.find(r32(r));
++    return e == edits_.end() ? 0 : e->second.stamp;
++}
++bool worn(u32 stamp) {
++    std::lock_guard<std::mutex> l(m);
++    for (const auto &[id, e] : edits_)
++        if (e.stamp == stamp) return true;
++    return false;
++}
++u32 changes() { return changes_; }
++bool any() {
++    std::lock_guard<std::mutex> l(m);
++    return !edits_.empty();
++}
++
++void opened(const std::string &file) {
++    if (!on_) return;
++    const std::string dir = mods::data_root() + "/savedata/";
++    if (!file.compare(0, dir.size(), dir)) {
++        read_file(), pending_ = true;  // (what was not saved is gone, as the rest of it: a save is not read as it is written)
++        if (trace()) LOG("[allies] the game reads %s\n", file.c_str() + dir.size());
++    }
++}
++void save_written(const std::string &file) {
++    const std::string dir = mods::data_root() + "/savedata/";
++    if (!on_ || !dirty_ || file.compare(0, dir.size(), dir)) return;
++    std::string all;
++    {
++        std::lock_guard<std::mutex> l(m);
++        for (const auto &[id, e] : edits_) all += e.line + "\n";
++        dirty_ = false;
++    }
++    std::error_code ec;
++    if (all.empty()) {
++        std::filesystem::remove(upath(path()), ec);
++        return;
++    }
++    const std::string tmp = path() + ".tmp";
++    bool good;
++    {
++        std::ofstream o(upath(tmp), std::ios::binary);
++        o << "# Allies' looks from the Changing Room. Take this file away for the game's own.\n" << all;
++        good = (bool)o.flush();
++    }
++    if (good) std::filesystem::rename(upath(tmp), upath(path()), ec);  // (over the old one, on Windows too)
++    if (!good || ec) dirty_ = true;
++}
++void new_game() {
++    if (!on_) return;
++    for (auto &[key, w] : was_)
++        if (w.at) put(w, nullptr);
++    std::lock_guard<std::mutex> l(m);
++    if (edits_.empty()) return;
++    edits_.clear();
++    dirty_ = true, changes_++;
++}
++
++void install() {
++    if (on_) return;
++    on_ = true;
++    rt_add_dispatch_hook(kScenes, tick);
++    rt_add_dispatch_hook(kListEnter, list_enter_hook);
++    rt_add_dispatch_hook(kListButton, list_button_hook);
++}
++
++}  // namespace allies
+diff --git a/runtime/allies.h b/runtime/allies.h
+new file mode 100644
+index 0000000..bcd32a3
+--- /dev/null
++++ b/runtime/allies.h
+@@ -0,0 +1,64 @@
++// The looks of recruited allies, changed in the game's own Changing Room (Dragon Ball Fusions; part of a profile's
++// "extra look" line): the room is lent the ally's look in the place of the player's, look.cpp's pages do the rest, and
++// what comes out goes into the game's loaded table of looks, from which every model of the character is made. Kept in
++// a file beside the save. See allies.cpp.
++#pragma once
++#include <string>
++
++#include "cpu.h"
++
++namespace allies {
++
++struct Look {               // what can be changed of a character
++    u16 size = 0;           // its height (the row of chara/param/tall.bin)
++    u8 build = 0, stand = 0, second = 0;  // in its row: how it stands and moves
++    int victory = 0;        // look.cpp's number for the pose after a won battle (0: its own)
++    u32 part[5]{};          // body, legs, head, hair, face
++    u32 color[12]{};        // 1 to 10 and 12 as the maker counts them: 0xrrggbb, ~0 none
++    bool operator==(const Look &) const = default;
++};
++
++void install();
++
++// ---- the room (look.cpp, the game's thread)
++u32 row();                  // the row of the ally the room is about, 0: the player's character
++const Look *now();          // that ally's look as it is, and as the game has it (nullptr: the player's character)
++const Look *original();
++bool changed();             // it looks other than the game has it
++std::string name(CPU *c);   // UTF-8, "" for the player's character
++void keep(const Look &l);   // the room is left with this look
++void room_opened();         // (the player's character first)
++bool chosen();              // the room comes back from the list: it has to be made for now()'s character (asked once)
++void to_list(CPU *c, u32 page, u32 mk);  // from the room's page and its maker to the list of who can be dressed
++struct Lend {               // while one lives the look record of the player's character holds the ally's
++    Lend();
++    ~Lend();
++    Lend(const Lend &) = delete;
++    bool did = false;
++};
++struct Own {                // while one lives the record of this look (its name's CRC-32) is as the game has it
++    explicit Own(u32 look);
++    ~Own();
++    Own(const Own &) = delete;
++    u32 at = 0;
++    u8 worn[0x120];
++};
++void write(u32 rec, const Look &l);
++int victory_of(u32 look);   // of the character with this look (its name's CRC-32): 0 its own
++
++// ---- the list (search.cpp)
++bool picking();             // the Character List is up to choose somebody for the room
++bool can(u32 index);        // may be chosen
++
++// ---- the icons (portraits.cpp)
++u32 stamp(int index);       // of a changed look; 0: as the game has it
++bool worn(u32 stamp);       // somebody has the look with this one
++bool any();
++u32 changes();              // how often looks changed
++
++// ---- the files (services/fs.cpp)
++void opened(const std::string &path);        // the game reads this file
++void save_written(const std::string &path);  // the game wrote this file
++void new_game();            // another player's character: nobody is changed
++
++}  // namespace allies
+diff --git a/runtime/battleforms.cpp b/runtime/battleforms.cpp
+index 63c5bc0..55f4c40 100644
+--- a/runtime/battleforms.cpp
++++ b/runtime/battleforms.cpp
+@@ -8,6 +8,7 @@
+ 
+ #include "cpu.h"
+ #include "kernel.h"
++#include "modforms.h"
+ #include "profile.h"
+ 
+ namespace battleforms {
+@@ -35,6 +36,7 @@ void hook(CPU *c) {
+             for (int j = 0; j < 2; j++) has[j] |= id == forms_[j];
+         }
+         for (int j = 0; super && j < 2; j++) {
++            if (modforms::owns(forms_[j])) continue;  // (a mod's transformation has its place)
+             if (has[j] || r32(f + kMoveCount) >= kMostMoves || !r32(moves_)) continue;
+             if (!rt_guest_call(c, row_, r32(moves_), forms_[j])) continue;  // (another version of the game's data)
+             rt_guest_call(c, learn_, r32(f + kCharacter), forms_[j], 1);
+diff --git a/runtime/lang.cpp b/runtime/lang.cpp
+index f25b7c0..3cca309 100644
+--- a/runtime/lang.cpp
++++ b/runtime/lang.cpp
+@@ -110,6 +110,9 @@ const Entry kTable[] = {
+     {"Cancel", "Annuler", "Abbrechen", "Annulla", "Cancelar"},
+     {"Confirm", "Confirmer", "Bestätigen", "Conferma", "Confirmar"},
+     // ---- any color, in Character Creation and the Changing Room
++    {"You", "Vous", "Du", "Tu", "Tú"},
++    {"Original look", "Apparence d'origine", "Ursprüngliches Aussehen", "Aspetto originale", "Aspecto original"},
++    {"Original", "D'origine", "Original", "Originale", "Original"},
+     {"Any color", "Couleur au choix", "Eigene Farbe", "Colore a scelta", "Color a elegir"},
+     {"Hue", "Teinte", "Farbton", "Tinta", "Tono"},
+     {"Brightness", "Luminosité", "Helligkeit", "Luminosità", "Brillo"},
+@@ -1199,6 +1202,14 @@ const Entry kTable[] = {
+      "Algunos miembros del equipo son de mods que no se usan: no están en el equipo."},
+     {"There is no room for %s: the game takes 53 new characters.", "Il n'y a pas de place pour %s : le jeu accepte 53 nouveaux personnages.",
+      "Für %s ist kein Platz: Das Spiel fasst 53 neue Figuren.", "Non c'è posto per %s: il gioco accetta 53 nuovi personaggi.", "No hay sitio para %s: el juego admite 53 personajes nuevos."},
++    {"There is no room for %s: the game takes 4 new transformations.", "Il n'y a pas de place pour %s : le jeu accepte 4 nouvelles transformations.",
++     "Für %s ist kein Platz: Das Spiel fasst 4 neue Verwandlungen.", "Non c'è posto per %s: il gioco accetta 4 nuove trasformazioni.", "No hay sitio para %s: el juego admite 4 transformaciones nuevas."},
++    {"The transformation %s was left out: \"%s\" is missing or does not fit.", "La transformation %s est ignorée : « %s » manque ou ne convient pas.",
++     "Die Verwandlung %s wurde ausgelassen: „%s“ fehlt oder passt nicht.", "La trasformazione %s è stata esclusa: \"%s\" manca o non va bene.", "Se ha omitido la transformación %s: «%s» falta o no encaja."},
++    {"The speed of %s is not used: a transformation changes power and guard.", "La vitesse de %s n'est pas utilisée : une transformation change la puissance et la défense.",
++     "Das Tempo von %s wird nicht verwendet: Eine Verwandlung ändert Kraft und Abwehr.", "La velocità di %s non è usata: una trasformazione cambia potenza e difesa.", "La velocidad de %s no se usa: una transformación cambia la potencia y la defensa."},
++    {"The game has no Special Move \"%s\" with a scene of its own.", "Le jeu n'a pas de technique spéciale « %s » avec sa propre scène.",
++     "Das Spiel hat keine Spezialattacke „%s“ mit eigener Szene.", "Il gioco non ha una mossa speciale \"%s\" con una scena propria.", "El juego no tiene una técnica especial «%s» con escena propia."},
+     {"There is no room for %s.", "Il n'y a pas de place pour %s.", "Für %s ist kein Platz.", "Non c'è posto per %s.", "No hay sitio para %s."},
+     {"The game has no character \"%s\".", "Le jeu n'a pas de personnage « %s ».", "Das Spiel hat keine Figur „%s“.", "Il gioco non ha il personaggio \"%s\".",
+      "El juego no tiene el personaje «%s»."},
+diff --git a/runtime/letterpad.cpp b/runtime/letterpad.cpp
+index 54c363e..5bed9f7 100644
+--- a/runtime/letterpad.cpp
++++ b/runtime/letterpad.cpp
+@@ -221,6 +221,7 @@ Prompt prompt(Button b) {
+     case CONFIRM: return ps ? Prompt{"\u2715", true, {38, 104, 214, 255}} : Prompt{"A", true, nin ? kGrey : green};
+     case BACK: return ps ? Prompt{"\u25CB", true, {204, 40, 50, 255}} : Prompt{"B", true, nin ? kGrey : red};
+     case SHIFT: return ps ? Prompt{"\u25B3", true, {30, 150, 120, 255}} : nin ? Prompt{"X", true, kGrey} : Prompt{"Y", true, yellow};
++    case WEST: return ps ? Prompt{"\u25A1", true, {190, 90, 150, 255}} : nin ? Prompt{"Y", true, kGrey} : Prompt{"X", true, {38, 104, 214, 255}};
+     case STICK: return ps ? Prompt{"L3", true, kGrey} : Prompt{nin ? "L" : "LS", true, kGrey};
+     case LEFT: return ps ? Prompt{"L1", false, kGrey} : Prompt{nin ? "L" : "LB", false, kGrey};
+     case RIGHT: return ps ? Prompt{"R1", false, kGrey} : Prompt{nin ? "R" : "RB", false, kGrey};
+diff --git a/runtime/letterpad.h b/runtime/letterpad.h
+index 7d2067f..4c9920b 100644
+--- a/runtime/letterpad.h
++++ b/runtime/letterpad.h
+@@ -30,7 +30,7 @@ void box(SDL_Renderer *r, float x, float y, float w, float h, float radius, SDL_
+ // a key's or a button's picture ("F", "LB": square; round: a gamepad's face button or stick), h tall, centred on cy;
+ // returns its width
+ float key(SDL_Renderer *r, const std::string &name, float x, float cy, float h, bool round = false);
+-enum Button { CONFIRM, BACK, SHIFT, STICK, LEFT, RIGHT, START };
++enum Button { CONFIRM, BACK, SHIFT, STICK, LEFT, RIGHT, START, WEST };
+ float button(SDL_Renderer *r, Button b, float x, float cy, float h);  // the same by what it does, for the gamepad in use
+ bool gamepad_last();                                                  // a gamepad was used last (else the keyboard)
+ 
+diff --git a/runtime/look.cpp b/runtime/look.cpp
+index 174a985..3652275 100644
+--- a/runtime/look.cpp
++++ b/runtime/look.cpp
+@@ -31,6 +31,7 @@
+ #include <string>
+ #include <vector>
+ 
++#include "allies.h"
+ #include "bind.h"
+ #include "cpu.h"
+ #include "gameaddr.h"
+@@ -46,7 +47,7 @@ namespace {
+ namespace maker {
+ constexpr u32 kPreview = 0x88, kBuilt = 0x3801e, kKind = 0x4bc, kNow = 0x444, kPicked = 0x480, kCounts = 0x4dc;
+ constexpr u32 kRows = 0x4694, kList = 0x8980, kRow = 0xb0, kOurs = 199, kRowId = 0xa8;
+-constexpr u32 kShownType = 0x37f98, kShownNow = 0x37f9c, kSaved = 0x37fdc, kAgain = 0x3801a;
++constexpr u32 kType = 0x404, kFilledType = 0x37f94, kShownType = 0x37f98, kShownNow = 0x37f9c, kSaved = 0x37fdc, kAgain = 0x3801a, kKept = 0x38018;
+ }  // namespace maker
+ namespace preview {
+ constexpr u32 kModel = 0x14, kLook = 0x18, kColours = 0x1f0, kFlags = 0x30c, kBusy = 2;
+@@ -282,12 +283,21 @@ void work(CPU *c, u32 mk) {
+ }
+ 
+ void show_pose(CPU *c, u32 mk);
++void dress(CPU *c, u32 mk);
++u32 kUpdate;  // the maker's update
+ void maker_hook(CPU *c) {
+     static bool inside;
+     if (inside || !c->r[0]) return;
+     inside = true;
+-    show_pose(c, c->r[0]);
+-    work(c, c->r[0]);
++    const u32 mk = c->r[0], ret = c->r[14];
++    dress(c, mk);
++    show_pose(c, mk);
++    work(c, mk);
++    if (allies::now()) {
++        allies::Lend ally;
++        rt_guest_call(c, kUpdate, mk);
++        c->pc = ret;
++    }
+     inside = false;
+ }
+ 
+@@ -331,6 +341,8 @@ GameAddr kListEnter{0x36a05c};  // f(page): a list page's rows
+ GameAddr kSave{0x3ff6c0};  // f(maker): the look and the character into the game's data
+ GameAddr kRowText{0x3eac74}, kRowWords{0x3eaba4};  // f(row, text id / words, chosen, not to be had, 0)
+ GameAddr kSetWords{0x156410};  // f(text node, words, two of its flags, 1, 0)
++GameAddr kSamePart{0x58ad00};  // f(part, part)
++GameAddr kClothColours{0x400aa0};  // f(maker, top, bottom): the colour lists of the clothes
+ GameAddr kPick{0x3fdd18};  // f(maker, choice, index)
+ GameAddr kPlay{0x42ea28};  // f(model, 0, motion, 2, 0, 0, 1)
+ GameAddr kClipOf{0x409fbc};  // f({.. +0x20 model}, ?, motion, backwards): the clip of a motion for this character
+@@ -339,7 +351,7 @@ GameAddr kDb{0x6fc1d0}, kRowOf{0x5904f0}, kSaveRow{0x591064};  // f(db, index),
+ GameAddr kText16{0x158ee0}, kTexts{0x6fe9b8};  // f(the texts, id): UTF-16
+ GameAddr kHeightEntries{0x5e3490};  // the game's own four entries of the list of heights
+ GameAddr kNthOf{0x13c9dc}, kButtonOf{0x54cd88};
+-constexpr u32 kListOf = 0x6cf2c041, kWords = 0x91862ab7, kHeading = 0xde5ba3c7;
++constexpr u32 kListOf = 0x6cf2c041, kWords = 0x91862ab7, kTextNow = 0x33c, kHeading = 0xde5ba3c7;
+ constexpr u32 kRowsList0 = 0x4f4, kCount0 = 0x4c0, kHeight = 8;  // (list 0, and its place in the choices)
+ constexpr u32 kOurText = 0x7ec00000;  // text ids of ours: no text of the game has one
+ enum { STAND, SECOND, VICTORY, POSES };
+@@ -354,6 +366,10 @@ constexpr Body kBodies[] = {
+     {7, 1, 63}, {11, 0, 76}, {14, 1, 96}, {9, 0, 58}, {17, 1, 102}, {18, 0, 101}, {3, 2, 106},
+ };
+ constexpr int kBodyCount = sizeof kBodies / sizeof kBodies[0];
++Body own_body_;            // an ally's own, where none of these is it: one more at the end
++bool own_body_there;
++int body_count() { return kBodyCount + own_body_there; }
++const Body &body_at(int i) { return i < kBodyCount ? kBodies[i] : own_body_; }
+ // the poses in the order shown: number, and who strikes it (n: the same character's n-th)
+ struct PoseName { u8 pose, n; u16 like; };
+ constexpr PoseName kPoses[] = {
+@@ -381,7 +397,7 @@ u32 entries_;              // guest: rows' entries {size, text id}, the bodies',
+ std::map<u32, u32> words_;  // our text ids: the words in the game's memory
+ int victory_ = 0;          // the place in the victory poses' list, as kept with the save
+ bool victory_read, victory_new;
+-u32 hero_model_;           // the player's character in this battle
++std::map<u32, int> models_;  // fighters of this battle with a victory pose of the player's choice: its place in the list
+ 
+ u32 guest_words(const std::string &utf8) {
+     static std::map<std::string, u32> all;
+@@ -427,14 +443,18 @@ u32 name_of(CPU *c, int like) { return r32(rt_guest_call(c, kRowOf, r32(kDb), li
+ void entries(CPU *c) {
+     if (!entries_) entries_ = mem::hle_alloc(8 * kMostRows * 2);
+     for (int i = 4; i < kBodyCount; i++) w32(entries_ + 8 * i, kBodies[i].size), w32(entries_ + 8 * i + 4, name_of(c, kBodies[i].like));
++    if (own_body_there) {
++        words_[kOurText + 2] = guest_words(lang::tr("Original"));
++        w32(entries_ + 8 * kBodyCount, own_body_.size), w32(entries_ + 8 * kBodyCount + 4, kOurText + 2);
++    }
+ }
+ void bodies_in(CPU *c, u32 mk) {  // the bodies after the game's four heights
+     entries(c);
+-    for (int i = 4; i < kBodyCount; i++) {
++    for (int i = 4; i < body_count(); i++) {
+         const u32 r = mk + kRowsList0 + 12 * i;
+         w32(r, entries_ + 8 * i), w32(r + 4, i), w8(r + 8, 1);
+     }
+-    w32(mk + kCount0, kBodyCount);
++    w32(mk + kCount0, body_count());
+ }
+ u32 text_of(CPU *c, u32 id);
+ void poses_in(CPU *c, u32 mk, int which, u32 size) {  // the poses in their place: rows that all have the size chosen
+@@ -478,11 +498,12 @@ int place_of(int which, int pose) {
+     return 0;
+ }
+ 
++std::filesystem::path upath(const std::string &s) { return std::filesystem::path(std::u8string(s.begin(), s.end())); }
+ std::string victory_path() { return mods::data_root() + "/savedata/recomp_look.txt"; }
+ void read_victory() {
+     if (victory_read) return;
+     victory_read = true;
+-    std::ifstream f(victory_path());
++    std::ifstream f(upath(victory_path()));
+     std::string key;
+     int v;
+     while (f >> key >> v)
+@@ -493,7 +514,30 @@ u32 hero_row() {  // the player's character in the game's data
+     const u32 r = r32(kDb) + 0x350;
+     return r32(r + kRowId) == kHero ? r : 0;
+ }
++u32 dressed_row() {  // the one the room is about
++    const u32 r = allies::row();
++    return r ? r : hero_row();
++}
++int victory_now() {
++    const allies::Look *l = allies::now();
++    return !l ? victory_ : l->victory <= 1 ? l->victory : place_of(VICTORY, l->victory - 1);
++}
+ 
++constexpr u32 kEntry = 0x18, kEntryText = 8, kEntryA = 0xc, kEntryB = 0x10;
++struct Parts { int list; u32 at; int a, b; };  // a list of the maker, its place in the choices, and which parts a row's two are
++constexpr Parts kPartLists[] = {
++    {2, 0x14, 3 + 1, -1},  // hair (the parts as allies.h has them: body, legs, head, hair, face; +1)
++    {3, 0xc, 2 + 1, 4 + 1},  // face: head and face
++    {5, 0x20, 0 + 1, 1 + 1},  // top
++    {6, 0x24, 0 + 1, 1 + 1},  // bottom
++};
++int own_row_[4];      // where the ally's own are (-1: among the game's)
++void own_rows(CPU *c, u32 mk);
++int own_colour(u32 mk, const Kind &k);
++allies::Look look_of(u32 mk);
++void somebody_else(CPU *c, u32 mk);
++void note_dressed(CPU *c, u32 mk);
++extern int heros_type;
+ void choose(u32 mk, u32 at, int i) { w32(mk + maker::kNow + at, i), w32(mk + maker::kPicked + at, i); }
+ 
+ void lists_hook(CPU *c) {
+@@ -503,24 +547,35 @@ void lists_hook(CPU *c) {
+     inside = true;
+     const bool built = r8(mk + maker::kBuilt), room = r8(kMode + 1) == 2;
+     if (!built) p_ = {};
++    if (!built) own_rows(c, mk);
+     if (p_.page < 0 && r32(mk + kCount0) == 4) bodies_in(c, mk);
+     rt_guest_call(c, kLists, mk);
++    if (!built && allies::now()) {  // (the maker finds no row for a part that is not there, such as no hair)
++        const allies::Look &l = *allies::now(), &o = *allies::original();
++        for (int k = 0; k < 4; k++) {
++            const Parts &p = kPartLists[k];
++            const int part = k == 3 ? p.b - 1 : p.a - 1;
++            if (own_row_[k] < 0 || l.part[part] != o.part[part] || (k == 1 && l.part[p.b - 1] != o.part[p.b - 1])) continue;
++            choose(mk, p.at, own_row_[k]);
++            w32(mk + maker::kSaved + p.at, own_row_[k]);
++        }
++    }
+     if (!built) {
+         read_victory();
+-        const u32 row = room ? hero_row() : 0;
++        const u32 row = room ? dressed_row() : 0;
+         if (row) {
+             const u32 at = r32(mk + maker::kPicked + kHeight);
+-            const int build = r8(row + kRowBuild), size = at < kBodyCount ? kBodies[at].size : -1;
+-            for (int i = 0; i < kBodyCount; i++)
+-                if (kBodies[i].size == size && kBodies[i].build == build && i != (int)at) {
++            const int build = r8(row + kRowBuild), size = (int)at < body_count() ? body_at((int)at).size : -1;
++            for (int i = 0; i < body_count(); i++)
++                if (body_at(i).size == size && body_at(i).build == build && i != (int)at) {
+                     choose(mk, kHeight, i);
+                     w32(mk + maker::kSaved + kHeight, i);
+                 }
+         }
+-        const u32 as = r32(kDb) + 0x350;  // (the player's character, or what a new one starts from)
++        const u32 as = allies::row() ? allies::row() : r32(kDb) + 0x350;  // (the player's character, or what a new one starts from)
+         p_.pose[STAND] = place_of(STAND, r8(as + kRowStand));
+         p_.pose[SECOND] = place_of(SECOND, r8(as + kRowSecond));
+-        p_.pose[VICTORY] = room ? victory_ : 0;  // (a new character has none yet; the save's own stays until it is saved over)
++        p_.pose[VICTORY] = room ? victory_now() : 0;  // (a new character has none yet; the save's own stays until it is saved over)
+         p_.body = r32(mk + maker::kPicked + kHeight);
+         if (trace()) LOG("[look] body %d, poses %d %d %d\n", p_.body, p_.pose[0], p_.pose[1], p_.pose[2]);
+     }
+@@ -629,7 +684,7 @@ void part_button_hook(CPU *c) {
+     p_.page = which;
+     p_.body = (int)r32(mk + maker::kPicked + kHeight);
+     p_.at = p_.pose[which];
+-    poses_in(c, mk, which, kBodies[std::clamp(p_.body, 0, kBodyCount - 1)].size);
++    poses_in(c, mk, which, body_at(std::clamp(p_.body, 0, body_count() - 1)).size);
+     choose(mk, kHeight, p_.at);
+     w32(mk + maker::kShownNow + kHeight, p_.at);
+     c->r[0] = r;
+@@ -662,7 +717,7 @@ void row_text_hook(CPU *c) {
+ void stand(u32 model) {
+     const int body = p_.page < 0 ? (int)r32(mk_ + maker::kNow + kHeight) : p_.body, now = (int)r32(mk_ + maker::kNow + kHeight);
+     auto pose = [&](int which) { return pose_of(which, p_.page == which ? now : p_.pose[which]); };
+-    if (body >= 0 && body < kBodyCount) p_.build = kBodies[body].build;
++    if (body >= 0 && body < body_count()) p_.build = body_at(body).build;
+     p_.stand = pose(STAND), p_.second = pose(SECOND);
+     w32(model + 0x184, p_.build), w32(model + 0x170, p_.stand), w32(model + 0x174, p_.second);
+ }
+@@ -685,8 +740,8 @@ void clip_hook(CPU *c) {
+     if (!model) return;
+     const bool ours = maker_model(model);
+     if (ours) stand(model);
+-    if (c->r[2] != kMotion[VICTORY] || c->r[3] || !(ours || model == hero_model_) || !r8(model + 0x161)) return;
+-    const int at = !ours ? victory_ : p_.page == VICTORY ? (int)r32(mk_ + maker::kNow + kHeight) : p_.pose[VICTORY];
++    if (c->r[2] != kMotion[VICTORY] || c->r[3] || !(ours || models_.count(model)) || !r8(model + 0x161)) return;
++    const int at = !ours ? models_[model] : p_.page == VICTORY ? (int)r32(mk_ + maker::kNow + kHeight) : p_.pose[VICTORY];
+     const u32 clip = at == 1 ? other_victory(model) : at ? clip_of(model, pose_of(VICTORY, at)) : 0;
+     if (!clip) return;
+     if (trace()) LOG("[look] victory: clip %x\n", clip);
+@@ -694,13 +749,17 @@ void clip_hook(CPU *c) {
+     c->pc = c->r[14];
+ }
+ void fighter_hook(CPU *c) {
+-    if (r32(c->r[1] + kRowId) != kHero) {
+-        if (hero_model_ == c->r[0]) hero_model_ = 0;
++    const u32 look = r32(c->r[1] + kRowId);
++    const bool hero = look == kHero;
++    if (hero) read_victory();
++    const int v = hero ? 0 : allies::victory_of(look), at = hero ? victory_ : v <= 1 ? v : place_of(VICTORY, v - 1);
++    if (!at) {
++        models_.erase(c->r[0]);
+         return;
+     }
+-    read_victory();
+-    hero_model_ = c->r[0];
+-    if (trace()) LOG("[look] the player's character %08x in a battle, victory pose %d\n", hero_model_, victory_);
++    if (models_.size() > 64) models_.clear();  // (those of battles long over)
++    models_[c->r[0]] = at;
++    if (trace()) LOG("[look] %08x (look %08x) in a battle, victory pose %d\n", c->r[0], look, at);
+ }
+ 
+ void show_pose(CPU *c, u32 mk) {  // every frame of the maker
+@@ -721,18 +780,217 @@ void show_pose(CPU *c, u32 mk) {  // every frame of the maker
+     call_with(c, kPlay, model, 0, kMotion[p_.page < 0 ? 0 : p_.page], 2, {0, 0, 1});
+ }
+ 
+-void save_hook(CPU *c) {
++// ---- an ally in the room (allies.h). The lists hold what the player's character can wear; an ally's own parts and
++// colours get a row of their own at the end of each, "Original"
++GameAddr kRowFilled{0x36a7b0};  // f(?, row, 0, index, page): a list page's row gets its words (a callback)
++u32 part_row(u32 mk, int list, u32 i) { return mk + kRowsList0 + 0x960 * list + 12 * i; }
++u32 part_count(u32 mk, int list) { return r32(mk + kCount0 + 4 * list); }
++int heros_type = 0;
++int own_was_[2] = {-1, -1};  // the clothes chosen as of the last update
++std::atomic<bool> room_up, ally_changed, for_ally;
++std::string dressed_name;   // (m)
++enum { NO_ROOM_ASK, SOMEBODY, ORIGINAL };
++std::atomic<int> room_ask;
++
++void own_rows(CPU *c, u32 mk) {  // the lists were just filled for the ally's kind
++    own_body_there = false;
++    own_was_[0] = own_was_[1] = -1;
++    for (int &o : own_row_) o = -1;
++    const allies::Look *l = allies::original();
++    if (!l) return;
++    static u32 mem;
++    if (!mem) mem = mem::hle_alloc(kEntry * 4);
++    memset(gptr(mem), 0, kEntry * 4);
++    words_[kOurText + 2] = guest_words(lang::tr("Original"));
++    for (int k = 0; k < 4; k++) {
++        const Parts &p = kPartLists[k];
++        const u32 e = mem + kEntry * k, n = part_count(mk, p.list);
++        if (n >= 199) continue;
++        w32(e + kEntryText, kOurText + 2);
++        w32(e + kEntryA, l->part[p.a - 1]);
++        w32(e + kEntryB, p.b > 0 ? l->part[p.b - 1] : ~0u);
++        bool there = false;
++        for (u32 i = 0; i < n && !there; i++) {  // (as the maker looks for it)
++            const u32 o = r32(part_row(mk, p.list, i));
++            auto same = [&](u32 at) { return rt_guest_call(c, kSamePart, o + at, e + at) != 0; };
++            there = o && (p.list == 6 || same(kEntryA)) && (p.list == 2 || p.list == 5 || same(kEntryB));
++        }
++        if (there) continue;
++        const u32 r = part_row(mk, p.list, n);
++        w32(r, e), w32(r + 4, n), w8(r + 8, 1);
++        w32(mk + kCount0 + 4 * p.list, n + 1);
++        own_row_[k] = (int)n;
++    }
++    if (trace()) LOG("[look] the ally's own rows: hair %d, face %d, top %d, bottom %d\n", own_row_[0], own_row_[1], own_row_[2], own_row_[3]);
++    for (int i = 0; i < kBodyCount; i++)
++        if (kBodies[i].size == l->size && kBodies[i].build == l->build) return;
++    own_body_ = {(u8)l->size, l->build, 0};
++    own_body_there = true;
++}
++struct { u32 page, vtable, row, words; } ours_;  // our row on the page that is up, and its text
++void row_filled_hook(CPU *c) {  // the words of our row (the game numbers hairstyles and faces, and knows no such clothes)
+     static bool inside;
+-    if (inside) return;
++    const u32 row = c->r[1], event = c->r[2], i = c->r[3], page = r32(c->r[13]), ret = c->r[14];
++    if (inside || event) return;
++    if (row == ours_.row) ours_ = {};  // (a row that scrolls out comes back as another)
++    if (!allies::now()) return;
++    const u32 mk = maker_of(c, page);
++    if (!mk) return;
++    const int kind = (s8)r8(mk + maker::kKind), k = kind == 2 ? 0 : kind == 4 ? 1 : kind == 8 ? 2 : kind == 10 ? 3 : -1;
++    if (k < 0 || own_row_[k] != (int)i) return;
+     inside = true;
+-    const u32 mk = c->r[0], ret = c->r[14];
++    const u32 sp = c->r[13];
++    c->r[13] = sp - 8;
++    w32(c->r[13], page);
++    const u32 r = rt_guest_call(c, kRowFilled, c->r[0], row, event, i);
++    c->r[13] = sp;
++    ours_ = {page, r32(page), row, child(c, row, kWords)};
++    say(c, ours_.words, lang::tr("Original"));
++    if (const u32 button = rt_guest_call(c, kButtonOf, row, 1, r32(row + 0x64))) w8(button + 0x214, r8(button + 0x214) | 1);
++    c->r[0] = r;
++    c->pc = ret;
++    inside = false;
++}
++
++void name_ours(CPU *c) {  // (every update: the game writes a row's number again as the cursor comes and goes)
++    if (!ours_.page) return;
++    if (r32(ours_.page) != ours_.vtable || r8(ours_.page + kPageState) != 2) {
++        if (r8(ours_.page + kPageState) > 2) ours_ = {};
++        return;
++    }
++    const u32 want = guest_words(lang::tr("Original"));
++    if (memcmp(gptr(ours_.words + kTextNow), gptr(want), 8)) say(c, ours_.words, lang::tr("Original"));
++}
++
++// the row of a colour list with the ally's own colours; added where there is none
++int own_colour(u32 mk, const Kind &k) {
++    const allies::Look *l = allies::original();
++    const u32 count = mk + maker::kCounts + 4 * k.list, n = r32(count);
++    if (!l || !n || n >= maker::kOurs) return -1;
++    auto theirs = [&](int part) { return l->color[part == 12 ? 11 : part]; };
++    for (int i = 0; i < k.n; i++)
++        if (theirs(k.part[i]) == ~0u) return -1;
++    for (u32 row = 0; row < n; row++) {
++        bool same = true;
++        for (int i = 0; i < k.n; i++) {
++            const Rgb c = rgb_of_word(theirs(k.part[i]));
++            for (int j = 0; j < 3; j++)
++                if (std::fabs(rf(row_at(mk, k, row) + 12 * k.part[i] + 4 * j) - c.c[j]) > 1.01f / 510) same = false;
++        }
++        if (same) return (int)row;
++    }
++    const u32 r = row_at(mk, k, n);
++    memcpy(gptr(r), gptr(row_at(mk, k, 0)), maker::kRow);
++    for (int i = 0; i < k.n; i++) {
++        const Rgb c = rgb_of_word(theirs(k.part[i]));
++        for (int j = 0; j < 3; j++) wf(r + 12 * k.part[i] + 4 * j, c.c[j]);
++    }
++    w32(r + maker::kRowId, n);
++    w8(r + maker::kRowId + 4, 1);
++    w32(count, n + 1);
++    return (int)n;
++}
++
++allies::Look look_of(u32 mk) {  // what is chosen
++    allies::Look l = *allies::now();
++    auto entry = [&](int list, u32 at) {
++        const u32 i = r32(mk + maker::kNow + at);
++        return i < part_count(mk, list) ? r32(part_row(mk, list, i)) : 0;
++    };
++    auto take = [&](u32 e, u32 at, int part) {
++        if (e && r32(e + at)) l.part[part] = r32(e + at);
++    };
++    take(entry(2, 0x14), kEntryA, 3);
++    take(entry(3, 0xc), kEntryA, 2), take(entry(3, 0xc), kEntryB, 4);
++    take(entry(5, 0x20), kEntryA, 0);
++    take(entry(6, 0x24), kEntryB, 1);
++    for (const Kind &k : kKinds) {
++        const u32 r = row_at(mk, k, std::min(r32(now_at(mk, k)), maker::kOurs));
++        for (int i = 0; i < k.n; i++) {
++            u32 &w = l.color[k.part[i] == 12 ? 11 : k.part[i]];
++            if (allies::original()->color[k.part[i] == 12 ? 11 : k.part[i]] == ~0u) continue;  // (it has none)
++            Rgb c;
++            for (int j = 0; j < 3; j++) c.c[j] = std::clamp(rf(r + 12 * k.part[i] + 4 * j), 0.0f, 1.0f);
++            w = word_of(c);
++        }
++    }
++    const int body = p_.page < 0 ? (int)r32(mk + maker::kNow + kHeight) : p_.body;
++    if (body >= 0 && body < body_count()) l.size = body_at(body).size, l.build = body_at(body).build;
++    if (p_.changed[STAND]) l.stand = (u8)pose_of(STAND, p_.pose[STAND]);
++    if (p_.changed[SECOND]) l.second = (u8)pose_of(SECOND, p_.pose[SECOND]);
++    const int v = p_.pose[VICTORY];
++    if (p_.changed[VICTORY]) l.victory = v <= 1 ? v : pose_of(VICTORY, v) + 1;
++    return l;
++}
++
++// back to how the game has the ally: every choice of the room, to be taken or left like any other
++void as_original(CPU *c, u32 mk) {
++    const allies::Look *l = allies::original();
++    if (!l) return;
++    auto find = [&](int k) {
++        const Parts &p = kPartLists[k];
++        if (own_row_[k] >= 0) return own_row_[k];
++        for (u32 i = 0; i < part_count(mk, p.list); i++) {
++            const u32 o = r32(part_row(mk, p.list, i));
++            static u32 want;
++            if (!want) want = mem::hle_alloc(16);
++            auto same = [&](u32 at, u32 part) { return w32(want, part), rt_guest_call(c, kSamePart, o + at, want) != 0; };
++            if (o && (p.list == 6 || same(kEntryA, l->part[p.a - 1])) && (p.list == 2 || p.list == 5 || same(kEntryB, l->part[p.b - 1]))) return (int)i;
++        }
++        return -1;
++    };
++    for (int k = 0; k < 4; k++)
++        if (const int i = find(k); i >= 0) choose(mk, kPartLists[k].at, i);
++    rt_guest_call(c, kClothColours, mk, r32(mk + maker::kNow + 0x20), r32(mk + maker::kNow + 0x24));
++    own_was_[0] = (int)r32(mk + maker::kNow + 0x20), own_was_[1] = (int)r32(mk + maker::kNow + 0x24);
++    for (const Kind &k : kKinds)
++        if (const int i = own_colour(mk, k); i >= 0) choose(mk, k.at, i);
++    for (int i = 0; i < body_count(); i++)
++        if (body_at(i).size == l->size && body_at(i).build == l->build) {
++            choose(mk, kHeight, i), p_.body = i;
++            break;
++        }
++    const int to[] = {place_of(STAND, l->stand), place_of(SECOND, l->second), 0};
++    for (int i = 0; i < POSES; i++)
++        if (p_.pose[i] != to[i]) p_.pose[i] = to[i], p_.changed[i] = true, w32(mk + maker::kSaved + kHeight, 0xffffffff);
++    make_again(mk);
++}
++
++bool unsaved(u32 mk) { return memcmp(gptr(mk + maker::kNow), gptr(mk + maker::kSaved), 0x3c) != 0; }
++
++void somebody_else(CPU *c, u32 mk) {  // the list was left with somebody else: the room made for them
++    const u32 row = allies::row();
++    // (the kinds of the maker: Earthling, Saiyan, Offworlder, Alien, Namekian; women from 5 on, but for the Namekians)
++    static const u8 man[] = {1, 0, 3, 2, 4};
++    u32 type = heros_type;
++    if (row) {
++        const u8 race = r8(row + 6);
++        type = race < 5 ? man[race] : 0;
++        if (type != 4 && r8(row + 8) == 1) type += type < 4 ? 5 : 0;
++    }
++    w32(mk + maker::kType, type);
++    w32(mk + maker::kFilledType, ~0u);
++    w8(mk + maker::kBuilt, 0);
++    make_again(mk);
++}
++void note_dressed(CPU *c, u32 mk) {
++    (void)mk;
++    std::string n = allies::name(c);
++    std::lock_guard<std::mutex> l(m);
++    dressed_name = n;
++    for_ally = allies::now() != nullptr;
++}
++// what is worn now is kept: the player's character's by the game, in the save, an ally's by us
++void keep(CPU *c, u32 mk) {
+     const int body = (int)r32(mk + maker::kPicked + kHeight);
+-    const u32 r = rt_guest_call(c, kSave, mk);
++    if (allies::now()) return allies::keep(look_of(mk));
++    rt_guest_call(c, kSave, mk);
++    if (r8(kMode + 1) != 2) allies::new_game();
+     const u32 save = r32(r32(kDb) + 0xc2c);
+     const u32 rows[] = {hero_row(), rt_guest_call(c, kSaveRow, save, 0), rt_guest_call(c, kSaveRow, save, 1)};
+     for (u32 row : rows) {
+         if (!row || r32(row + kRowId) != kHero) continue;
+-        if (body >= 0 && body < kBodyCount) w8(row + kRowBuild, kBodies[body].build);
++        if (body >= 0 && body < body_count()) w8(row + kRowBuild, body_at(body).build);
+         if (p_.changed[STAND]) w8(row + kRowStand, (u8)pose_of(STAND, p_.pose[STAND]));
+         if (p_.changed[SECOND]) w8(row + kRowSecond, (u8)pose_of(SECOND, p_.pose[SECOND]));
+         if (trace()) LOG("[look] row %08x: build %d, poses %d %d\n", row, r8(row + kRowBuild), r8(row + kRowStand), r8(row + kRowSecond));
+@@ -741,9 +999,48 @@ void save_hook(CPU *c) {
+         std::lock_guard<std::mutex> l(m);
+         victory_ = p_.pose[VICTORY], victory_new = true;
+     }
+-    c->r[0] = r;
++}
++
++void save_hook(CPU *c) {  // (rt_guest_call runs a function without its hooks: the call in keep is the game's own)
++    const u32 ret = c->r[14];
++    keep(c, c->r[0]);
+     c->pc = ret;
+-    inside = false;
++}
++
++bool kept_;  // somebody's new look was kept on the way to somebody else, since the room was entered
++void dress(CPU *c, u32 mk) {  // every update of the maker
++    // (left without a change of the last one's: the field has to make its people again all the same)
++    if (kept_ && !allies::picking() && r8(mk + maker::kBuilt) && parts_ && r32(parts_) == parts_vtable && r8(parts_ + kPageState) > 2) w8(mk + maker::kKept, 1);
++    if (!r8(mk + maker::kBuilt) || r8(kMode + 1) != 2) {
++        room_up = false, room_ask = NO_ROOM_ASK;  // (pressed as the page went: not kept for the next visit)
++        return;
++    }
++    name_ours(c);
++    if (allies::now()) {  // its own clothes come in its own colours
++        const u32 at[] = {0x20, 0x24};
++        for (int i = 0; i < 2; i++) {
++            const int is = (int)r32(mk + maker::kNow + at[i]);
++            if (own_was_[i] >= 0 && is != own_was_[i] && is == own_row_[2 + i])
++                if (const int row = own_colour(mk, kKinds[2 + i]); row >= 0) w32(now_at(mk, kKinds[2 + i]), row);
++            own_was_[i] = is;
++        }
++    }
++    room_up = parts_ && r32(parts_) == parts_vtable && r8(parts_ + kPageState) == 2;
++    int ask = room_ask.exchange(NO_ROOM_ASK);
++    if (!room_up) ask = NO_ROOM_ASK;
++    ally_changed = allies::now() && !(look_of(mk) == *allies::original());
++    if (ask == SOMEBODY) {
++        if (unsaved(mk)) {  // (what was changed so far stays)
++            keep(c, mk);
++            memcpy(gptr(mk + maker::kSaved), gptr(mk + maker::kNow), 0x3c);
++            for (bool &x : p_.changed) x = false;
++            kept_ = true;
++        }
++        allies::to_list(c, parts_, mk);
++        return;
++    } else if (ask == ORIGINAL && allies::now()) {
++        as_original(c, mk);
++    }
+ }
+ 
+ void room_hook(CPU *c) {
+@@ -751,12 +1048,22 @@ void room_hook(CPU *c) {
+     if (inside) return;
+     inside = true;
+     const u32 page = c->r[0], ret = c->r[14], mk = maker_of(c, page);
++    const bool room = r8(kMode + 1) == 2;
+     const bool built = !mk || r8(mk + maker::kBuilt);
+-    write_steps();
+     if (mk) back_to_parts(c, mk);
+-    rt_guest_call(c, kRoomEnter, page);
+-    name_parts(c, page);
+-    if (!built && r8(kMode + 1) == 2) adopt(c, mk);
++    if (mk && !built) {
++        heros_type = r32(mk + maker::kType);
++        if (room && allies::chosen()) somebody_else(c, mk);
++        else allies::room_opened(), kept_ = false;
++    }
++    write_steps();
++    {
++        allies::Lend ally;
++        rt_guest_call(c, kRoomEnter, page);
++        name_parts(c, page);
++        if (!built && room) adopt(c, mk);
++    }
++    if (mk) note_dressed(c, mk);
+     c->pc = ret;
+     inside = false;
+ }
+@@ -769,6 +1076,7 @@ void colour_hook(CPU *c) {
+     const u32 page = c->r[0], ret = c->r[14], mk = maker_of(c, page);
+     page_ = page, colour_vtable = r32(page);
+     const Kind *k = mk ? kind_of((s8)r8(mk + maker::kKind)) : nullptr;
++    if (k) own_colour(mk, *k);
+     const bool ours = k && r32(picked_at(mk, *k)) == maker::kOurs;
+     swallow_ = ours;
+     rt_guest_call(c, kColourEnter, page);
+@@ -819,17 +1127,21 @@ void take(int slot) {
+ }
+ 
+ struct Hit { SDL_FRect r; int row, n; };  // row: a Row, or one of these
+-enum { BAR = 100, DONE, BACK };
++enum { BAR = 100, DONE, BACK, WHO, AS_IT_WAS };
+ std::vector<Hit> hits;  // where the last picture has them, window pixels (m)
+ 
+ }  // namespace
+ 
+ bool open() { return open_ && up(); }
++static bool room() { return room_up && parts_seen && g_frame - parts_seen < 6; }  // the Changing Room's page of parts
+ 
+ void install(u32 maker_update) {
+     if (on_) return;
+     on_ = true;
++    kUpdate = maker_update;
+     rt_add_dispatch_hook(maker_update, maker_hook);
++    rt_add_dispatch_hook(kRowFilled, row_filled_hook);
++    allies::install();
+     rt_add_dispatch_hook(kRoomEnter, room_hook);
+     rt_add_dispatch_hook(kColourEnter, colour_hook);
+     rt_add_dispatch_hook(kColourButton, button_hook);
+@@ -843,6 +1155,11 @@ void install(u32 maker_update) {
+     rt_add_dispatch_hook(kFighter, fighter_hook);
+ }
+ 
++void at_title() {  // what was not saved is gone
++    std::lock_guard<std::mutex> l(m);
++    victory_read = victory_new = false, victory_ = 0;
++}
++
+ void save_written(const std::string &path) {
+     if (!on_ || path.find("recomp_look") != std::string::npos) return;
+     std::lock_guard<std::mutex> l(m);
+@@ -850,7 +1167,7 @@ void save_written(const std::string &path) {
+     victory_new = false;
+     const std::string f = victory_path(), tmp = f + ".tmp";
+     {
+-        std::ofstream o(tmp);
++        std::ofstream o(upath(tmp));
+         o << "victory " << (victory_ <= 1 ? victory_ : pose_of(VICTORY, victory_) + 1) << '\n';
+     }
+     std::error_code ec;
+@@ -860,12 +1177,18 @@ void save_written(const std::string &path) {
+ 
+ u32 input(u32 b, s16 &cx, s16 &cy) {
+     constexpr u32 kA = 1u << 0, kB = 1u << 1, kRight = 1u << 4, kLeft = 1u << 5, kUp = 1u << 6, kDown = 1u << 7, kR = 1u << 8, kL = 1u << 9,
+-                  kX = 1u << 10;
++                  kX = 1u << 10, kY = 1u << 11;
+     constexpr int kRate = 234, kWait = kRate * 3 / 10;  // (pad refreshes a second)
+     static u32 was, eat;
+     static int held;
+     if (!on_ || !up()) {
++        const u32 now = b & ~was;
+         was = b, eat &= b;
++        if (on_ && room() && (now & (kX | kY))) {
++            if (now & kX) room_ask = SOMEBODY;
++            else if (ally_changed) room_ask = ORIGINAL;
++        }
++        if (on_ && room()) eat |= b & (kX | kY);
+         return b & ~eat;
+     }
+     std::lock_guard<std::mutex> l(m);
+@@ -905,7 +1228,7 @@ u32 input(u32 b, s16 &cx, s16 &cy) {
+ }
+ 
+ bool event(const SDL_Event &ev) {
+-    if (!on_ || !up()) return false;
++    if (!on_ || (!up() && !room())) return false;
+     const bool down = ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN && ev.button.button == SDL_BUTTON_LEFT;
+     const bool move = ev.type == SDL_EVENT_MOUSE_MOTION, release = ev.type == SDL_EVENT_MOUSE_BUTTON_UP;
+     if (!down && !move && !release) return false;
+@@ -932,7 +1255,9 @@ bool event(const SDL_Event &ev) {
+     }
+     for (const Hit &h : hits) {
+         if (!SDL_PointInRectFloat(&p, &h.r)) continue;
+-        if (h.row == BAR) s.ask = OPEN;
++        if (h.row == WHO) room_ask = SOMEBODY;
++        else if (h.row == AS_IT_WAS) room_ask = ORIGINAL;
++        else if (h.row == BAR) s.ask = OPEN;
+         else if (h.row == DONE) s.ask = KEEP;
+         else if (h.row == BACK) s.ask = LEAVE;
+         else if (h.row == PARTS) s.row = PARTS, s.part = h.n;
+@@ -970,15 +1295,18 @@ void draw(SDL_Renderer *r, const SDL_FRect &top) {
+     const float step = std::min(1.0f, (now - before) / 120.0f);
+     before = now;
+     if (!up() && parts_seen && g_frame - parts_seen < 6) draw_more(r, top);
++    static float room_in = 0;  // (the bars under the parts)
++    room_in = std::clamp(room_in + (room() && !up() ? step : -step), 0.0f, 1.0f);
+     const bool is_up = up(), is_open = open();
+     in = std::clamp(in + (is_up ? step : -step), 0.0f, 1.0f);
+     wide = std::clamp(wide + (is_open ? step : -step), 0.0f, 1.0f);
+-    if (in <= 0 || top.w <= 0) return;
++    if ((in <= 0 && room_in <= 0) || top.w <= 0) return;
+     std::lock_guard<std::mutex> l(m);
+     static Sheet kept;  // (while it fades out)
+     if (s.kind) kept = s;
+     const Sheet &q = kept;
+-    if (!q.kind) return;
++    const bool parts_bars = in <= 0;
++    if (!parts_bars && !q.kind) return;
+     SDL_Window *w = SDL_GetRenderWindow(r);
+     const float dens = SDL_GetWindowPixelDensity(w);
+     float x0, y0, x1, y1;
+@@ -994,7 +1322,7 @@ void draw(SDL_Renderer *r, const SDL_FRect &top) {
+     auto X = [&](float x) { return ox + x * k; };
+     auto Y = [&](float y) { return oy + y * k; };
+     hits.clear();
+-    const Uint8 a = (Uint8)(255 * in);
++    const Uint8 a = (Uint8)(255 * (parts_bars ? room_in : in));
+     auto alpha = [&](SDL_Color c) { c.a = (Uint8)(c.a * a / 255); return c; };
+     const SDL_Color white = alpha({255, 255, 255, 255}), black = alpha({10, 8, 8, 255}), red = alpha({214, 16, 24, 255}), orange = alpha({255, 140, 20, 255}),
+                     gold = alpha({255, 210, 60, 255});
+@@ -1010,7 +1338,21 @@ void draw(SDL_Renderer *r, const SDL_FRect &top) {
+         return pad ? letterpad::button(r, b, x, cy, h) : letterpad::key(r, bind::name(act, bind::KEY), x, cy, h);
+     };
+ 
+-    if (!is_open) {  // the bar under the swatches
++    if (parts_bars) {  // who is dressed, and back to how they were
++        const float bx = 249, bw = 138, bh = 14, size = 6 * k;
++        auto line = [&](float y, letterpad::Button b, bind::Action act, const std::string &words, const std::string &who, int id) {
++            bar(bx, y, bw, bh, false);
++            hits.push_back({{X(bx), Y(y), bw * k, bh * k}, id, 0});
++            float x = X(bx + 4), s = size;
++            x += prompt(b, act, x, Y(y + bh / 2), 10.5f * k) + 4 * k;
++            const float room = X(bx + bw - 4) - x, wide = letterpad::label_width(r, words + (who.empty() ? "" : "  " + who), s);
++            if (wide > room) s *= room / wide;
++            x += letterpad::label(r, words, x, Y(y + bh / 2) - s / 2, s, orange);
++            if (!who.empty()) letterpad::label(r, who, x + letterpad::label_width(r, "  ", s), Y(y + bh / 2) - s / 2, s, white);
++        };
++        line(152, letterpad::SHIFT, bind::X, lang::tr("Character"), for_ally ? dressed_name : lang::tr("You"), WHO);
++        if (ally_changed) line(171, letterpad::WEST, bind::Y, lang::tr("Original look"), "", AS_IT_WAS);
++    } else if (!is_open) {  // the bar under the swatches
+         const float bx = 251, by = 138, bw = 134, bh = 13, size = 6.2f * k;
+         bar(bx, by, bw, bh, false);
+         hits.push_back({{X(bx), Y(by), bw * k, bh * k}, BAR, 0});
+diff --git a/runtime/look.h b/runtime/look.h
+index 4c90163..b071068 100644
+--- a/runtime/look.h
++++ b/runtime/look.h
+@@ -21,5 +21,6 @@ bool open();                              // the sliders are up (the profile's "
+ 
+ // the game wrote this file of its save (services/fs.cpp): the pose after a victory goes beside it
+ void save_written(const std::string &path);
++void at_title();  // the title is up again
+ 
+ }  // namespace look
+diff --git a/runtime/modchars.cpp b/runtime/modchars.cpp
+index 7cdb91c..72abc8b 100644
+--- a/runtime/modchars.cpp
++++ b/runtime/modchars.cpp
+@@ -1,4 +1,4 @@
+-// Characters, parts, looks and EX fusions of mods (modchars.h). Dragon Ball Fusions 2.2.0's tables; what is in them was
++// Characters, parts, looks, EX fusions and transformations (modforms.h) of mods (modchars.h). Dragon Ball Fusions 2.2.0's tables; what is in them was
+ // read in the game's own data and code:
+ //   chara/param/base_param.bin            0x54 a character: +0 id, +0x10 its look (CRC-32 of the look's name), +0x18 the
+ //                                         name's text (with "_forEX" behind it: the full name), +0x1c the profile's text,
+@@ -25,6 +25,7 @@
+ #include "cpu.h"
+ #include "gpu/texpack.h"
+ #include "kernel.h"
++#include "modforms.h"
+ #include "mods.h"
+ #include "profile.h"
+ 
+@@ -352,11 +353,28 @@ struct Maker {
+         m.keys[key] = part_number(made);
+         layer.used[m.n]++;
+     }
+-    bool part_of(const Mod &m, const Json &v, const std::string &kind, u32 &out) {
++    // (forms: a "v" before the name is a part as the game's characters have it, one for all sizes of body)
++    bool part_of(const Mod &m, const Json &v, const std::string &kind, u32 &out, bool any = false) {
+         const std::string s = v.str();
++        if (any && s[0] == 'v' && (out = part_number(s.substr(1)))) {
++            out += 7;  // (kinds 8 to 14)
++            return !s.compare(1, kind.size() + 1, kind + "_") && row_of(all_sizes(kind), 0xf4, out) != std::string::npos;
++        }
+         if (s == "none") return out = kNone, true;
+         if ((out = part_number(s))) return !s.compare(0, kind.size() + 1, kind + "_") && row_of(tables["chara/param/part_" + kind + ".bin"], kPartRow, out) != std::string::npos;
+-        return who(m, v, out) && out < kNone && (out & 15) == (u32)(std::find(std::begin(kKinds), std::end(kKinds), kind) - std::begin(kKinds));
++        // (a character's number can look like a part's: there has to be such a part)
++        return who(m, v, out) && out < kNone && (out & 15) == (u32)(std::find(std::begin(kKinds), std::end(kKinds), kind) - std::begin(kKinds)) &&
++               row_of(tables["chara/param/part_" + kind + ".bin"], kPartRow, out) != std::string::npos;
++    }
++
++    const Bytes &all_sizes(const std::string &kind) {
++        Bytes &t = tables["chara/param/part_v" + kind + ".bin"];
++        if (Bytes root; t.empty() && layer.game_file(kRoot, root)) {
++            modfs::Arc a;
++            if (modfs::arc_read(root, a))
++                if (const modfs::ArcRow *r = modfs::arc_find(a, "chara/param/part_v" + kind + ".bin")) t = r->data;
++        }
++        return t;
+     }
+ 
+     // ---- looks
+@@ -467,16 +485,17 @@ struct Maker {
+         // its look
+         bool own_look = false;
+         u32 look_sum = 0;
+-        if (it["look"]) {
+-            const Bytes *d = look_data(g32(t, at + 0x10));
++        // (an added one always gets a record of its own: the Changing Room writes into it)
++        const Bytes *d = look_data(g32(t, at + 0x10));
++        if (it["look"] || (added && d)) {
+             Bytes data = d ? *d : Bytes(kLookSize);
+-            if (change_look(m, it["look"], data) && data.size() == kLookSize) {
++            own_look = it["look"] && change_look(m, it["look"], data);
++            if ((own_look || (added && d)) && data.size() == kLookSize) {
+                 const u32 key = crc(mine);
+                 modfs::ArcRow r{"", crc_more(key, ".bin"), key, data};
+                 looks.rows.insert(std::upper_bound(looks.rows.begin(), looks.rows.end(), key, [](u32 x, const modfs::ArcRow &y) { return x < y.extra; }), r);
+                 p32(t, at + 0x10, key);
+                 touched.insert(kLooks);
+-                own_look = true;
+                 look_sum = crc32(data.data(), data.size());
+             }
+         }
+@@ -658,6 +677,99 @@ struct Maker {
+         put_fusion(m, row);
+     }
+ 
++    // ---- transformations (modforms.h)
++    static bool color(const std::string &s, modforms::Color &c) {
++        if (s.size() != 7 || s[0] != '#' || s.find_first_not_of("0123456789abcdefABCDEF", 1) != std::string::npos) return false;
++        for (size_t i = 0; i < 3; i++) c.c[i] = (float)strtoul(s.substr(1 + 2 * i, 2).c_str(), nullptr, 16) / 255;
++        return c.set = true;
++    }
++    Bytes *look_of(const Mod &m, const Json &v, u32 &key) {
++        u32 id;
++        if (!who(m, v, id, true) || !is_character(id)) return nullptr;
++        const size_t r = row_of(tables[kBase], kBaseRow, id);
++        return look_data(key = g32(tables[kBase], r + 0x10));
++    }
++    void form(const Mod &m, const Json &it) {
++        modforms::Form f;
++        f.mod = m.n;
++        f.name = cut(it["name"].str(), 24);
++        const auto bad = [&](const std::string &what) { say(m, "The transformation %s was left out: \"%s\" is missing or does not fit.", f.name.empty() ? "?" : f.name, what); };
++        const auto of = [&](const char *a, const char *b) -> const Json & { return it[a] ? it[a] : it[b]; };
++        if (f.name.empty()) return bad("name");
++        // who
++        const auto number = [&](const char *a, const char *b, int &v, int low, int high) {
++            const Json &j = of(a, b);
++            if (!j) return true;
++            if (j.type != Json::NUM || !(j.n >= low && j.n <= high)) return bad(a), false;
++            v = (int)j.n;
++            return true;
++        };
++        int level = 1;
++        if (!number("level", "level", level, 1, 100)) return;
++        const Json &list = of("for", "characters");
++        std::vector<Json> one{list};
++        for (const Json &w : list.type == Json::ARR ? list.a : one) {
++            const Json &c = w.type == Json::OBJ ? w["character"] : w;
++            const Json &l = w["level"];
++            u32 id;
++            if (lower(c.str()) == "everyone") f.everyone = true;
++            else if (c && who(m, c, id) && is_character(id)) f.who.push_back({id, l.type == Json::NUM ? (int)std::clamp(l.n, 1.0, 100.0) : level});
++            else if (c) say(m, "The game has no character \"%s\".", c.str());
++        }
++        if (f.who.empty() && !f.everyone) return bad("for");
++        if (it["enemies"].type == Json::BOOL) f.enemies = it["enemies"].n != 0;
++        if (!number("ki", "energy", f.ki, 0, 10) || !number("boost", "boost", f.boost, 0, 1600) || !number("guard", "guard", f.guard, -90, 1600) || !number("turns", "turns", f.turns, 0, 99)) return;
++        if (it["speed"].n) say(m, "The speed of %s is not used: a transformation changes power and guard.", f.name);
++        f.text = cut(it["description"].str(), 100), f.label = cut(it["label"].str(), 8), f.scene = it["scene"].str();
++        // its look
++        bool any = false;
++        if (const Json &l = it["look"]) {
++            if (lower(l.str()) == "super saiyan") f.super = true;
++            else if (!look_of(m, l, f.look)) return bad("look");
++            any = true;
++        }
++        for (u32 k = 1; k < 8; k++) {
++            const Json &p = it[kKinds[k]];
++            if (!p) continue;
++            const std::string s = lower(p.str());
++            any = true;
++            if (s == "own") continue;
++            if (k == 4 && (s == "super saiyan" || s == "super_saiyan")) {
++                f.super = true;
++                continue;
++            }
++            u32 &to = f.part[k - 1], key = 0;
++            if (part_of(m, p, kKinds[k], to, true)) {
++                if (to == kNone && k != 4 && k < 6) return bad(kKinds[k]);
++            } else if (const Bytes *d = look_of(m, p, key)) {
++                // (hair, or any part, as a character has it; hair with its colours)
++                to = g32(*d, kLookParts + 4 * (k - 1));
++                const auto take = [&](size_t at, modforms::Color &c) {
++                    memcpy(c.c, &(*d)[at], 12);
++                    c.set = true;
++                };
++                if (k == 4) take(0x38, f.hair), take(0x44, f.hair2);
++            } else {
++                return bad(kKinds[k]);
++            }
++        }
++        const auto tint = [&](const char *a, const char *b, modforms::Color &c) {
++            const Json &j = of(a, b);
++            if (!j) return true;
++            any = true;
++            return color(j.str(), c) || (bad(a), false);
++        };
++        f.rainbow = it["rainbow"].type == Json::BOOL && it["rainbow"].n != 0;
++        if (lower(it["aura"].str()) == "rainbow") f.rainbow = any = true;
++        else if (!tint("aura", "aura", f.aura)) return;
++        if (!tint("hair_color", "hair_color", f.hair) || !tint("eye_color", "eyes", f.eyes) || !tint("glow", "glow", f.glow)) return;
++        if (it["hair_color"]) f.hair2 = f.hair;
++        if (!tint("hair_color_2", "hair_color_2", f.hair2)) return;
++        if (!it["glow"] && f.aura.set) f.glow = f.aura;
++        if (!any) f.super = true;  // (nothing said about it: Super Saiyan's)
++        modforms::add(std::move(f));
++    }
++
+     static bool merge_table(const Bytes &was, const Bytes &now, Bytes &cur) {
+         for (size_t i = 0; i + 4 <= was.size() && i + 4 <= cur.size(); i += 4)
+             if (memcmp(&was[i], &now[i], 4)) memcpy(&cur[i], &now[i], 4);
+@@ -721,6 +833,10 @@ struct Maker {
+         for (Mod &m : mods_)
+             for (const Json &it : m.items)
+                 if (it["type"].str() == "character") hero_fusion(m, it);
++        for (Mod &m : mods_)
++            for (const Json &it : m.items)
++                if (it["type"].str() == "transformation") form(m, it);
++        modforms::apply(layer);
+         if (!names.empty()) sort_names();
+         // into the files as other mods left them: only what differs from the game's own goes in, new rows at the end
+         Bytes root;
+@@ -744,6 +860,16 @@ void put(Json &o, const std::string &k, Json v) {
+     o.type = Json::OBJ;
+     o.keys.push_back(k), o.a.push_back(std::move(v));
+ }
++// a part of a mod's own, for a character or a transformation
++Json part_file(const std::string &kind, const std::string &v, const std::string &key) {
++    Json p;
++    put(p, "type", text("part")), put(p, "kind", text(kind)), put(p, "file", text(v)), put(p, "key", text(key + "/" + kind));
++    const std::string leaf = v.substr(v.rfind('/') + 1);
++    put(p, "name", text(leaf.substr(0, leaf.rfind('.'))));
++    if (kind == "face")
++        for (const char *more : {"em", "mm"}) put(p, more, text(v.substr(0, v.rfind('.')) + "_" + more + v.substr(v.rfind('.'))));
++    return p;
++}
+ void short_items(const Json &man, std::vector<Json> &out) {
+     for (const Json &c : man["characters"].a) {
+         const std::string key = c["key"].str(c["name"].str());
+@@ -758,13 +884,7 @@ void short_items(const Json &man, std::vector<Json> &out) {
+                 put(parts, kind, text(v));
+                 continue;
+             }
+-            Json p;
+-            put(p, "type", text("part")), put(p, "kind", text(kind)), put(p, "file", text(v)), put(p, "key", text(key + "/" + kind));
+-            const std::string leaf = v.substr(v.rfind('/') + 1);
+-            put(p, "name", text(leaf.substr(0, leaf.rfind('.'))));
+-            if (k == 5)
+-                for (const char *more : {"em", "mm"}) put(p, more, text(v.substr(0, v.rfind('.')) + "_" + more + v.substr(v.rfind('.'))));
+-            out.push_back(std::move(p));
++            out.push_back(part_file(kind, v, key));
+             put(parts, kind, text(key + "/" + kind));
+         }
+         if (parts || c["look"].type == Json::STR) {
+@@ -785,6 +905,19 @@ void short_items(const Json &man, std::vector<Json> &out) {
+         put(it, "first", f["of"].a[0]), put(it, "second", f["of"].a[1]), put(it, "result", f["gives"]);
+         out.push_back(std::move(it));
+     }
++    for (const Json &f : man["transformations"].a) {
++        Json it = f;
++        const std::string key = "transformation " + std::to_string(++n);
++        put(it, "type", text("transformation")), put(it, "key", text(key));
++        for (int k = 1; k < 6; k++) {
++            const std::string kind = kKinds[k], v = f[kind.c_str()].str();
++            if (const size_t dot = v.rfind('.'); dot == std::string::npos || (lower(v.substr(dot)) != ".jmdl" && lower(v.substr(dot)) != ".jtex")) continue;
++            out.push_back(part_file(kind, v, key));
++            for (size_t i = 0; i < it.keys.size(); i++)
++                if (it.keys[i] == kind) it.a[i] = text(key + "/" + kind);
++        }
++        out.push_back(std::move(it));
++    }
+ }
+ 
+ void hook_done(CPU *c) {  // (manager, id): is it shown although it is not the player's
+@@ -794,7 +927,7 @@ void hook_done(CPU *c) {  // (manager, id): is it shown although it is not the p
+ }
+ }  // namespace
+ 
+-bool knows(const std::string &type) { return type == "character" || type == "part" || type == "look" || type == "rows" || type == "ex_fusion"; }
++bool knows(const std::string &type) { return type == "character" || type == "part" || type == "look" || type == "rows" || type == "ex_fusion" || type == "transformation"; }
+ 
+ bool collect(int mod, const std::string &id, const Json &man, const std::string &base, const std::vector<Entry> &files, std::set<std::string> &own) {
+     Mod m;
+@@ -931,7 +1064,7 @@ void save_written(const std::string &path) {
+     write_slots();
+ }
+ 
+-void forget() { mods_.clear(), there_.clear(), listed_.clear(), bare_.clear(); }
++void forget() { modforms::forget(), mods_.clear(), there_.clear(), listed_.clear(), bare_.clear(); }
+ bool shown(u32 id) { return listed_.count(id & 0xffffff) != 0; }
+ bool own_icon(u64 hash) { return bare_.count(hash) != 0; }
+ bool own_icons() { return !bare_.empty(); }
+diff --git a/runtime/modforms.cpp b/runtime/modforms.cpp
+new file mode 100644
+index 0000000..9d3fabe
+--- /dev/null
++++ b/runtime/modforms.cpp
+@@ -0,0 +1,297 @@
++// Transformations of mods (modforms.h). What is where, read in the game's own code and tables:
++//   battle/pac/ex_skill_param         0x158 a move: +0 its scene's file, +0xa0 id, +0xac name, +0xb0 text, +0xcc ki, +0xd4 how
++//                                     long its scene is, +0x104 the state it gives, +0x154 how much the computer likes it
++//   battle/pac/ex_skill_equip_param   0x3c: +8 the move, +0xc name, +0x10 rank
++//   battle/pac/ailment_param          0x70 a state: +0 number, +8 the words over the head, +0x34 percent of power, +0x38 of
++//                                     guard, +0x40 how it is counted (2 turns, 0 not at all), +0x44 how many
++// The states 0x12 to 0x17 are the six levels. After the move's scene a step object changes the fighter: at its stage 3 it
++// loads the look of the new level, at 4 it waits for the files, at 5 it puts the model together, with its aura.
++#include "modforms.h"
++
++#include <algorithm>
++#include <cmath>
++#include <cstring>
++#include <map>
++
++#include "allies.h"
++#include "cpu.h"
++#include "gameaddr.h"
++#include "kernel.h"
++
++namespace modforms {
++namespace {
++using modfs::Bytes;
++
++constexpr const char *kRoot = "pac/root.jarc", *kMoves = "battle/pac/ex_skill_param.bin", *kEquip = "battle/pac/ex_skill_equip_param.bin",
++                     *kStates = "battle/pac/ailment_param.bin";
++constexpr u32 kMoveRow = 0x158, kEquipRow = 0x3c, kStateRow = 0x70, kSuper = 0x12;
++
++u32 g32(const Bytes &b, size_t at) { return at + 4 <= b.size() ? b[at] | b[at + 1] << 8 | b[at + 2] << 16 | (u32)b[at + 3] << 24 : 0; }
++void p32(Bytes &b, size_t at, u32 v) {
++    if (at + 4 <= b.size())
++        for (int i = 0; i < 4; i++) b[at + i] = (u8)(v >> 8 * i);
++}
++size_t row_with(const Bytes &t, u32 size, u32 at, u32 v) {
++    for (size_t r = 0; r + size <= t.size(); r += size)
++        if (g32(t, r + at) == v) return r;
++    return std::string::npos;
++}
++
++std::vector<Form> wanted_;
++struct Live {
++    Form f;
++    u32 move = 0;  // 0: this level is not a mod's
++} live_[kRoom + 1];  // by level
++
++// the first letters of the words ("Super Saiyan Rage": SSR), as the game's own have it
++std::string initials(const std::string &name) {
++    std::u16string out;
++    bool start = true;
++    for (const char16_t c : modfs::utf16(name)) {
++        if (c == ' ' || c == '-') {
++            start = true;
++            continue;
++        }
++        if ((start || (c >= '0' && c <= '9')) && out.size() < 8) out += c >= 'a' && c <= 'z' ? (char16_t)(c - 32) : c;
++        start = false;
++    }
++    return modfs::utf8(out);
++}
++
++// ---- in the game
++GameAddr kFighters{0x6fbd28}, kMoveList{0x6fbeec}, kRate{0x6fed9c};
++GameAddr kGive{0x476198}, kMoveOf{0x58f0d0};
++GameAddr kFighterOf{0x4df924}, kQuiet{0x4f2b04}, kLetGo{0x42f6b0}, kLetGoParts{0x42f700}, kLoadLook{0x42e778}, kLoadParts{0x42f640}, kPartFile{0x58bd74};
++GameAddr kAuraColor{0x501394}, kModelOf{0x595b10}, kNames{0x6fc140};
++
++constexpr u32 kCount = 0x2c, kFirst = 4, kMostFighters = 10;  // the list of fighters
++constexpr u32 kFormLevel = 0x180, kMode = 0xb90, kModes = 0x2f0, kModeSize = 0x2e0, kSide = 0x2568, kHp = 0x256c, kMoves0 = 0x2664, kMoveCount = 0x2fe8,
++              kMostMoves = 7, kSkin = 0x3bd0, kCharacter = 0x3bd4;  // a fighter
++constexpr u32 kNew = 0x10f8;                                         // the look being loaded: as a mode's
++constexpr u32 kMHair = 0x78, kMHair2 = 0x84, kMEyes = 0x114, kMGlow = 0x120, kMAura = 0x12c, kMParts = 0x138;  // a mode
++constexpr u32 kStage = 0x20, kLevel = 0x30;                         // the step
++u32 update_, change_;
++u64 ticks_;
++
++void wf(u32 at, float v) {
++    u32 b;
++    memcpy(&b, &v, 4);
++    w32(at, b);
++}
++
++void color(u32 at, const Color &c) {
++    if (c.set)
++        for (u32 i = 0; i < 3; i++) wf(at + 4 * i, c.c[i]);
++}
++// a call with more: some room of our own under the stack
++struct Room {
++    CPU *c;
++    u32 sp;
++    explicit Room(CPU *cpu, u32 size) : c(cpu), sp(cpu->r[13]) { c->r[13] = (sp - size) & ~7u; }
++    ~Room() { c->r[13] = sp; }
++    u32 at() const { return c->r[13]; }
++};
++
++void load(CPU *c, u32 step, const Form &f) {  // stage 3, with the look of the form
++    const u32 who = rt_guest_call(c, kFighterOf, step, 0);
++    const u32 looks = r32(r32(r32(kMoveList) + 0x13d4) + 0x24), skin = r32(who + kSkin);
++    rt_guest_call(c, kQuiet, who, 1);
++    rt_guest_call(c, kLetGo, who);
++    rt_guest_call(c, kLetGoParts, who, skin);
++    {
++        Room more(c, 8);
++        w32(more.at(), ~0u);
++        const allies::Own own(f.look);  // (that character's own, not what the player made of it)
++        rt_guest_call(c, kLoadLook, who, f.look ? f.look : r32(r32(r32(who + kCharacter) + 8) + 0x10), looks, skin);
++    }
++    const u32 at = who + kNew;
++    static const int order[7] = {0, 1, 2, 3, 5, 6, 4};  // (a mode begins with the parts' files, in this order)
++    for (u32 k = 0; k < 7; k++) {
++        const int p = order[k];
++        if (!f.part[p]) continue;
++        w32(at + kMParts + 4 * (u32)p, f.part[p]);
++        w32(at + 4 * k, rt_guest_call(c, kPartFile, looks, at + kMParts + 4 * (u32)p));
++    }
++    w32(who + kFormLevel, ~0u);  // (else its own hair for Super Saiyan)
++    rt_guest_call(c, kLoadParts, who, 1, 0, skin);
++    w32(step + kStage, 4);
++}
++void change(CPU *c) {
++    const u32 step = c->r[0], stage = r32(step + kStage), level = r32(step + kLevel);
++    static const bool trace = getenv("RECOMP_FORMS_TRACE") != nullptr;
++    if (trace) LOG("[forms] step %08x stage %u level %d\n", step, stage, (int)level);
++    if (stage < 3 || stage > 5 || level < 1 || level > (u32)kRoom || !live_[level].move) return;
++    const Form &f = live_[level].f;
++    if (stage == 3) {
++        if (f.super) return;  // (as the game does it)
++        load(c, step, f);
++        c->pc = c->r[14];
++        return;
++    }
++    const u32 at = rt_guest_call(c, kFighterOf, step, 0) + kNew;
++    if (trace) LOG("[forms] fighter %08x mode %u hair %08x %08x eyes %08x glow %08x aura %08x\n", at - kNew, r32(at - kNew + kMode), r32(at + kMHair), r32(at + kMHair2), r32(at + kMEyes), r32(at + kMGlow), r32(at + kMAura));
++    color(at + kMHair, f.hair), color(at + kMHair2, f.hair2), color(at + kMEyes, f.eyes);
++    color(at + kMAura, f.aura), color(at + kMGlow, f.glow);
++}
++
++bool state_on(u32 character, u32 state) {
++    const u32 s = r32(character + 0x20) + state * 0x48;
++    return r8(s + 0x41) || r8(s + 0x42);
++}
++void rainbow(CPU *c, u32 who) {
++    const u32 rate = std::clamp(r32(kRate), 30u, 60u);
++    const float hue = (float)(ticks_ % (rate * 3)) / (float)(rate * 3) * 6;  // (round in three seconds)
++    Room more(c, 16);
++    for (u32 i = 0; i < 3; i++) wf(more.at() + 4 * i, std::clamp(std::abs(std::fmod(hue + (float)(6 - 2 * i), 6.f) - 3) - 1, 0.f, 1.f));
++    wf(more.at() + 12, 1);
++    rt_guest_call(c, kAuraColor, who, more.at());
++    // the shine: the colour of the body's materials that the game made shine (they have its shader's name then)
++    const u32 body = r32(who + 0x148), shine = r32(kNames + 0x24);
++    if ((r32(who + 0x144) >> 16) != 0x202 || !shine || !kernel::guest_readable(body, 0x558)) return;
++    for (u32 i = 0, n = std::min(r32(body + 0x554), 16u); i < n; i++) {
++        const u32 model = rt_guest_call(c, kModelOf, body, i);
++        if (!model || !kernel::guest_readable(model, 0x44)) continue;
++        for (u32 k = 0, m = std::min(r32(model + 0x3c), 64u); k < m; k++)
++            if (const u32 at = r32(model + 0x40) + k * 0x98; kernel::guest_readable(at, 0x98) && r32(at) == shine)
++                for (u32 j = 0; j < 3; j++) w32(at + 0x1c + 4 * j, r32(more.at() + 4 * j));
++    }
++}
++
++void update(CPU *c) {
++    ticks_++;
++    const u32 list = r32(kFighters);
++    if (!list || !kernel::guest_readable(list, 0x30)) return;
++    const u32 n = r32(list + kCount);
++    for (u32 i = 0; n <= kMostFighters && i < n; i++) {
++        const u32 f = r32(list + kFirst + 4 * i);
++        if (!f || !kernel::guest_readable(f, kCharacter + 4) || !r32(f + kHp)) continue;
++        const u32 ch = r32(f + kCharacter);
++        if (!ch || !kernel::guest_readable(ch, 0x24) || !kernel::guest_readable(r32(ch + 8), 0x54) || !kernel::guest_readable(r32(ch + 0x18), 0x14)) continue;
++        const u32 id = r32(r32(ch + 8)) & 0xffffff;
++        const int level = (int)r32(r32(ch + 0x18) + 0x10);
++        const bool enemy = r32(f + kSide) != 0;
++        for (int l = 1; l <= kRoom; l++) {
++            const Live &x = live_[l];
++            if (!x.move) continue;
++            if (x.f.rainbow && r32(ch + 0x20) && state_on(ch, kSuper + (u32)l) && r32(f + kMode)) rainbow(c, f);
++            if (enemy ? !x.f.enemies : false) continue;
++            const bool may = (x.f.everyone && !enemy) || std::any_of(x.f.who.begin(), x.f.who.end(), [&](const auto &w) { return w.first == id && level >= w.second; });
++            const u32 had = r32(f + kMoveCount);
++            if (!may || had >= kMostMoves || !r32(kMoveList)) continue;
++            bool has = false;
++            for (u32 k = 0; k < had; k++) has |= r32(f + kMoves0 + k * kMoveRow + 0xa0) == x.move;
++            if (has || !rt_guest_call(c, kMoveOf, r32(kMoveList), x.move)) continue;
++            // (the call the game makes to give a fighter "Fusion" for one battle. The one before it, that the character
++            // learns the move, is left out: the fighter does not need it, and so nothing can ever get into the save, or
++            // be learned from a beaten enemy)
++            rt_guest_call(c, kGive, f, x.move, 0);
++            LOG("[forms] %s fighter %u (%x, level %d) can become %s (%u moves)\n", enemy ? "enemy" : "own", i, id, level, x.f.name.c_str(), r32(f + kMoveCount));
++        }
++    }
++}
++}  // namespace
++
++void add(Form f) { wanted_.push_back(std::move(f)); }
++
++void apply(modfs::Layer &layer) {
++    std::vector<Form> all;
++    all.swap(wanted_);
++    if (all.empty()) return;
++    Bytes root, moves, states;
++    modfs::Arc a;
++    if (!update_) {
++        layer.notes[all[0].mod].push_back({"It adds characters, parts or fusions to the game: that is only possible with version 2.2.0.", "", ""});
++        return;
++    }
++    if (!layer.game_file(kRoot, root) || !modfs::arc_read(root, a)) return;
++    if (const modfs::ArcRow *r = modfs::arc_find(a, kMoves)) moves = r->data;
++    if (const modfs::ArcRow *r = modfs::arc_find(a, kStates)) states = r->data;
++    const size_t model = row_with(moves, kMoveRow, 0x104, kSuper);
++    if (model == std::string::npos || states.size() < (kSuper + 6) * kStateRow) return;
++    while (all.size() > (size_t)kRoom) {
++        layer.notes[all.back().mod].push_back({"There is no room for %s: the game takes 4 new transformations.", all.back().name, ""});
++        all.pop_back();
++    }
++    // the moves by their English names, for the scenes
++    std::map<u32, std::u16string> texts;
++    if (Bytes b; layer.game_texts("en", b)) modfs::msg_read(b, texts);
++    // a fighter in one form can go on to a higher level only: the last form gets the highest
++    const int first = kRoom + 1 - (int)all.size();
++    for (size_t i = 0; i < all.size(); i++) {
++        Form &f = all[i];
++        const int level = first + (int)i;
++        const u32 state = kSuper + (u32)level;
++        const size_t row = row_with(moves, kMoveRow, 0x104, state);
++        if (row == std::string::npos) continue;
++        const u32 move = g32(moves, row + 0xa0);
++        size_t scene = model;
++        if (!f.scene.empty()) {
++            const std::string want = modfs::lower(f.scene);
++            scene = std::string::npos;
++            for (size_t r = 0; scene == std::string::npos && r + kMoveRow <= moves.size(); r += kMoveRow)
++                if (const auto t = texts.find(g32(moves, r + 0xac)); moves[r] && t != texts.end() && modfs::lower(modfs::utf8(t->second)) == want) scene = r;
++            if (scene == std::string::npos) {
++                layer.notes[f.mod].push_back({"The game has no Special Move \"%s\" with a scene of its own.", f.scene, ""});
++                scene = model;
++            }
++        }
++        const std::string mine = "mod_form_" + std::to_string(level);
++        const auto key = [&](const char *what) {
++            const std::string s = mine + what;
++            return modfs::crc32(s.data(), s.size());
++        };
++        const u32 name = key("_name"), text = key("_text"), label = key("_label"), self = g32(moves, model + 0xb0);
++        for (const char *lang : {"en", "es", "fr", "de", "it"}) {
++            const std::string file = std::string("message/msg_") + lang + ".jmsg";
++            std::map<u32, std::u16string> own;
++            Bytes b;
++            if (!layer.game_texts(lang, b) || !modfs::msg_read(b, own)) continue;
++            std::u16string on;  // "Self", the first line of what the game says about Super Saiyan
++            if (const auto t = own.find(self); t != own.end()) on = t->second.substr(0, t->second.find(u'\n') + 1);
++            layer.add_text(f.mod, file, name, f.name);
++            layer.add_text(f.mod, file, text, modfs::utf8(on) + (f.text.empty() ? f.name : f.text));
++            layer.add_text(f.mod, file, label, f.label.empty() ? initials(f.name) : f.label);
++        }
++        layer.edit(f.mod, kRoot, kMoves, [=, ki = (u32)f.ki](Bytes &t) {
++            const size_t to = row_with(t, kMoveRow, 0xa0, move);
++            if (to == std::string::npos || std::max(model, scene) + kMoveRow > t.size()) return false;
++            for (size_t k = 0; k < kMoveRow; k++) t[to + k] = k < 0xa0 || (k >= 0xd4 && k < 0xd8) ? t[scene + k] : k < 0xa8 ? t[to + k] : t[model + k];
++            p32(t, to + 0xac, name), p32(t, to + 0xb0, text), p32(t, to + 0xcc, ki), p32(t, to + 0x104, state);
++            return true;
++        });
++        layer.edit(f.mod, kRoot, kEquip, [=, from = g32(moves, model + 0xa0)](Bytes &t) {
++            const size_t to = row_with(t, kEquipRow, 8, move), like = row_with(t, kEquipRow, 8, from);
++            if (to == std::string::npos || like == std::string::npos) return false;
++            p32(t, to + 0xc, name), p32(t, to + 0x10, g32(t, like + 0x10));
++            return true;
++        });
++        layer.edit(f.mod, kRoot, kStates, [=, boost = f.boost, guard = f.guard, turns = f.turns](Bytes &t) {
++            const size_t to = state * kStateRow;
++            if (to + kStateRow > t.size()) return false;
++            p32(t, to + 8, label), p32(t, to + 0x34, (u32)boost), p32(t, to + 0x38, (u32)guard);
++            p32(t, to + 0x40, turns ? 2 : 0), p32(t, to + 0x44, (u32)turns);
++            return true;
++        });
++        layer.used[f.mod]++;
++        LOG("[forms] level %d, move %x: %s, for %zu characters%s\n", level, move, f.name.c_str(), f.who.size(), f.everyone ? " and the whole team" : "");
++        live_[level] = {std::move(f), move};
++    }
++}
++
++void forget() {
++    wanted_.clear();
++    for (Live &l : live_) l = {};
++}
++
++bool owns(u32 move) {
++    return move && std::any_of(std::begin(live_), std::end(live_), [&](const Live &l) { return l.move == move; });
++}
++
++void install(u32 upd, u32 chg) {
++    if (update_) return;
++    update_ = upd, change_ = chg;
++    rt_add_dispatch_hook(upd, update);
++    rt_add_dispatch_hook(chg, change);
++}
++
++}  // namespace modforms
+diff --git a/runtime/modforms.h b/runtime/modforms.h
+new file mode 100644
+index 0000000..c2ba6c9
+--- /dev/null
++++ b/runtime/modforms.h
+@@ -0,0 +1,43 @@
++// Transformations of mods (Dragon Ball Fusions 2.2.0): new moves like Super Saiyan, for the characters a mod names.
++//
++// A transformation is a level of the state "Super Saiyan": the game has six, but only the first is ever learned. Levels
++// 1 to 4 (Super Saiyan 2, 3, 4 and God in the game's tables) become the mods': name, ki, strength and length are rows
++// of its tables, the look is made here while the game changes the fighter. All of it lasts for one battle: nothing is saved.
++#pragma once
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "modfiles.h"
++#include "rt.h"
++
++namespace modforms {
++
++constexpr int kRoom = 4;
++
++struct Color {
++    bool set = false;
++    float c[3] = {};
++};
++struct Form {
++    int mod = 0;
++    std::string name, text, label, scene;    // scene: the move whose scene is shown ("": Super Saiyan's)
++    std::vector<std::pair<u32, int>> who;    // character, and the level it needs
++    bool everyone = false, enemies = true;   // all of the player's fighters; the other side's too
++    int ki = 5, boost = 100, guard = 0, turns = 3;  // boost, guard: percent; turns 0: until the battle ends
++    bool super = false;                      // hair, or whole look, as Super Saiyan gives it
++    u32 look = 0;                            // the look of a character (0: its own)
++    u32 part[7] = {};                        // body leg head hair face exfp item, 0: as the look has it
++    Color hair, hair2, eyes, aura, glow;
++    bool rainbow = false;
++};
++
++void add(Form f);
++// after all mods' characters are known: the forms go into the game's tables
++void apply(modfs::Layer &layer);
++void forget();
++
++bool owns(u32 move);                    // a move of the game's that is a mod's transformation now
++void install(u32 update, u32 change);   // "extra forms <scenes' update> <the step that gives a fighter its new look>"
++
++}  // namespace modforms
+diff --git a/runtime/portraits.cpp b/runtime/portraits.cpp
+index 7ae3042..62ee054 100644
+--- a/runtime/portraits.cpp
++++ b/runtime/portraits.cpp
+@@ -29,6 +29,7 @@
+ #include <unordered_map>
+ #include <vector>
+ 
++#include "allies.h"
+ #include "gpu/pica.h"
+ #include "gpu/texpack.h"
+ #include "gameaddr.h"
+@@ -84,6 +85,9 @@ struct Icon {
+     int index = -1;                    // the game's number of it: char_icon_<index> (-1: not known yet, -2: none of them)
+     int tries = 0, looks = 0;          // pictures begun; times its file was looked for
+     bool busy = false;                 // the worker has it
++    bool unlike = false;               // its picture was not alike: the icon stays, for as long as the game runs
++    u32 stamp = 0;                     // of the look the player gave this ally (allies.h), which the rest is about; 0: its own
++    std::map<u32, std::pair<std::string, u32>> files;  // by stamp: the pictures that are there, and their size (ul)
+     u64 asked = 0;
+ };
+ std::mutex mu;
+@@ -100,6 +104,21 @@ u64 fnv(const void *p, size_t n, u64 h = 0xcbf29ce484222325ull) {
+ }
+ u32 wanted_ul() { return gpu::scale() > 2 && gpu::capture_possible() ? 3 : 2; }  // (a picture has 2 texels an icon's per scale)
+ 
++// Whose picture an icon wants: that of an ally with a look of the player's is one more, beside the plain one. (mu held)
++void follow(Icon &i) {
++    u32 st = i.index >= 0 ? allies::stamp(i.index) : 0;
++    if (i.index == -1)  // (not known yet whose it is: a picture from before says it)
++        for (const auto &[s, f] : i.files)
++            if (s && allies::worn(s)) st = s;
++    if (st == i.stamp) return;
++    i.stamp = st, i.tries = 0, i.unlike = false;
++    const auto f = i.files.find(st);
++    i.file = f == i.files.end() ? "" : f->second.first, i.ul = f == i.files.end() ? 0 : f->second.second;
++    i.job.reset();
++}
++bool wanted(u64 hash, const Icon &i) { return on_ || i.stamp || modchars::own_icon(hash); }
++bool any() { return on_ || modchars::own_icons() || allies::any(); }
++
+ void scan() {  // (mu held)
+     if (scanned) return;
+     scanned = true;
+@@ -127,10 +146,13 @@ void scan() {  // (mu held)
+         const u64 size = it->file_size(e2);
+         all.push_back({it->last_write_time(e2), size, it->path()});
+         total += size;
+-        if (state_ != st) continue;
++        const std::string s = st;
++        if (s.compare(0, state_.size(), state_) || (s.size() != state_.size() && s.size() != state_.size() + 8)) continue;
++        const u32 of = s.size() == state_.size() ? 0 : (u32)strtoul(s.c_str() + state_.size(), nullptr, 16);
+         Icon &i = icons[h];
+         const u32 ul = times == 8 ? 3 : 2;
+-        if (ul > i.ul) i.file = it->path().string(), i.ul = ul;
++        if (auto &f = i.files[of]; ul > f.second) f = {it->path().string(), ul};
++        if (!of) i.file = i.files[0].first, i.ul = i.files[0].second;
+     }
+     if (total > kMostBytes) {  // (other mods' pictures, mostly: the ones made first)
+         std::sort(all.begin(), all.end(), [](const Old &a, const Old &b) { return a.t < b.t; });
+@@ -139,8 +161,10 @@ void scan() {  // (mu held)
+             std::error_code e2;
+             if (!fs::remove(o.p, e2)) continue;
+             total -= o.size;
+-            for (auto &[h, i] : icons)
++            for (auto &[h, i] : icons) {
+                 if (i.file == o.p.string()) i.file.clear(), i.ul = 0;
++                std::erase_if(i.files, [&](const auto &f) { return f.second.first == o.p.string(); });
++            }
+         }
+     }
+     int n = 0;
+@@ -151,21 +175,21 @@ void scan() {  // (mu held)
+ 
+ // (GX thread) an icon-like texture without a picture of a mod or a pack
+ std::shared_ptr<texpack::Job> asked(const u8 *raw, u32 size, u32 w, u32 h, u32 fmt, const u32 *decoded) {
+-    if ((!on_ && !modchars::own_icons()) || fmt != kIconFmt || w != kIconW || h != kIconH || size != kIconBytes) return nullptr;
++    if (!any() || fmt != kIconFmt || w != kIconW || h != kIconH || size != kIconBytes) return nullptr;
+     const u64 hash = texpack::hash_new(raw, size);
+-    if (!on_ && !modchars::own_icon(hash)) return nullptr;
+     std::lock_guard<std::mutex> l(mu);
+     scan();
+     Icon &i = icons[hash];
+-    if (i.index == -2 && i.file.empty()) return nullptr;  // (a larger one that failed: the one before it is still good)
++    follow(i);
+     i.asked = ++asks;
+-    if (auto j = i.job.lock()) return j;
+-    auto j = std::make_shared<texpack::Job>();
+-    i.job = j;
+     if (i.look.empty()) {
+         i.look.resize((size_t)kShownW * kShownH);
+         for (u32 y = 0; y < kShownH; y++) memcpy(&i.look[(size_t)y * kShownW], &decoded[(size_t)(kIconH - 1 - y) * kIconW], kShownW * 4);
+     }
++    if (!wanted(hash, i) || ((i.index == -2 || i.unlike) && i.file.empty())) return nullptr;  // (a larger one that failed: the one before it is still good)
++    if (auto j = i.job.lock()) return j;
++    auto j = std::make_shared<texpack::Job>();
++    i.job = j;
+     if (!i.file.empty()) texpack::load_file(j, i.file, w, h);
+     return j;
+ }
+@@ -181,7 +205,7 @@ struct Finish {
+     int index = 0;
+     std::vector<u32> look;
+     Shot black, white;
+-    u32 ul = 2;
++    u32 ul = 2, stamp = 0;
+ };
+ std::mutex qm;
+ std::condition_variable qcv;
+@@ -282,12 +306,13 @@ bool finish(const Finish &j) {
+         snprintf(n, sizeof n, "/i%04d.png", j.index);
+         put(n, texpack::png(j.look.data(), kShownW, kShownW, kShownH));
+     }
+-    if (same < kAlike && !modchars::own_icon(j.hash)) return false;  // (a mod's character has no icon of its own to look like)
++    if (same < kAlike && !j.stamp && !modchars::own_icon(j.hash)) return false;  // (a mod's character has no icon of its own to look like, a changed look is not that of the icon)
+     // the file: written beside, then given its name
+     std::string file;
+     if (const auto png = texpack::png(rows.data(), img->w, img->w, img->h); !png.empty()) {
+-        char n[96];
+-        snprintf(n, sizeof n, "/%016llx_%s_%ux.png", (unsigned long long)j.hash, state_.c_str(), f);
++        char n[96], of[12] = "";
++        if (j.stamp) snprintf(of, sizeof of, "%08x", j.stamp);
++        snprintf(n, sizeof n, "/%016llx_%s%s_%ux.png", (unsigned long long)j.hash, state_.c_str(), of, f);
+         const std::string to = dir + n, part = to + ".part";
+         std::error_code ec;
+         fs::create_directories(fs::path(dir), ec);
+@@ -301,7 +326,17 @@ bool finish(const Finish &j) {
+     img->id = texpack::new_image_id();
+     std::lock_guard<std::mutex> l(mu);
+     Icon &i = icons[j.hash];
++    if (!file.empty() && j.stamp)  // (the looks this ally had before)
++        std::erase_if(i.files, [&](const auto &x) {
++            std::error_code ec;
++            return x.first && x.first != j.stamp && (fs::remove(fs::path(x.second.first), ec), true);
++        });
++    if (i.stamp != j.stamp) {  // (changed again meanwhile)
++        if (!file.empty()) i.files[j.stamp] = {file, j.ul};
++        return true;
++    }
+     if (!file.empty()) {
++        i.files[j.stamp] = {file, j.ul};
+         if (i.file.empty()) made_++;
+         else if (i.file != file) {  // (a smaller one from before)
+             std::error_code ec;
+@@ -330,7 +365,7 @@ void worker() {
+         std::lock_guard<std::mutex> l(mu);
+         Icon &i = icons[j.hash];
+         i.busy = false;
+-        if (!good) i.index = -2;  // (not alike: the icon stays, for as long as the game runs)
++        if (!good && i.stamp == j.stamp) i.unlike = true;
+     }
+ }
+ void post(Finish &&j) {
+@@ -362,6 +397,7 @@ struct {
+     int stage = 0;      // 0 nothing, 1 loading, 2 being taken, 3 being copied, 4 given up: textures to free
+     u64 hash = 0;
+     int index = 0;
++    u32 stamp = 0;
+     u32 row = 0, ul = 2, k = 2;  // (k: the texture's size, in halves of the camera's)
+     u32 tex[2] = {}, shot[2] = {};
+     std::shared_ptr<gpu::Capture> cap[2];
+@@ -441,23 +477,27 @@ void identify() {  // (mu held)
+ bool choose() {
+     std::lock_guard<std::mutex> l(mu);
+     const u32 ul = wanted_ul();
+-    bool unknown = false;
++    bool unknown = false, turned = false;
+     auto next = [&] {
+         Icon *best = nullptr;
+         for (auto &[h, i] : icons) {
++            const u32 was = i.stamp;
++            follow(i);
++            turned |= was != i.stamp;
+             if (auto j = i.file.empty() ? nullptr : i.job.lock(); j && j->state == 2) {  // (its file is damaged: a new one)
+                 i.file.clear(), i.ul = 0, made_--;
+                 j->state = 0;
+             }
+-            if ((!on_ && !modchars::own_icon(h)) || i.busy || i.index == -2 || i.ul >= ul || i.tries >= 2) continue;
+-            if (i.job.expired() || i.look.empty()) continue;
+-            if (i.index == -1) unknown |= i.looks++ < 40;
+-            else if (!best || (i.file.empty() != best->file.empty() ? i.file.empty() : i.asked < best->asked)) best = &i, now.hash = h, now.index = i.index;
++            if (i.busy || i.index == -2 || i.look.empty()) continue;
++            if (i.index == -1 && (wanted(h, i) || allies::any())) unknown |= i.looks++ < 40;
++            if (i.index == -1 || !wanted(h, i) || i.unlike || i.ul >= ul || i.tries >= 2 || i.job.expired()) continue;
++            if (!best || (i.file.empty() != best->file.empty() ? i.file.empty() : i.asked < best->asked)) best = &i, now.hash = h, now.index = i.index, now.stamp = i.stamp;
+         }
+         return best;
+     };
+     Icon *i = next();
+     if (unknown) identify(), i = next();
++    if (turned) texpack::look_again();  // (those that show the wrong one ask again)
+     if (!i) return false;
+     i->tries++;
+     now.ul = ul;
+@@ -561,7 +601,8 @@ void hook(CPU *c) {
+         if (g_frame != now.at && (now.at = g_frame, now.frames++ >= 3)) drop_textures(c), now.stage = 0;
+         return;
+     }
+-    const bool on = on_ || modchars::own_icons();
++    const bool on = any();
++    if (static u32 seen; allies::changes() != seen) seen = allies::changes(), texpack::look_again();
+     if (now.stage && (!on || now.calm < kCalm || (now.stage < 3 && !usable(ctx)))) return give_up(c, "the game is busy", true);
+     switch (now.stage) {
+     case 0:
+@@ -610,6 +651,7 @@ void hook(CPU *c) {
+         Finish j;
+         j.hash = now.hash;
+         j.index = now.index;
++        j.stamp = now.stamp;
+         j.black = read_shot(0);
+         j.white = read_shot(1);
+         j.ul = j.black.w >= kW * 3 ? now.ul : 2;
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index b53e7f4..a556e2c 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -445,6 +445,7 @@
+ #include "newversion.h"
+ #include "mods.h"
+ #include "modchars.h"
++#include "modforms.h"
+ extern std::string g_screens_shot;  // (frontend.cpp)
+ 
+ // the game's classes (tools/recomp/rtti.py), for symbols
+@@ -1637,6 +1638,10 @@ bool parse_line(const std::string &line, std::string &err) {
+             search::install(n[0]);
+             return true;
+         }
++        if (n.size() + 2 == t.size() && k == "forms" && n.size() == 2) {
++            modforms::install(n[0], n[1]);
++            return true;
++        }
+         if (n.size() == 2 && k == "characters") {
+             modchars::install(n[0], n[1]);
+             return true;
+@@ -1658,7 +1663,7 @@ bool parse_line(const std::string &line, std::string &err) {
+             originals::install(n[0], n[1], std::vector<std::string>(t.begin() + 4, t.end()));
+             return true;
+         }
+-        err = "expected 'extra mods', 'extra steam', 'extra turning <turn step> <updates a second>', 'extra skip <talk update> <scene update> <title pages update>', 'extra search <list page update>', 'extra look <maker update>', 'extra characters <shown> <field update>', 'extra portraits <title pages update>', "
++        err = "expected 'extra mods', 'extra steam', 'extra turning <turn step> <updates a second>', 'extra skip <talk update> <scene update> <title pages update>', 'extra search <list page update>', 'extra look <maker update>', 'extra characters <shown> <field update>', 'extra forms <update> <new look step>', 'extra portraits <title pages update>', "
+               "'extra gifts <field update>', 'extra speedup <scenes> <update> <tail> <6 x function, argument> <network>', 'extra battlecam <camera step> <scene end> <new look step> <draw> <shown camera> <updates a second> <animations> <all played> <sleep>', 'extra battleforms <fighters> <update> <moves> <learn> <give> <row> <effect> <second> <third>', 'extra originals <language function> <name's place above sp> <scene>...' or 'extra originals picture <changed> <original> <where>', '... in <file>...', '... file <file> <content>'";
+         return false;
+     }
+diff --git a/runtime/search.cpp b/runtime/search.cpp
+index 39a60c0..5ee9e99 100644
+--- a/runtime/search.cpp
++++ b/runtime/search.cpp
+@@ -24,6 +24,7 @@
+ #include "cpu.h"
+ #include "gameaddr.h"
+ #include "kernel.h"
++#include "allies.h"
+ #include "modchars.h"
+ #include "lang.h"
+ #include "letterpad.h"
+@@ -245,6 +246,17 @@ void filter(CPU *c) {
+         if (it != lent.end()) it->second.done = version;
+     }
+     const u32 mgr = it != lent.end() ? r32(l + list::kManager) : 0;
++    if (allies::picking()) {  // (the Changing Room asks for somebody: the player's character, then the allies)
++        int n = 1;
++        u32 was = allies::can(kSystem) ? kSystem : 0xffffffffu;
++        for (u32 i = 0; i < kAll; i++) {
++            const u32 k = r32(at + 4 * i);
++            if (k == 0xffffffffu || k == kSystem || !allies::can(k)) continue;
++            w32(at + 4 * (n - 1), was), was = k, n++;  // (moved one on: never past the one read)
++        }
++        if (n <= (int)kAll) w32(at + 4 * (n - 1), was);
++        for (u32 i = (u32)n; i < kAll; i++) w32(at + 4 * i, 0xffffffffu);
++    }
+     if (!q.empty() && mgr) {
+         read_all(c, mgr);
+         int n = 0;
+@@ -288,6 +300,11 @@ bool tend(u32 l) {
+         for (auto it = lent.begin(); it != lent.end();) it = g_frame - it->second.at > 3600 ? lent.erase(it) : std::next(it);
+     return e.done != version;
+ }
++}  // namespace
++void lend(u32 page) {
++    if (on_ && page) tend(page + page::kList);
++}
++namespace {
+ void page_hook(CPU *c) {
+     const u32 p = c->r[0];
+     static u32 was;
+diff --git a/runtime/search.h b/runtime/search.h
+index 0cf1c1c..5b81e42 100644
+--- a/runtime/search.h
++++ b/runtime/search.h
+@@ -19,4 +19,6 @@ void draw(SDL_Renderer *r, const SDL_FRect &top, const SDL_FRect &bottom);  // t
+ // every pad refresh, the buttons on their way to the game: Back empties a kept search first
+ u32 input(u32 buttons);
+ 
++void lend(u32 page);  // (the game's thread) before a page with a list comes up: its list is ours from the first
++
+ }  // namespace search
+diff --git a/runtime/services/fs.cpp b/runtime/services/fs.cpp
+index a80f3c1..bfa57fa 100644
+--- a/runtime/services/fs.cpp
++++ b/runtime/services/fs.cpp
+@@ -10,6 +10,7 @@
+ #include <map>
+ #include <mutex>
+ 
++#include "../allies.h"
+ #include "../cloud.h"
+ #include "../profile.h"
+ #include "../savecopy.h"
+@@ -68,6 +69,7 @@ static void save_changed(const std::string &path) {
+     look::save_written(path);    // (so does the victory pose)
+     stacks::save_written(path);  // (before the cloud copy is made: the stacks file goes with the save)
+     modchars::save_written(path);
++    allies::save_written(path);
+     quicksave::save_written(path);
+     cloud_save_written();
+     savecopy::written();
+@@ -730,7 +732,7 @@ struct FsUser : Service {
+                 VLOG("[fs] open %s failed\n", path.c_str());
+                 return fsys::exists(fsys::path(path).parent_path()) ? ERR_FILE_NOT_FOUND : ERR_PATH_NOT_FOUND;
+             }
+-            if (!(flags & 2)) fs->view = modchars::save_view(path);
++            if (!(flags & 2)) fs->view = modchars::save_view(path), allies::opened(path);
+             VLOG("[fs] open %s\n", path.c_str());
+         }
+         *out = make_session(fs);

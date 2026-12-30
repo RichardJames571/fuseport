@@ -1,11 +1,73 @@
 # Changelog
 
-Versions are `major.minor.patch`. Everything before 1.0.0 is experimental.
+Versions are `major.minor.patch`. 1.0.0 is kept for a version that is complete and stable.
 
-## Unreleased
+## 0.7.0
 
+**New**
+
+- **The European version, experimental.** Give the builder (or RecompLauncher's Easy Setup) your European game and its European 2.2.0 update, just like the USA ones. English, French, German, Italian and Spanish are all in it. We could only test it with the European update and program, not with a complete European copy, so please tell us how it goes. A Japanese copy can't be the main game yet; the builder now says so and tells you what it can be used for.
+- **Mods.** Put a mod into the mods folder, as a folder or a .zip. It is on from the next start, and Esc > Mods switches it off and on. Mods made for the 3DS work as they are. If two mods change the same thing, the page says which one wins. If the game crashes soon after it starts, it leaves the mods out the next time. How to make your own: `docs/mods.md`.
+- **Mods can add characters and EX Fusions**, up to 53 characters. Switching such a mod off keeps your save safe: the character waits until the mod is back.
+- **Mods can add transformations**, up to 4, for the game's characters, added ones or your own: with their own look, aura, strength and length. Nothing of it goes into your save.
+- **Play with others, experimental.** Battles and Special Move trading work between two PCs on the same home network, or over the internet. You choose the same things in the game's Local Multiplayer as on the 3DS. The game asks you once, before anything is sent, and players far away never see your internet address. Your mods may differ: both games use what they have in common. We could only test it with two copies on one PC, so please tell us how it goes between two homes. The server is free and has a daily limit; if it is used up, play goes on at 0:00 UTC.
+- **StreetPass over the internet:** meet other players' cards and teams while you play, fight them, and use their characters for Freeform Fusion. This has a question and a switch of its own.
+- **Ziku-kan Radar:** finds networks to scan without a 3DS, so all its rifts and their characters can be reached.
+- **Esc > Playing together** shows whether you are looking for a player or playing with somebody, and switches each of these on or off. What is sent and kept: `docs/online.md`.
+- **Profiles.** Each has its own mods and its own save, so you can try things without touching your main game.
+- **Any color** for your character's skin, hair, eyes and clothes, with three sliders.
+- **17 more body types, and poses** you can pick yourself: standing, second and victory pose.
+- **The Changing Room changes everything:** also hair, face, eyes, skin, body type and poses.
+- **Dress your allies too.** In the Changing Room, the top face button (Y on an Xbox pad) or a click on the name picks any ally you have recruited: hair, colors, clothes, face, body type and poses. Battles, menus and icons show it, and "Original look" puts everything back. The look belongs to the character, so the same one met as an enemy wears it too.
+- **Search on the character lists.** Press F or click the left stick and type a name or a number. With a gamepad, letters are picked on a pad on screen. The same pad works for naming your hero.
+- **Change any key or button** in Esc > Sound & controls > Keys and buttons. The pictures of buttons in the game follow.
+- **Gifts and Edit characters** on the Cheats page: recruit everyone, top level for all allies, all clothes, the seven Dragon Balls, and any ally's level and Special Moves. A copy of your save is made first.
+- **New cheats:** Full Ultra Gauge, Unlimited ki, and Super Saiyan 2 and 3 for your fighters who can turn Super Saiyan.
+- **Sharp character icons** in the character lists (on by default).
+- **"Sharp menus and textures"** makes the game's own art look cleaner without a texture pack. It replaces the old "Upscale textures" setting and is off by default (Esc > Picture). Texture packs work the same as before.
+- **Hold Start to skip** conversations and story scenes.
+- **A copy of your save each time you save.** Older ones are thinned out by age, and Esc > Saves > Backups brings one back.
+- **Add to Steam** in Esc > Game, with pictures for your library.
+- **QR code rewards** in Esc > Game: the characters and clothes that came from QR codes.
+- **The character's number** on the Profile page of its card.
+- **Profiles as files:** save a profile as one file to keep it or to take it to another PC.
+- **"Copy info for a report"** in Esc > Advanced puts your version, graphics card and settings on the clipboard, without names or folders.
+- **A new look** for the Esc menu, its messages and the builder's window, in the style of the game's own menus. The frame rate counter is new too, and shows the added in-between pictures separately.
+- **Flight turning** in Esc > Game: how quickly you turn while flying, from 25% to 150%.
+- **New versions are announced** with a small line on the title screen. Nothing is downloaded by itself, and you can switch it off.
+
+**Better**
+
+- Fast forward now draws fewer pictures instead of rushing through all of them, so it is faster on weaker PCs, and the sound stays normal.
+- Menus moved to the main screen can be clicked with the mouse, right where the buttons are drawn. A click also goes on with a conversation.
+- The battle camera goes round a fighter on its way back instead of through them, and moves at the right speed at 60 fps. After a transformation there is no more picture of the old look or an empty place.
+- Pictures in moved menus sit exactly where they belong.
+- **The game's menus are tidier on one screen.** Characters and their cards are no longer covered on the character lists, Team Edit, the Changing Room, the fusion pages and Special Move learning. The lists run in one row along the bottom, and questions with Yes and No have the same place on nearly every page.
+- One click on Yes or No chooses it.
+- Teachable Characters no longer stops for a moment at every move when you have very many allies.
+- Starting a new save stays on one screen the whole time.
+- An encrypted game that needs a `seeddb.bin` now says so plainly, and the builder takes that file like the other key files.
+- More of the menu is translated into French, German, Italian and Spanish.
+
+**Fixed**
+
+- With 60 fps on, flying turned and climbed twice as fast as on the 3DS. It now turns at the original speed.
+- On the title's Options page, the "Press Start" banner could come back over the menu.
+- On the same page, the "Delete Save" button was cut off at the right edge.
+- Some buttons in moved menus did not react to clicks.
+- The game did not start from a folder with letters of other languages in its name (needs Windows 10 version 1903 or newer).
+- Minimizing the game could crash it on some PCs.
+- Saying No to "Use this character?" no longer brings back two screens.
+- After "Save and quit", the title and the Main Menu could show both screens side by side.
+- Some titles had no space between two words.
+
+**Also**
+
+- "Restore swords" is now "Original scenes and signs" and puts back everything the US release changed: also Satan City's name on its signs and posters. With your own Japanese copy of the game (a new, optional choice in the builder and in RecompLauncher's Easy Setup) also the city's banner, one background picture and the sounds of three sword attacks. The language stays yours.
 - RecompLauncher's Easy Setup now offers everything the builder does: a texture pack, more languages (from the European update), your save from Azahar or Citra, and key files for an encrypted dump. All of them are optional, and a wrong file is pointed out before the build starts.
 - Bringing a save over: you can now choose the emulator's own folder, and the newest save of the game in it is found for you.
+- The builder has a small "Donate (Ko-fi)" link, if you want to support my work. It's optional, and nothing is unlocked by it.
+- Linux and Steam Deck are still barely tested, far less than Windows: expect bugs, and keep copies of your saves.
 
 ## 0.6.4
 

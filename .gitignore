@@ -36,4 +36,7 @@ __pycache__/
 
 # local list of private words for tools/audit.py
 .audit-private
+
+# the relay's address, read by the build scripts (relay/README.md, step E)
+relay/address.txt
 .notify-state/

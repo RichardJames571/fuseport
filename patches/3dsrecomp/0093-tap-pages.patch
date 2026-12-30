@@ -1,0 +1,153 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index 0e86b89..0264f9a 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -2917,7 +2917,8 @@ static void poll_input_devices(u32 &buttons, s16 &cx, s16 &cy, bool &touch, u16
+             top_click = touch = true;
+             x = (int)std::floor(fx), y = (int)std::floor(fy);
+         } else if (!bottom && pressed && top_at(mx, my, fx, fy)) {
+-            skip::click();
++            if (!skip::click() && profile::tap_page())  // (a message no talk shows: its page tapped, as on the 3DS)
++                hud_tap_x = 160, hud_tap_y = 120, hud_tap_until = frame_count + 8;
+         }
+         if (top_click && touch) {
+             tx = (u16)(s16)x;
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index 0d7317b..706aec0 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -284,6 +284,10 @@
+ //       The game's touch handlers of a layout's buttons (virtual +0x14, r0 the button). With it a layout a "uitop"
+ //       rule moved keeps its buttons touchable; a button of a layout as wide as the top screen is then pressed only
+ //       by a click on the top screen where it is drawn, and every other one only by a touch of the bottom screen. (Without it a moved layout's buttons take no touches.)
++//   uitap <layout file>...
++//       A bottom-screen layout whose button covers its whole screen ("tap to go on", under a message): while it takes
++//       touches, a click on the top screen that no moved button takes is a tap on it. Needs "uitouch" and a "uitop"
++//       rule (their functions).
+ //   uihide <layout file> <node>...
+ //       Those nodes of a layout a "uitop" rule moved are not drawn (their own visibility cleared once loaded; every
+ //       node of each name).
+@@ -869,6 +873,7 @@ struct UiWide { std::string file, node; int side; };  // "uiwide": -1 left, 0 mi
+ std::vector<UiWide> ui_wides;
+ std::vector<u32> wide_fns;  // "uiwide transforms"
+ static std::vector<u32> touch_fns;  // "uitouch"
++static std::vector<std::string> tap_files;  // "uitap"
+ static std::vector<u32> round_fns;  // "uiround"
+ std::vector<u32> wide_cull_fns;  // "uiwide cull": the draws that leave out what lies beyond the screen's width
+ u32 wide_cull_width = 0;         // (and where that width is, an int)
+@@ -1405,7 +1410,7 @@ bool parse_line(const std::string &line, std::string &err) {
+     {  // the one-screen rules: left out in the "Classic 3DS layout" ("msgword always" is not one)
+         static const std::set<std::string> one_screen = {
+             "focus",  "pip",    "minimap", "map",    "bind",    "hub",       "onescreen", "piece",
+-            "keygreen", "keyblack", "hidetex", "image", "uinode", "uihide", "uitext", "uiwide", "uitouch", "uiround",
++            "keygreen", "keyblack", "hidetex", "image", "uinode", "uihide", "uitext", "uiwide", "uitouch", "uitap", "uiround",
+             "uipatch", "startgate", "msgword", "hud", "counter", "pips",   "pick",      "show",      "button"};
+         if (one_screen.count(d) || d == "uitop") one_screen_rules = true;
+         if (classic_on && one_screen.count(d) && !(d == "msgword" && t.size() > 1 && t[1] == "always")) {
+@@ -1894,6 +1899,11 @@ bool parse_line(const std::string &line, std::string &err) {
+         if (t.size() == 4) pic_vt = (u32)strtoul(t[3].c_str(), nullptr, 16);
+         return true;
+     }
++    if (d == "uitap") {  // the "tap to go on" pages
++        tap_files.assign(t.begin() + 1, t.end());
++        if (tap_files.empty()) err = "expected 'uitap <layout file>...'";
++        return err.empty();
++    }
+     if (d == "uitouch") {  // the buttons' touch handlers
+         for (size_t i = 1; i < t.size(); i++) {
+             s64 v;
+@@ -3138,6 +3148,8 @@ struct TopButton { float x0, y0, x1, y1; u32 frame; };
+ static std::mutex top_buttons_m;
+ static std::unordered_map<u32, TopButton> top_buttons;  // the moved buttons that would take a click, by node
+ static std::atomic<u32> touch_frame;                    // (the profile's frame count, for the game thread)
++static std::unordered_map<u32, u32> tap_roots;          // the "uitap" layouts' roots and vtables (top_buttons_m)
++static u32 tap_frame;                                   // when a button of one last took touches (top_buttons_m)
+ 
+ static float rf(u32 a) {
+     float f;
+@@ -3180,6 +3192,13 @@ void ui_touch_hook(CPU *c) {
+             top_buttons.erase(node);
+         }
+     }
++    if (!moved && !tap_files.empty()) {
++        std::lock_guard<std::mutex> lock(top_buttons_m);
++        const auto it = tap_roots.find(n);
++        if (it != tap_roots.end() && it->second == r32(n) && shown && (g_mem[node + 0x1a4] & 1) &&
++            (g_mem[node + 0x214] & 0x10) && rf(node + 0x18c) > 0 && rf(node + 0x1e8) >= 320 && rf(node + 0x1ec) >= 240)
++            tap_frame = touch_frame.load();
++    }
+     if (moved != touch_from_top.load()) own[0] = -10000, own[2] = 0;  // (not this screen's touch: shut)
+     const bool change = memcmp(clip, own, 16) != 0;
+     const u32 vt = r32(node), lr = c->r[14];
+@@ -3254,6 +3273,17 @@ void ui_top_hook(CPU *c) {
+         c->r[0] = result;
+         c->pc = c->r[14];
+     };
++    if (!inside && !tap_files.empty() && (c->r[3] & 0x01000000u) && kernel::guest_readable(c->r[2], 64) &&
++        std::find(tap_files.begin(), tap_files.end(), (const char *)(g_mem + c->r[2])) != tap_files.end()) {
++        const u32 layout = c->r[0];
++        c->r[0] = rt_guest_call(c, pc, c->r[0], c->r[1], c->r[2], c->r[3]);
++        c->pc = c->r[14];
++        const u32 root = kernel::guest_readable(layout + 0x1c, 4) ? r32(layout + 0x1c) : 0;
++        std::lock_guard<std::mutex> lock(top_buttons_m);
++        if (tap_roots.size() > 256) tap_roots.clear();  // (roots long gone)
++        if (root) tap_roots[root] = r32(root);
++        return;
++    }
+     // a loaded layout's root followed: "hide when", and the "uitop<n>" value
+     auto follow = [&](u32 root, const UiTop &r) {
+         if (!root || !kernel::guest_readable(root, 0x1a8)) return;
+@@ -4160,6 +4190,11 @@ bool top_button_at(float x, float y) {
+     return hit;
+ }
+ 
++bool tap_page() {
++    std::lock_guard<std::mutex> lock(top_buttons_m);
++    return tap_frame && touch_frame.load() - tap_frame <= 4;  // (its handler runs once a game frame)
++}
++
+ void set_runtime(const std::string &flag, s64 v) { runtime_flags[flag] = v; }
+ float set_wide(float units) { return wide_hooked ? units : 0; }
+ // (the frontend's pieces and pictures go with the picture shown, which can still be one drawn before the setting or
+diff --git a/runtime/profile.h b/runtime/profile.h
+index de6f0ca..37b6140 100644
+--- a/runtime/profile.h
++++ b/runtime/profile.h
+@@ -194,6 +194,7 @@ void set_runtime(const std::string &flag, s64 v);
+ // moved button that takes clicks is drawn at x, y of the top screen (400x240; beyond the sides in widescreen)
+ void set_touch_from_top(bool top);
+ bool top_button_at(float x, float y);
++bool tap_page();  // "uitap": a bottom-screen page that is tapped anywhere to go on takes touches now
+ // Widescreen: how far (in the top screen's 400 units; 0: not wide) the pieces by its edges are moved outward, so
+ // that they sit by the wider picture's edges ("uiwide"); and how far a piece of the runtime's own that covers lo..hi
+ // of the 400 is to move with them (negative: to the left).
+diff --git a/runtime/skip.cpp b/runtime/skip.cpp
+index 1f4dd5f..865562f 100644
+--- a/runtime/skip.cpp
++++ b/runtime/skip.cpp
+@@ -198,8 +198,10 @@ u32 input(u32 buttons) {
+     return buttons;
+ }
+ 
+-void click() {
+-    if (clickable > 0) click_tap = kClickTap;
++bool click() {
++    if (clickable <= 0) return false;
++    click_tap = kClickTap;
++    return true;
+ }
+ 
+ int prompt(float &progress) {
+diff --git a/runtime/skip.h b/runtime/skip.h
+index ca9c0b1..92423e7 100644
+--- a/runtime/skip.h
++++ b/runtime/skip.h
+@@ -16,7 +16,7 @@ u32 input(u32 buttons);
+ 
+ // a click on the picture that no button took: as the 3DS's bottom screen, tapped anywhere, it goes on with a
+ // conversation (A for the player; nothing without one, or over its choices)
+-void click();
++bool click();  // (whether it did)
+ 
+ // what the picture shows (frontend): 0 nothing, 1 the ring at "progress" (0..1), 2 skipping
+ int prompt(float &progress);

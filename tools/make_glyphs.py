@@ -12,7 +12,7 @@ import sys
 from PIL import Image, ImageDraw, ImageFont
 
 FONT = sys.argv[1] if len(sys.argv) > 1 else "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"
-OUT = os.path.join(os.path.dirname(__file__), "..", "profiles", "00040000001aa900", "glyphs")
+OUT = os.environ.get("GLYPHS_OUT") or os.path.join(os.path.dirname(__file__), "..", "profiles", "00040000001aa900", "glyphs")
 UP = 4  # times the game's texture size
 SS = 4  # drawn larger still, then reduced (smooth edges)
 
@@ -22,7 +22,7 @@ ICONS = {
     "tex1_32x32_A893B92745F0923B_13": ("key", (0, 0, 23, 22), "L"),
     "tex1_32x32_D9402A2DA834BE24_4": ("smallkey", (0, 0, 17, 17), "R"),
     "tex1_16x16_C36153D1AE809AEB_13": ("round", (0, 0, 16, 16), "X"),
-    "tex1_32x32_81436203D44AA251_4": ("disc", (0, 2, 28, 30), "B"),    # the game's "back" arrow
+    "tex1_32x32_81436203D44AA251_4": ("disc", (0.25, 2.25, 26.75, 28.75), "B"),    # the game's "back" arrow (its box shows less than 28 of its width)
     "tex1_32x32_17D994CCFF028EB6_4": ("blank", (0, 0, 0, 0), "B"),  # the little ball behind it: its red shadow stuck out
     # character creation (and other menus): the shoulder keys, X, the hexagon A and the START box
     "tex1_32x32_280ED49F58304F20_4": ("smallkey", (0, 0, 17, 17), "L"),
@@ -265,6 +265,19 @@ def draw(style, box, label, tw, th, up=UP):
     return im.resize((tw * up, th * up), Image.LANCZOS)
 
 
+def icons_list():
+    """icons.txt: where the game shows its buttons and in which style, for the runtime, which draws the picture itself
+    when the player changed a control (3dsrecomp runtime/keyart.cpp)."""
+    with open(os.path.join(OUT, "icons.txt"), "w", newline="\n") as f:
+        f.write("# texture[@part], style, box in its texels (x0 y0 x1 y1), the 3DS's button, dim: it cannot be used then\n")
+        for name, (style, box, button) in ICONS.items():
+            f.write("%s %s %g %g %g %g %s%s\n" % ((name, style) + tuple(box) + (button, " dim" if style == "dimdisc" or name in DARK else "")))
+        hud = list(PATCHES)
+        for style, (x, y, w, h), button, *inset in PATCHES[hud[0]]:
+            l, t, r, b = inset[0] if inset else (0, 0, 0, 0)
+            f.write("%s@%d,%d,%d,%d %s %g %g %g %g %s\n" % (hud[0].replace("_0", "+_0") if hud[0].endswith("_0") else hud[0], x, y, w, h, style, l, t, w - r, h - b, button))
+
+
 def main():
     sets = list(LABELS.items()) + [("keyboard/%s_%s" % (b.lower(), key_name(k)), {b: k}) for b, ks in KEYS.items() for k in ks]
     # the folders hold only what this script draws: pictures left from an icon taken off the lists above would still
@@ -304,6 +317,7 @@ def main():
                 save(img, os.path.join(OUT, kind, "%s@%d,%d,%d,%d.png" % (name, x, y, w, h)), letter)
     with open(os.path.join(OUT, "same.txt"), "w", newline="\n") as f:  # (the textures a picture "<hash>+" is for)
         f.write(" ".join(n.split("_")[2] for n in PATCHES) + "\n")
+    icons_list()
     print("glyphs written to", os.path.normpath(OUT))
 
 

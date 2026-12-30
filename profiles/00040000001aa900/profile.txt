@@ -10,6 +10,11 @@
 # The program's top-level mode: 1 from boot through the title menu and character creation, 10 once an adventure is
 # loaded (it changes while the loading screen is still up).
 value mode = u32 0x6f4f8c
+# (It is in truth the last thing the system told the game: 1 it was woken, 10 an applet of the system's closed, which the
+# keyboard for the hero's name is. The error page is one too: "Unable to establish a connection" after Online Multiplayer left
+# the title menus for an adventure's, both screens and all. So it is 1 again after that one, half a second later.)
+value errapplet = runtime errapplet
+set mode = 1 when errapplet == 1 and mode == 10
 # 9 once the field (the open world) is loaded, also after Continue (mode stays 1 then). A Timespace Rift loaded straight
 # from a save made in it never sets it (that scene is not the field's), so the game's current scene is read too: its
 # number, beside the scene object in the game manager: 25 the boot logos, 33/34 the opening, 35 the title, Main Menu
@@ -18,7 +23,9 @@ value mode = u32 0x6f4f8c
 value wfield = u32 0x6fcea8
 value scene = u32 0x6fd868 > 0x464
 # in the game world: 9, else 0 (the front end); the rules below ask for "world == 9" / "world != 9"
-value world = 9 when wfield == 9 or scene == 36 or scene == 37
+# (the field's 9 is still there after "Save and quit": the title and Main Menu then showed both screens side by side; the
+# front end's own scenes are never the world)
+value world = 9 when wfield == 9 and scene != 33 and scene != 34 and scene != 35 and scene != 28 or scene == 36 or scene == 37
 
 # How dark the bottom screen's picture is (percent). When it is black (logos, loading, dialogue, cutscenes) only
 # the top screen is shown.
@@ -35,12 +42,14 @@ value choice = runtime uitop2   # (uitopN: the n-th "uitop" rule below, from 0: 
 value tmenu = runtime uitop9
 value smsg = runtime uitop13
 value smenu = runtime uitop12
+value quizb = runtime uitop63   # (the Quiz's questions)
+value learnm = runtime uitop99   # (the talk box with its disc on the right)
 value evlist = runtime uitop16
 value smlist = runtime uitop19
 value warp = runtime uitop20
 value charlist = runtime uitop24
 value trlist = runtime uitop26
-value opt = runtime uitop28
+value opt = runtime uitop:option_b.bl   # (the pause menu's and the title's copy)
 value team = runtime uitop31
 value shop = runtime uitop32
 value shopl = runtime uitop35
@@ -97,6 +106,7 @@ focus top when world == 9 and tedit == 1 or world == 9 and teditb == 1 or world 
 # the game's notices ("<name> has become your ally!", "You can now buy new clothing!", a Time Rift's story; rules at
 # the end of the uitop rules): the top screen alone while one is up
 value anote = runtime uitop108
+value letters = runtime letters   # (the keyboard for a name is up)
 focus top when anote == 1
 # Title screen: the game shows its logo (top) and the Main Menu (bottom) at once. Here the logo comes first, alone,
 # with "Press [Start] to start" under it; the game gets no input until Start is pressed (startgate), then the Main
@@ -109,13 +119,23 @@ value tlogo2 = runtime top_px_196_68
 # that match the two logo points; never this blue there)
 value tsky = runtime top_px_20_20
 value sg = runtime startgate
+# (in a room with another player: never the title, though a page of the trade fading in matches the logo points)
+value company = runtime company
+# The title is up again ("Save and quit") after a keyboard was used in the game (a team's name, a new hero's): the mode
+# is still that applet's 10, and the rules of the title and its menus ask for 1
+set mode = 1 when mode == 10 and scene == 35 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 and tsky >= 0x003000 and tsky < 0x100000
 # (armed again also when B on the Main Menu goes back to the game's own "press a button" page under the logo: the logo
 # alone, with no Main Menu, Options or message box (their values are at the top) for a second in a row; the frames
 # between Start and the Main Menu are far shorter)
 # (armed only in the title's own scene, 35: the opening movie before it, scene 34, has bright frames that match the
 # logo points, and the "Press Enter" banner flickered over the movie, holding back the presses that fell on them)
-startgate when mode == 1 and world != 9 and scene == 35 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 and tsky >= 0x003000 and tsky < 0x100000 or mode == 1 and world != 9 and scene == 35 and tlogo1 >= 0xf00000 and tlogo1 < 0xfff000 and tlogo2 >= 0xf00000 reset after 60 when mode == 10 or world == 9 or mode == 1 and world != 9 and tmenu == 0 and opt == 0 and smsg == 0 and smenu == 0 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 and tsky >= 0x003000 and tsky < 0x100000
+startgate when mode == 1 and world != 9 and scene == 35 and company == 0 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 and tsky >= 0x003000 and tsky < 0x100000 or mode == 1 and world != 9 and scene == 35 and company == 0 and tlogo1 >= 0xf00000 and tlogo1 < 0xfff000 and tlogo2 >= 0xf00000 reset after 60 when mode == 10 or world == 9 or mode == 1 and world != 9 and scene == 35 and company == 0 and tmenu == 0 and opt == 0 and smsg == 0 and smenu == 0 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040
 focus top when sg == 1
+# A new save's notices before the title ("New Characters", the Allies cards, the rewards): their bottom screen is only a
+# backdrop, and between two of them none of the one-screen rules holds, so both screens flashed side by side. The
+# game's own page list says when they run (skip.cpp).
+value notices = runtime notices
+focus top when notices == 1
 # "Skip intro" setting: A pressed for the player through the opening logos and movie until the title's logo is up
 # (told by the same logo points as the gate; the gate holds input back from there); off, or once the title has come up,
 # it never presses again
@@ -123,17 +143,19 @@ focus top when sg == 1
 # the title's logo on some graphics cards, and the presses stopped before anything could be skipped)
 value skip = runtime skipintro
 autopress A every 20 until skip == 0 or sg == 1 or world == 9 or mode == 10 or tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 and tsky >= 0x003000 and tsky < 0x100000
-image ui/press_start_key.png at 137.7 173 124.6 when sg == 1 and gamepad == 0 or sg == 1 and padkind == 0
-image ui/press_start_xbox.png at 146.35 173 107.3 when sg == 1 and gamepad == 1 and padkind == 1
-image ui/press_start_playstation.png at 133.85 173 132.3 when sg == 1 and gamepad == 1 and padkind == 2
-image ui/press_start_nintendo.png at 146.35 173 107.3 when sg == 1 and gamepad == 1 and padkind == 3
+image ui/press_start_key.png for start at 137.7 173 124.6 when sg == 1 and gamepad == 0 or sg == 1 and padkind == 0
+image ui/press_start_xbox.png for pad start at 146.35 173 107.3 when sg == 1 and gamepad == 1 and padkind == 1
+image ui/press_start_playstation.png for pad start at 133.85 173 132.3 when sg == 1 and gamepad == 1 and padkind == 2
+image ui/press_start_nintendo.png for pad start at 146.35 173 107.3 when sg == 1 and gamepad == 1 and padkind == 3
 # the Main Menu is drawn by the game on the top screen, beside the logo (uitop rules below): the top screen alone,
 # also while the system message box or a list of choices is up in the front end
 focus top when mode == 1 and world != 9 and tmenu == 1
 focus top when mode == 1 and world != 9 and smsg == 1
 focus top when mode == 1 and world != 9 and smenu == 1
 # the title's Options, drawn by the game on the top screen beside the shrunk logo (as the Main Menu): the top screen alone
-focus top when mode == 1 and world != 9 and opt == 1 and tsky >= 0x003000 and tsky < 0x100000
+# (by the title's own scene, not the sky's colour: clouds drift past its sample point for a second or two, and the
+# logo grew back over the list and "Press Enter" returned over Options)
+focus top when mode == 1 and world != 9 and opt == 1 and scene == 35
 # after Start, until the Main Menu is up, and the game's own "press a button" page (B on the Main Menu) until the gate
 # is armed again: the logo alone (the bottom screen's "Press button to start" never fills the window)
 focus top when mode == 1 and world != 9 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 and tsky >= 0x003000 and tsky < 0x100000 or mode == 1 and world != 9 and tlogo1 >= 0xf00000 and tlogo1 < 0xfff000 and tlogo2 >= 0xf00000
@@ -166,14 +188,9 @@ focus top when mode == 1 and world != 9 and mptitle == 1 or mode == 1 and world 
 # Photo Fusions (Main Menu): the Take Photo page (photo_t top: the camera view; photo_b bottom: the START FUSION! orb
 # and Back) on one screen, the orb moved to the top screen (rule at the end of the uitop rules). "photob": 1 while it is.
 value photob = runtime uitop125
-# and its menu page (photo04_t), from its first frame: told by the red F of its title "Photo Fusion" (two points of the
-# F's stem and bar, solid red; white just above the bar), drawn before the bottom screen's backdrop is up and ~25 frames
-# before the menu's list (the system menu, "smenu")
-# (top_pxl_: the title sits by the left edge, so in widescreen it is moved out to the wider picture's edge)
-value pft1 = runtime top_pxl_87_20
-value pft2 = runtime top_pxl_91_20
-value pft3 = runtime top_pxl_91_16
-focus top when mode == 1 and world != 9 and photob == 1 or mode == 1 and world != 9 and pft1 in 0xa00000..0xff3030 and pft2 in 0xa00000..0xff3030 and pft3 in 0xe8e8e8..0xffffff
+# and its menu page (photo04_t), from its first frame, before its list is there (the system menu, "smenu")
+value photom = runtime uitop:photo04_t.bl
+focus top when mode == 1 and world != 9 and photob == 1 or mode == 1 and world != 9 and photom == 1
 # The Multiplayer Room in the game world too (the pause menu's Multiplayer, once unlocked: "Ziku-kan Quest", Local and
 # Online Multiplayer, Change Title): the same layouts as the title's room (uitop rules at the end of the uitop rules),
 # laid out the same way. 1 while its heading (or the Local Multiplayer room's) is up; its Change Title and Players Met
@@ -204,11 +221,35 @@ value nrtry = runtime uitop146
 value nres = runtime uitop148
 value nrdy = runtime uitop150
 value nstg = runtime uitop152
+value nteam = runtime uitop:net_team_l2_b.bl   # (which team fights)
 value nwifi = runtime uitop154
 value ngp = runtime uitop156
 value ngpi = runtime uitop158
 focus top when dlcp == 1 or dlcp2 == 1 or tlim == 1 or tlim2 == 1 or nlsel == 1 or nreq == 1 or nent == 1 or nrtry == 1 or nres == 1
 focus top when nrdy == 1 or nstg == 1 or nwifi == 1 or ngp == 1 or ngpi == 1
+# Special Move Trading (Local Multiplayer, in a room with another player: "company"): the character's page (zukan_b,
+# as the Character List), the move's (learn02_b, as the move-replace page), Character Confirmation (trade_kakunin_b, "trk"),
+# and who learns the new move, and forgets which (learn_char_sel_b, learn02_b): the top screen alone. "tlist": 1 from the
+# character's page on until a move was traded (the page of who learns it): learn02_b then asks for the move to trade
+# ("tpick"), afterwards for the one to forget.
+value tchar = runtime uitop24
+value tmove = runtime uitop100
+value tteach = runtime uitop122
+value trk = runtime uitop164
+# ("tpart": from the Trading Partner page on until a room's own page is back. Not "company": that is 0 as soon as the other
+# player is gone, and the page would fall apart behind "Your partner has chosen to stop trading.")
+# (and until the pause menu, which leads to the Character List, or the Learning Machine is up: a lost connection can lead back into the field past the
+# rooms, and their lists were then laid out as the trade's. Not "the player has control": that stays so in the rooms a counter opened.)
+value tpause = runtime uitop:adv_pause_b.bl
+value tlearn = runtime uitop:learn_b.bl
+value tpart = 1 when nlsel == 1 until mplocal == 1 or wlocal == 1 or mproom == 1 or wroom == 1 or tmenu == 1 or tpause == 1 or tlearn == 1
+value tafter = 1 when tteach == 1 and tpart == 1 until tchar == 1 or nrtry == 1 or nlsel == 1 or tpart == 0
+value tlist = 1 when tchar == 1 and tpart == 1 or tmove == 1 and tpart == 1 and tteach == 0 and tafter == 0 until tteach == 1 or nlsel == 1 or tpart == 0
+value tpick = 1 when tmove == 1 and tlist == 1
+value trade = 1 when tlist == 1 or trk == 1 or tafter == 1
+focus top when trade == 1
+# and everything else in a room with another player (the two heroes face to face, the pages between two pages)
+focus top when mode == 1 and world != 9 and company == 1
 # front end (menus, character creation): both screens side by side, so the character being made stays in view
 pip 50 side when mode == 1 and world != 9
 focus both when mode == 1 and world != 9
@@ -266,6 +307,8 @@ texcrop ed0b352f23f43a11 1ddcb116f6e9a88d 5.5 175.25 71.5 71.5 0 0 18 18 round
 value pmenu = runtime uitop123   # PAUSE-NATIVE
 # (two points of the bottom screen's title: pa white in "Pause Menu" (the hint line's rule), both yellow once Options'
 # title is there (Options' rules))
+# (0xefeeee without the texture pack on one card, 0xdad9d9 at 6x and 0xcbcaca at 10x resolution: "white" is 0xa0a0a0 and up in the rules, or
+# line and "Back" stay away; Options' yellow has less than 0x60 of blue)
 value pa = runtime bottom_px_38_22
 value ps = runtime bottom_px_144_22
 # (the European languages: pa can fall in a letter's outline or a red part of their title (French "Menu Pause",
@@ -341,6 +384,8 @@ uiwide btl_order_b.bl Part_btl_order_gauge_maxfusion01_enemy01 middle
 # edges: sorted to the sides they stood 13 units further apart each)
 uiwide photo04_t.bl Null_model_char01 middle
 uiwide photo04_t.bl Null_model_char02 middle
+# "Received Connection": the picture in front of a network's name stays in its row
+uiwide radar_ssid_t.bl Picture_radar_ssid_icon01 middle
 # (the radar's own backdrop picture made a see-through black instead, and kept out of sight: while the team key is
 # held it is stretched over the whole screen, as a dim backing behind both teams' lists)
 uipatch 0x3fa738 0x430 0x10 Picture_map_back01@btl_map_icon 0x78 0xb0000000
@@ -350,6 +395,17 @@ uinode btl_map_b.bl Picture_map_back01 -409.5 252 2.4 2.45 when teamkey == 1
 # that the enemies' list fits under it)
 uinode btl_map_b.bl Picture_map 20.7 15.1 0.56 when teamkey == 1
 uinode btl_map_b.bl Null_icon 20.7 15.1 0.7 when teamkey == 1
+# Clicks on the moved menus: the handlers of a button's touch (the plain button's and two kinds built on it), so
+# that each button is clicked where it is drawn and nowhere else.
+uitouch 0x544814 0x54ccd4 0x54fffc
+# The page under a message ("tap to go on", the whole bottom screen): a click beside every button is a tap on it. (The
+# conversations of "extra skip" are gone on with by the runtime itself; the Quiz's Giru and others have only this.)
+uitap msg_button01_b.bl
+# A click on an answer of a question (Yes / No and the like) chooses it at once, not only once the cursor is on it.
+uianswer msg_button_select02_b.bl msg_button_select01_b.bl
+# The panels placed or resized here are drawn without rounding their pictures' corners to whole 3DS pixels.
+uiround 0x547144 0x54802c
+
 uitop 0x3fd2e4 btl_map_b.bl 372 14 0.42 hide when bobj >= 0x14000000 and bphase < 3 or bobj >= 0x14000000 and bphase == 14 or bobj >= 0x14000000 and bphase == 16 or bobj >= 0x14000000 and bphase == 15 or bobj >= 0x14000000 and bphase == 18 or bobj >= 0x14000000 and bphase == 7 or bobj >= 0x14000000 and bphase == 10 or bobj >= 0x14000000 and bphase == 11 or bobj >= 0x14000000 and bphase == 12 or bobj >= 0x14000000 and bphase == 13 or bobj >= 0x14000000 and bphase == 20 or pmenu == 1 or bobj < 0x14000000 and amenu == 0 and smove == 0 and teamkey == 0
 uihide btl_map_b.bl Null_map_shadow   # the radar's corner shading: square, so it showed as a dark box beside the round radar
 uitop 0x3fd2e4 btl_order_b.bl 200 120 1 hide when bobj >= 0x14000000 and bphase < 3 or bobj >= 0x14000000 and bphase == 7 or bobj >= 0x14000000 and bphase == 16 or bobj >= 0x14000000 and bphase == 10 or bobj >= 0x14000000 and bphase == 11 or bobj >= 0x14000000 and bphase == 12 or bobj >= 0x14000000 and bphase == 13 or bobj >= 0x14000000 and bphase == 20 or pmenu == 1 or bobj < 0x14000000 and amenu == 0 and smove == 0 and teamkey == 0
@@ -378,14 +434,20 @@ uinode btl_order_b.bl Part_type_all01 52 -109 0.6
 uinode btl_order_b.bl HorizontalBar_btl_order_terms_back01 52 -600 0.5
 uinode btl_order_b.bl HorizontalBar_btl_order_terms_back01 52 -82 0.5 when teamkey == 1
 uinode btl_order_b.bl HorizontalBar_btl_order_terms_back01 52 -600 0.5 when teamkey == 0
+# G3: the battle radar's rim, a thin gold ring over a dark band, as round the field's map (tools/make_prompts.py): over the radar, disc at
+# 372,28.5 with radius 25, while it is drawn; at 380.5,20 with radius 17.5 while the team key is held. It fades with it
+value radarup = runtime uitop:btl_map_b.bl
+image ui/radar_ring.png at 343.5 0 57 when radarup == 1 and teamkey == 0
+image ui/radar_ring.png at 360.55 0.05 39.9 when radarup == 1 and teamkey == 1
+# G3 end
 # under the radar, the team key's prompt (tools/make_prompts.py): the key, or the gamepad's team key as the pad in
 # use names it, while the battle HUD is drawn and the teams are not shown (and no question is open: its last answer lies there)
 value bhud = runtime uitop1
 # (the key at the US C: "key C" takes the picture with the letter the keyboard's layout has there)
-image ui/teams_key.png key C at 346 57 52 when bhud == 1 and gamepad == 0 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18 and choice == 0 or bhud == 1 and padkind == 0 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18 and choice == 0
-image ui/teams_xbox.png at 345 57 55 when bhud == 1 and gamepad == 1 and padkind == 1 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18 and choice == 0
-image ui/teams_playstation.png at 344 57 56 when bhud == 1 and gamepad == 1 and padkind == 2 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18 and choice == 0
-image ui/teams_nintendo.png at 344 57 56 when bhud == 1 and gamepad == 1 and padkind == 3 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18 and choice == 0
+image ui/teams_key.png key C for team at 346 57 52 when bhud == 1 and gamepad == 0 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18 and choice == 0 or bhud == 1 and padkind == 0 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18 and choice == 0
+image ui/teams_xbox.png for pad team at 346.5 57 51 when bhud == 1 and gamepad == 1 and padkind == 1 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18 and choice == 0
+image ui/teams_playstation.png for pad team at 346.5 57 51 when bhud == 1 and gamepad == 1 and padkind == 2 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18 and choice == 0
+image ui/teams_nintendo.png for pad team at 346.5 57 51 when bhud == 1 and gamepad == 1 and padkind == 3 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18 and choice == 0
 # dialogue choices ("Go outside?" Yes / No, "It's on!" / "Another time."): the game's own list of choices, drawn by
 # the game on the top screen (its layout is loaded for the top screen), top right, without its black backdrop and the
 # sun behind it; it still takes the D-pad and A as on the bottom screen. "choice" (at the top) is 1 while it is shown.
@@ -423,35 +485,35 @@ value tname4 = u16 0x6fc1d0 > 0xc30 > 4 > 0x64
 value tname5 = u16 0x6fc1d0 > 0xc30 > 4 > 0x74
 value tname6 = u16 0x6fc1d0 > 0xc30 > 4 > 0x84
 value tname7 = u16 0x6fc1d0 > 0xc30 > 4 > 0x94
-text16 tname0 8 "Team A" from "Équipe A" "Equipo A" "Squad. A" when lang == 1 or lang == 5
+text16 tname0 8 "Team A" from "Équipe A" "Equipo A" "Squad. A" when lang == 1 or lang == 4 or lang == 5
 text16 tname0 8 "Équipe A" from "Team A" "Equipo A" "Squad. A" when lang == 7
 text16 tname0 8 "Equipo A" from "Team A" "Équipe A" "Squad. A" when lang == 6
 text16 tname0 8 "Squad. A" from "Team A" "Équipe A" "Equipo A" when lang == 8
-text16 tname1 8 "Team B" from "Équipe B" "Equipo B" "Squad. B" when lang == 1 or lang == 5
+text16 tname1 8 "Team B" from "Équipe B" "Equipo B" "Squad. B" when lang == 1 or lang == 4 or lang == 5
 text16 tname1 8 "Équipe B" from "Team B" "Equipo B" "Squad. B" when lang == 7
 text16 tname1 8 "Equipo B" from "Team B" "Équipe B" "Squad. B" when lang == 6
 text16 tname1 8 "Squad. B" from "Team B" "Équipe B" "Equipo B" when lang == 8
-text16 tname2 8 "Team C" from "Équipe C" "Equipo C" "Squad. C" when lang == 1 or lang == 5
+text16 tname2 8 "Team C" from "Équipe C" "Equipo C" "Squad. C" when lang == 1 or lang == 4 or lang == 5
 text16 tname2 8 "Équipe C" from "Team C" "Equipo C" "Squad. C" when lang == 7
 text16 tname2 8 "Equipo C" from "Team C" "Équipe C" "Squad. C" when lang == 6
 text16 tname2 8 "Squad. C" from "Team C" "Équipe C" "Equipo C" when lang == 8
-text16 tname3 8 "Team D" from "Équipe D" "Equipo D" "Squad. D" when lang == 1 or lang == 5
+text16 tname3 8 "Team D" from "Équipe D" "Equipo D" "Squad. D" when lang == 1 or lang == 4 or lang == 5
 text16 tname3 8 "Équipe D" from "Team D" "Equipo D" "Squad. D" when lang == 7
 text16 tname3 8 "Equipo D" from "Team D" "Équipe D" "Squad. D" when lang == 6
 text16 tname3 8 "Squad. D" from "Team D" "Équipe D" "Equipo D" when lang == 8
-text16 tname4 8 "Team E" from "Équipe E" "Equipo E" "Squad. E" when lang == 1 or lang == 5
+text16 tname4 8 "Team E" from "Équipe E" "Equipo E" "Squad. E" when lang == 1 or lang == 4 or lang == 5
 text16 tname4 8 "Équipe E" from "Team E" "Equipo E" "Squad. E" when lang == 7
 text16 tname4 8 "Equipo E" from "Team E" "Équipe E" "Squad. E" when lang == 6
 text16 tname4 8 "Squad. E" from "Team E" "Équipe E" "Equipo E" when lang == 8
-text16 tname5 8 "Team F" from "Équipe F" "Equipo F" "Squad. F" when lang == 1 or lang == 5
+text16 tname5 8 "Team F" from "Équipe F" "Equipo F" "Squad. F" when lang == 1 or lang == 4 or lang == 5
 text16 tname5 8 "Équipe F" from "Team F" "Equipo F" "Squad. F" when lang == 7
 text16 tname5 8 "Equipo F" from "Team F" "Équipe F" "Squad. F" when lang == 6
 text16 tname5 8 "Squad. F" from "Team F" "Équipe F" "Equipo F" when lang == 8
-text16 tname6 8 "Team G" from "Équipe G" "Equipo G" "Squad. G" when lang == 1 or lang == 5
+text16 tname6 8 "Team G" from "Équipe G" "Equipo G" "Squad. G" when lang == 1 or lang == 4 or lang == 5
 text16 tname6 8 "Équipe G" from "Team G" "Equipo G" "Squad. G" when lang == 7
 text16 tname6 8 "Equipo G" from "Team G" "Équipe G" "Squad. G" when lang == 6
 text16 tname6 8 "Squad. G" from "Team G" "Équipe G" "Equipo G" when lang == 8
-text16 tname7 8 "Team H" from "Équipe H" "Equipo H" "Squad. H" when lang == 1 or lang == 5
+text16 tname7 8 "Team H" from "Équipe H" "Equipo H" "Squad. H" when lang == 1 or lang == 4 or lang == 5
 text16 tname7 8 "Équipe H" from "Team H" "Equipo H" "Squad. H" when lang == 7
 text16 tname7 8 "Equipo H" from "Team H" "Équipe H" "Squad. H" when lang == 6
 text16 tname7 8 "Squad. H" from "Team H" "Équipe H" "Equipo H" when lang == 8
@@ -477,9 +539,11 @@ uihide top_l2_b.bl Null_midasi_back
 # the big yellow disc behind the menu (as with the dialogue choices): out of sight
 uinode top_l2_b.bl Part_window_dra01 2000 2000
 # the Back button (B) in the bottom left corner, as on the 3DS: its button sits at -185.5,103 inside
-# Part_button_back01, so that part is moved to -303,46 (button centre at root -488.5,149 = screen 21,225; 22x26),
-# left of the copyright lines (they start at x 56 on that line) and under the first one (y 194-206)
-uinode top_b.bl Part_button_back01 -303 46
+# Part_button_back01, so that part is moved to -250,9.33 and made 1.3333 of its size (the menu is 0.75): the same place and
+# size as on every other page, left of the copyright lines
+# (the European version's second line is longer and starts at x 10: there the button is above both, under the logo)
+region USA uinode top_b.bl Part_button_back01 -250 9.33 1.3333
+region EUR uinode top_b.bl Part_button_back01 -303 -18
 # the logo: kept on the top screen, and while the Main Menu is up made 0.75 of its size and moved left (its group
 # Null_0, at -8,-24, to -78,-25: the art, x 45-323 / y 20-175 at full size, is then x 12-220 / y 38-154), so the
 # menu has the right half; the copyright lines (y 184-238) and "Ver." (top right) stay where they are. At "Press
@@ -501,6 +565,34 @@ uinode msg_button_select02_b.bl Part_window_dra01 2000 2000
 # The game loads it once at start (for the bottom screen) and again for the Save menu: both copies are on the top
 # screen, in the front end too (the focus rule in the title section keeps it in sight there).
 uitop 0x3fd2e4 msg_com02_left01_tb.bl 243 126 0.85
+# G2: a question and its answers on any page of the game world: the box at 0.74 along the bottom left (bar 250 wide, x 0-250, y 169-241,
+# its disc at the edge), the answers at 0.65 beside it on the right, their lower ends level (x 268-394; they stack upwards: No y 223, Yes 199,
+# a third 175),
+# so that they never lie on the page's character. Not the Quiz (its answers have a place of their own); pages below with another
+# place have their own rules. The box with its disc on the right (uitop99) the same way.
+# (Not the pause menu's Save with its four buttons)
+# (the multiplayer rooms and the trade from the Main Menu too, "netq": there the box stood in mid-screen, its disc cut off straight, and
+# the answers lay on the character's face)
+value netq = 1 when world != 9 and tpart == 1 or world != 9 and company == 1 or world != 9 and mproom == 1 or world != 9 and mplocal == 1 or world != 9 and wroom == 1 or world != 9 and wlocal == 1
+value askr = 1 when world == 9 and smenu == 1 and quizb == 0 and pmenu == 0 or netq == 1 and smenu == 1
+# (a talk or a message without a question, on any page, Save too: at its full size, the disc at the screen's edge too, x 0-285: in the middle, x 56-341,
+# the disc ended in a straight cut in mid-screen; the box with its disc on the right the same way at the right edge, x 115-400)
+value askt = 1 when world == 9 and quizb == 0 or netq == 1
+uinode msg_com02_left01_tb.bl PartRoot_0 -66 0 when askt == 1 and smsg == 1
+# (the text, 271 wide at 3.5,-26 of the bar, at 0.85 with its right end kept, so that its second line starts right of the disc: the game's red words
+# were lost on the red of it; the speaker's name 30 to the right)
+uinode msg_com02_left01_tb.bl Null_message 20 -3.9 0.85 when askt == 1 and smsg == 1 or askr == 1 and smsg == 1
+uinode msg_com02_left01_tb.bl Null_charname 30 0 when askt == 1 and smsg == 1 or askr == 1 and smsg == 1
+uinode msg_com02_right01_tb.bl PartRoot_0 66 0 when askt == 1 and learnm == 1
+uinode msg_com02_left01_tb.bl PartRoot_0 -94.5 20.3 0.87 when askr == 1 and smsg == 1
+# (a question in the box with its disc on the right, "<name> will be registered. Proceed?": the disc would end in mid-screen beside the answers: the bar
+# mirrored, so that it is the left-hand box, its words mirrored back and placed as in that one)
+uinode msg_com02_right01_tb.bl PartRoot_0 5.5 20.3 0.87 when askr == 1 and learnm == 1
+uinode msg_com02_right01_tb.bl HorizontalBar_0 -51 83 -1 1 when askr == 1 and learnm == 1
+uinode msg_com02_right01_tb.bl Null_message -60.7 -3.9 -0.85 0.85 when askr == 1 and learnm == 1
+uinode msg_com02_right01_tb.bl Null_charname -11 0 -1 1 when askr == 1 and learnm == 1
+uinode msg_button_select02_b.bl List_0 114.5 103.2 1.05 when askr == 1 and smsg == 1 or askr == 1 and learnm == 1
+# G2 end
 #
 # Event List: one screen, the Story Events card (top layout) shrunk to the left, the To-Do list (bottom layout) to the
 # right of it, the "Story Events" title kept where it is (top left), the list's tabs at the corners as on the bottom
@@ -517,11 +609,37 @@ uinode eventlist01_main01_t.bl Null_window01 -92 2 0.6
 uinode eventlist01_main01_t.bl Null_window02 -92 2 0.6
 # (the title's two big stars, a flash as the menu opens in the side-by-side picture, would cover the shrunk card)
 uihide eventlist01_main01_t.bl Picture_midasi_back02 Picture_midasi_back03
+# (inside the card: "Recommended Level", 90 wide and squeezed onto the level's pill, at 1.7 above it; the text up and to
+# the right, clear of the disc in the corner; the objective smaller, its right end kept, clear of the disc's star)
+uinode eventlist01_main01_t.bl Text_lv_midasi01 33 -23.5 1.7
+# (G5: English, squeezed the most, wider at the letters' own shape; the same left end)
+uinode eventlist01_main01_t.bl Text_lv_midasi01 53.25 -23.5 2.15 1.6 when lang < 5
+uinode eventlist01_main01_t.bl HorizontalBar_obi03 40 -38
+uinode eventlist01_main01_t.bl Text_contents01 42 33 0.94
+uinode eventlist01_main01_t.bl Text_contents02 36.6 101 0.78
+# (the "Cleared!" star smaller and higher, off the end of the event's name)
+uinode eventlist01_main01_t.bl Null_judge01_win01 47.5 -43 0.75
+# (widescreen: the whole card at the left edge, not only its disc)
+uiwide eventlist01_main01_t.bl Null_window01 left
+uiwide eventlist01_main01_t.bl Null_window02 left
 # the same card for a Sub event (the game swaps the two)
 uitop 0x3fd2e4 eventlist01_sub01_t.bl keep
 uinode eventlist01_sub01_t.bl Null_window01 -92 2 0.6
 uinode eventlist01_sub01_t.bl Null_window02 -92 2 0.6
 uihide eventlist01_sub01_t.bl Picture_midasi_back02 Picture_midasi_back03
+# (inside the card: "Recommended Level", 90 wide and squeezed onto the level's pill, at 1.7 above it; the text up and to
+# the right, clear of the disc in the corner; the objective smaller, its right end kept, clear of the disc's star)
+uinode eventlist01_sub01_t.bl Text_lv_midasi01 33 -23.5 1.7
+# (G5: English, squeezed the most, wider at the letters' own shape; the same left end)
+uinode eventlist01_sub01_t.bl Text_lv_midasi01 53.25 -23.5 2.15 1.6 when lang < 5
+uinode eventlist01_sub01_t.bl HorizontalBar_obi03 40 -38
+uinode eventlist01_sub01_t.bl Text_contents01 42 33 0.94
+uinode eventlist01_sub01_t.bl Text_contents02 36.6 101 0.78
+# (the "Cleared!" star smaller and higher, off the end of the event's name)
+uinode eventlist01_sub01_t.bl Null_judge01_win01 47.5 -43 0.75
+# (widescreen: the whole card at the left edge, not only its disc)
+uiwide eventlist01_sub01_t.bl Null_window01 left
+uiwide eventlist01_sub01_t.bl Null_window02 left
 # The list, at 0.64 (at 0.58 its text was too small to read): its rows span x -142 (the objective icon) to 130.5
 # (the scrollbar) of List_0, so 90.9 left and 83.5 right of its centre; centre at x 313 (right edge 396.5, left
 # edge 222, 5 past the card's art), y 103.6 (rows -79..79 of it: y 53-154, tops level with the card's; the cursor's
@@ -558,51 +676,63 @@ uinode fin_stock_b.bl List_0 103 -14 0.75
 # screen's right edge) moved 30 to the right (art from x 75; its last stat, Luck, then ends at x ~325), so "Back"
 # fits beside the button (x 35-63, y 218-229) as in the other menus (not while the system message box is up)
 uinode fin_stock_l2_b.bl HorizontalBar_mokuteki01_back01 60 105
+# ("Zurueck", "Indietro" are longer, to x ~73: there 7 further right; Luck then ends at x ~332)
+uinode fin_stock_l2_b.bl HorizontalBar_mokuteki01_back01 67 105 when lang >= 5
 image ui/back_label.png at 35 217.5 27.6 when smlist == 1 and smsg == 0
+# G5: while a question is up, the description and the stat bar stand aside (they showed through its box)
+uinode fin_stock_l2_b.bl HorizontalBar_mokuteki01_back01 60 2000 when smlist == 1 and smsg == 1
+uinode fin_stock_l2_b.bl Part_help01 0 2000 when smlist == 1 and smsg == 1
 #
 # Warp (from the pause menu): one screen. The game shows the area map on the top screen (adv_map_move_t: the
 # green map, its grid and icons; move_t: the floor lift on the left, the map's frame and its floor label) and the
 # list of places on the bottom one (move_l2_b: the "Warp" title star; move_b: the LT / RT floor tabs, the places,
-# Back). Here the list is drawn by the game on the top screen, down the right of it (x 170-400), and the map's
-# contents slide left into the rest (x 0-190), on the map's own green backdrop, which stays full screen.
-# The list's layouts at 0.72 of their size, centred at 300,112 (y grows downwards, as in the battle rules):
-# "Warp" at 300 - 175*0.72 = 174, 112 - 103*0.72 = 38; the tab band (400 x 38 at y -66) at x 156-444, y 51-78,
-# its left end under the title as in the game, its right end off the screen; the places (205 x 30, rows at
-# y -21, 11, 43, 75 of the layout, centre x -7) at x 221-369, y 86-177 (the cursor's frame x 210-380, the scroll
-# bar to 385). "warp" is 1 while the list is shown.
-uitop 0x3fd2e4 move_b.bl 300 112 0.72
-uitop 0x3fd2e4 move_l2_b.bl 300 112 0.72
-# the title's star burst (up to 312x298 at full size) covered the map's top right corner and its icons: not drawn,
-# the red and white letters stand on the map's green as the Main Menu's and Options' headings do
-uihide move_l2_b.bl Null_midasi_back
-# the RT button in the band (at 182, x 431: off the screen) brought in to 126 (x 382-399, right of a seventh floor
-# tab, which ends at 99 + 14 = 113: x 381); the band's floor name ("2F", right-aligned, 130 wide at 103: it would
-# end at x 421) to 65 (ends at 300 + 130 x 0.72 = 394, y 41, above RT)
-uinode move_b.bl Picture_icon_button_r01 126 -1
-uinode move_b.bl Text_name 65 -32
-# Back (at -185.5,103: x 166, y 186, in the middle of the screen) under the list, at its left edge: the button's
-# part moved by 81.3,48.4, so the button is at 300 + (81.3 - 185.5)*0.72 = 225, 112 + (48.4 + 103)*0.72 = 221
-# (x 215-236, y 209-233, under the last row's frame, y 188); "Back" beside it (as on the bottom screen: 20.5 right
-# of the button's centre and 5.5 above it there, at 0.72 of that size here; not while the "Warp to this point?" box
-# is up over it)
-uinode move_b.bl Part_button_back01 81.3 48.4
-image ui/back_label.png at 240 217 20 when warp == 1 and smsg == 0 and sortr == 0
+# Back). Here all of it is on the top screen, as a list page: title, floors, places and Back down the left at the
+# places other pages have them, the map in a round glass at the right.
+# "warp" is 1 while the list is shown.
+uitop 0x3fd2e4 move_b.bl 200 120 1
+uitop 0x3fd2e4 move_l2_b.bl 200 120 1
+# the title with its red star, without the two big bursts behind it (up to 312x298, over list and map)
+uihide move_l2_b.bl Picture_midasi_back02 Picture_midasi_back03
+# the floors under the title: the band (400 x 38 at 0,-66) at 0.64, centre 92,49: y 37-61, its left end off the screen,
+# its right end (x 220) at the glass's rim. LT and RT brought in to -130 / 130: x 1-16 and 168-183; the seven tabs
+# x 20-164; the floor's name (right-aligned, 130 wide, a node of the band's part) behind RT, on the band
+uinode move_b.bl Part_button_tab_set01 -108 -71 0.64
+uinode move_b.bl Picture_icon_button_l01 -130 -1
+uinode move_b.bl Picture_icon_button_r01 130 -1
+uinode move_b.bl Text_name 111 0
+# the places (205 x 30, four rows 32 apart) at 0.8: x 10-174, y 72-173; the cursor's frame x -3-187, the scroll bar
+# to 189. Back stays where the bottom screen has it (bottom left).
+uinode move_b.bl List_0 -108 9 0.8
+# (the page's own green at the top middle, not only "warp": the layouts are still there ~25 frames after the page is gone,
+# and the label and the glass stood alone over the field; no blue in it, 1aa000 on every floor: a Rift's green sky, 10a64a, has)
+value warpg = runtime top_px_200_20
+image ui/back_label.png at 35 217.5 27.6 when warp == 1 and smsg == 0 and sortr == 0 and warpg in 0x006000..0x30ff10
+# the glass's rim (our own picture; both parts have the same canvas, so widescreen moves neither): the part under the
+# "Warp to this point?" box and its answers stands aside while they are up
+image ui/warp_glass.png at 181 16 219 when warp == 1 and sortr == 0 and warpg in 0x006000..0x30ff10
+image ui/warp_glass_low.png at 181 16 219 when warp == 1 and smsg == 0 and sortr == 0 and warpg in 0x006000..0x30ff10
 # The map's layouts are also loaded with the Event List (out of sight there), so every change to them below holds
 # only while the Warp list is shown, and the game has them back as they were otherwise.
 uitop 0x3fd2e4 move_t.bl keep
-uitop 0x3fd2e4 adv_map_move_t.bl keep
-# the map's frame (thin bright lines round x 57-399: a box across the list) and its floor label (a green bar, top
-# left of the frame, under the title star; the floor is in the band) moved out of sight
+# (inside a Timespace Rift, scene 36, the map is the rule's "@rift" at the very end of the uitop rules)
+uitop 0x3fd2e4 adv_map_move_t.bl keep only when scene != 36
+# the map's frame, its floor label and the lift (both say what the floor tabs say) moved out of sight
 uinode move_t.bl Null_map_waku 0 -1000 when warp == 1
 uinode move_t.bl Part_map_info01 -77 -1000 when warp == 1
-# the map's contents (centred at x 228, the frame's centre) moved 105 to the left (five squares of its 21 grid, so
-# the grid still lines up with the map): centred at x 123, between the floor lift (x 0-58) and the list. The
-# backdrop, its corner shading and the grid, inside the same part, are moved back by as much, so they still fill
-# the screen.
-uinode adv_map_move_t.bl Part_adv_map_parts01 -105 0 when warp == 1
-uinode adv_map_move_t.bl Picture_map_back01 105 0 when warp == 1
-uinode adv_map_move_t.bl Null_map_shadow 105 0 when warp == 1
-uinode adv_map_move_t.bl Null_grid 105 0 when warp == 1
+uinode move_t.bl Null_areamap -172 -1000 when warp == 1
+# the map (centred at 28,13 of its part) at 0.8 with that centre at 286,139, a little left of and below
+# the glass's (293,130): so the furthest markers, 4F's door top right and 5F's bottom right, are inside the rim. The backdrop, its corner
+# shading and the grid, inside the same part, are placed and sized back, so they still fill the screen.
+uinode adv_map_move_t.bl Part_adv_map_parts01 63.60 8.60 0.8 when warp == 1
+uinode adv_map_move_t.bl Picture_map_back01 -79.50 -10.75 1.2500 when warp == 1
+uinode adv_map_move_t.bl Null_map_shadow -79.50 -10.75 1.2500 when warp == 1
+uinode adv_map_move_t.bl Null_grid -79.50 -10.75 1.2500 when warp == 1
+# widescreen: the left column together at the left edge, the map in the middle with its rim
+uiwide move_b.bl Part_button_tab_set01 left
+uiwide move_b.bl List_0 left
+uiwide adv_map_move_t.bl Null_icon middle
+uiwide adv_map_move_t.bl Picture_map middle
+#
 # Character List: one screen. The character's card (top layout) shrunk on the left, the grid of characters (bottom
 # layout) small in the bottom right, under the character's 3D model, which stays where the game puts it (x 270-370,
 # y 35-211): its head and chest stay in sight above the grid. Sort stays top right and Back bottom left, at the places
@@ -614,12 +744,17 @@ uinode adv_map_move_t.bl Null_grid 105 0 when warp == 1
 # 82x102, reaches 204). Rows (y -75..75) and the scroll bar (y 83-91) with List_0 at y 60 (screen 180): rows y 135-225,
 # the frame from 126, the scroll bar y 230-235. The "No.000" labels are then at 0.6.
 uitop 0x3fd2e4 zukan_b.bl 200 120 1
-uinode zukan_b.bl List_0 106.5 60 0.6
+# G4: one row of twelve along the bottom, right of Back, so that the figure and the card stand free above it:
+# at 0.52 at 34,86 (cards 26x37, x 72-396, clear of German "Back"; y 188-225), the scroll bar under it (y 229)
+uirows zukan_b.bl List_0 1 12
+uinode zukan_b.bl List_0 34 86 0.52
+uinode zukan_b.bl List_0 39 86 0.51 when lang == 5 or lang == 8
+uinode zukan_b.bl Part_scrollbar02 0 44 1.8 1.2
 # the empty short-help line (at the very top left) is not drawn, so it can never run over the title
 uihide zukan_b.bl Text_short_help01
 # Sort (the X tab, x 312-400 y 0-28) and Back (x 0-29 y 206-240) are not moved; "Back" beside the button, as on the
 # bottom screen (not while the system message box is up)
-image ui/back_label.png at 35 217.5 27.6 when charlist == 1 and smsg == 0
+image ui/back_label.png at 35 217.5 27.6 when charlist == 1 and smsg == 0 and learnm == 0 and anote == 0 or charlist == 1 and smsg == 0 and learnm == 0 and trade == 0
 # The card (zukan_t) is also the top screen of Team Members, so everything below holds only while the Character List
 # grid or the Team Members strip (rules after Options) is shown, and the game has the card back as it was otherwise;
 # the card is at the same size and place in both menus.
@@ -629,51 +764,77 @@ image ui/back_label.png at 35 217.5 27.6 when charlist == 1 and smsg == 0
 # (y 46-72, left as it is; it ends at x 260, left of the model). The profile text (x 43-253 at full size) is x 31-189
 # at 0.75. The card's second window (Null_finisher02, 30 below it) is moved alike.
 uitop 0x3fd2e4 zukan_t.bl keep
-uinode zukan_t.bl Null_status -105.25 24 0.75 when charlist == 1 or team == 1
-uinode zukan_t.bl Null_finisher02 -105.25 46.5 0.75 when charlist == 1 or team == 1
+uinode zukan_t.bl Null_status -105.25 24 0.75 when team == 1
+uinode zukan_t.bl Null_finisher02 -105.25 46.5 0.75 when team == 1
+# G4: (above the row of cards: 0.7, y 78-181) and the whole figure at 0.7 of its size (feet y ~182)
+uinode zukan_t.bl Null_status -111.5 13 0.7 when charlist == 1
+uinode zukan_t.bl Null_finisher02 -111.5 34 0.7 when charlist == 1
+uidepth zukan_t.bl Model_char
+uinode zukan_t.bl Model_char 0 -2 0.7 when charlist == 1 or team == 1
 # the type icon (top right, x 365-397 y 3-33) would be under the Sort tab: moved 30 down (y 33-63), at the right edge,
 # beside the model's hair
 uinode zukan_t.bl Part_type_all01 181 -72 0.8 when charlist == 1 or team == 1
 # the fusion bar (134x20 at 329,190) and the "fused" note (164x46 at 328,220) would be under the grid: the bar to the
 # bottom left, right of "Back" (centre 135,223: x 68-202, y 213-233); the note at 0.75 above the grid (its group
 # scaled from the screen's centre: 200 + 32 + 0.75 x 128 = 328, 120 - 87 + 0.75 x 100 = 108; y 91-125)
-uinode zukan_t.bl Null_fusion_info01 -194 33 when charlist == 1 or team == 1
-uinode zukan_t.bl Null_fusion_now01 32 -87 0.75 when charlist == 1 or team == 1
+uinode zukan_t.bl Null_fusion_info01 -194 33 when team == 1
+uinode zukan_t.bl Null_fusion_now01 32 -87 0.75 when team == 1
+# G4: (both lay over the figure's face and feet: above the figure, right of the name band, x 262-362, y ~42 and ~57)
+uinode zukan_t.bl Null_fusion_info01 24 -115 0.66 when charlist == 1
+uinode zukan_t.bl Null_fusion_now01 27.5 -144 0.66 when charlist == 1
 #
-# Training List: one screen. The Training Results card (top layout, x 0-258 y 85-232) is left as it is; the bottom
-# screen's help line and its one button go to the right of it (x 266-400), over the field, without the big star of the
-# bottom screen's title (its title text is empty). The bottom screen's yellow disc is not part of these layouts and
-# stays on the bottom screen, which is not shown.
-# The button (List_0 at -14,-17; 220x30, its cursor frame 252x60) at 0.56: List_0 at 137,-5 (screen 337,115): the
-# button x 275-399, y 107-123, the frame x 266-408 (clipped at the edge), y 98-132. "Training List" at 0.56.
+# Training List: one screen. The Training Results card (top layout, heading and all x 0-258 y 73-232) at 0.85 at the
+# left edge, x 0-219, between the title and Back; the bottom screen's help line and its one button beside it, level with
+# the card's middle, without the big star of the bottom screen's title (its title text is empty). The bottom screen's
+# yellow disc is not part of these layouts and stays on the bottom screen, which is not shown.
+uinode reward01_t.bl Null_status -91 11.5 0.85
+# The button (List_0; 220x30, its cursor frame 252x60) at 0.7: x 235-389, y 127-148, the frame x 224-400
 uitop 0x3fd2e4 reward01_b.bl 200 120 1
-uinode reward01_b.bl List_0 137 -5 0.56
-# Back (at -185.5,103: x 0-29, over the card's bottom left corner) moved 271.5 right: x 271.5-300.5, y 206-240, at
-# the bottom of the right-hand column; "Back" beside it
-uinode reward01_b.bl Part_button_back01 271.5 0
+uinode reward01_b.bl List_0 112 17 0.7
+# Back stays where the bottom screen has it, as on the other pages; "Back" beside it
 # (only while the game draws the button: as the list closes, the game's yellow wipe covers it ~25 frames before the
-# layout is freed, and the label stood alone over the wipe and the field. Two points of the button's red ring / disc,
-# red in every prompt style: the game's own d60000, Xbox c81e1e, PlayStation dc2832, darker while pressed 640f0f)
-value trb1 = runtime top_px_286_214
-value trb2 = runtime top_px_281_218
-image ui/back_label.png at 306.5 217.5 27.6 when trlist == 1 and smsg == 0 and sortr == 0 and trb1 in 0x580000..0xff3838 and trb2 in 0x580000..0xff3838
-# The help line ("View training information.", about 196 wide at full size, starting at its group Null_0, at
-# -175,-103) at 0.56, root at 370,148: Null_0 at 370 - 98 = 272, 148 - 57.7 = 90; the line x ~272-382, y 83-98,
-# above the button, level with the card's "Training Results" heading (y ~85).
-uitop 0x3fd2e4 reward01_l2_b.bl 370 148 0.56
+# layout is freed, and the label stood alone over the wipe and the field. Two points of the button: its red ring / disc,
+# red in every pad prompt style (the game's own d60000, Xbox c81e1e, PlayStation dc2832, darker while pressed 640f0f),
+# or the dark lower edge of the key's cap, 3b3d45, under its letter)
+value trb1 = runtime top_pxl_15_214
+value trb2 = runtime top_pxl_10_218
+value trb3 = runtime top_pxl_10_232
+value trb4 = runtime top_pxl_20_232
+image ui/back_label.png at 35 217.5 27.6 when trlist == 1 and smsg == 0 and sortr == 0 and trb1 in 0x580000..0xff3838 and trb2 in 0x580000..0xff3838 or trlist == 1 and smsg == 0 and sortr == 0 and trb3 in 0x2c2e34..0x505260 and trb4 in 0x2c2e34..0x505260
+# The help line ("View training information.", starting at its group Null_0, at -175,-103) at 0.6 (the French one is
+# 290 wide, x 224-398): y ~104, above the button
+uitop 0x3fd2e4 reward01_l2_b.bl 329 170.8 0.6
 uihide reward01_l2_b.bl Picture_midasi_back01 Picture_midasi_back02 Picture_midasi_back03
-# Options (pause menu): one screen. The pause menu's top screen (area name, mission, Current Energy, Dragon Balls)
+# G5: English is short: at 0.78 (x 224-381)
+uinode reward01_l2_b.bl Text_help_1 188.5 0 1.3 when lang < 5
+# widescreen: the card at the left edge, the line with its button at the right one
+uiwide reward01_t.bl Null_status left
+uiwide reward01_l2_b.bl Null_0 right
+# Options (pause menu): one screen, a page of its own. While it is up the pause panel's area name, mission bar, energy
+# list and Dragon Balls stand aside (the backdrop stays; the star is this page's own), and both of its layouts are drawn at full size, at
+# the places the bottom screen gives them: heading and help line at the top left, the rows in the middle, Back bottom
+# left, OK bottom right. (The title's Options, beside the logo, has a copy with rules of its own: "@title" below.)
+uitop 0x3fd2e4 option_b.bl 200 120 1 only when world == 9
+uitop 0x3fd2e4 option_l2_b.bl 200 120 1 only when world == 9
+uitop 0x3fd2e4 adv_pause_t.bl keep
+uihide option_b.bl Text_short_help01
+# (G5: the help line 4 lower, off the heading's letters)
+uinode option_l2_b.bl Text_help_0 137.5 4
+uinode option_l2_b.bl Text_help_1 145 4
+# (OK flush with the screen's right edge, as on the bottom screen: 30 further right, x 255-400)
+uinode option_b.bl Part_button_decide01 0 0
+image ui/back_label.png at 35 217.5 27.6 when world == 9 and opt == 1 and fctl == 1 and pa in 0xf0a000..0xffff60 and ps in 0xf0a000..0xffff60 and smsg == 0
+uinode adv_pause_t.bl Part_midasi01 0 2000 when opt == 1 and fctl == 1 and pa in 0xf0a000..0xffff60 and ps in 0xf0a000..0xffff60
+uinode adv_pause_t.bl Part_mokuteki01 0 2000 when opt == 1 and fctl == 1 and pa in 0xf0a000..0xffff60 and ps in 0xf0a000..0xffff60
+# The title's Options (was the pause menu's place too: the numbers' comments speak of its panel). The pause menu's top screen (area name, mission, Current Energy, Dragon Balls)
 # stays where the game puts it; the Options list is drawn by the game down the right of it (x 204-398), between the
 # energy list (bars x 12-205) and the screen's edge, above the Dragon Balls (label from y 190). Both of its layouts at
 # 0.68 of their size, root at 300,120 (screen = 300 + 0.68 x, 120 + 0.68 y; positions checked against the experiment
 # shot at 0.6: rows, title, Back and OK landed where the dump's numbers put them).
-uitop 0x3fd2e4 option_b.bl 300 120 0.68
-uitop 0x3fd2e4 option_l2_b.bl 300 120 0.68
-uitop 0x3fd2e4 adv_pause_t.bl keep
 # The rows: windows 244x32 at y -49, -15, 19, 53 of List_0 (four in view, y -65..69), from x -125 (the windows; the
 # cursor's glow from -141) to 142 (the scroll bar's backing). List_0 at 0,-14: windows x 215-397 (glow from 204),
 # rows y 66-157, scroll bar y 70-151. Row text at 0.68 of the game's.
-uinode option_b.bl List_0 0 -14
+uinode option_b.bl@title List_0 0 -14
 # The heading: its big stars (up to 312x298 at this size: they covered the mission bar in the experiment) not drawn,
 # the red and white letters stand on the picture as on the title's Main Menu. Null_0 to -108.8,-111.8 (screen
 # 226,44): "Options" at x 216-276, y 40-52. Its help line "You can change game settings!" was wider than measured
@@ -681,35 +842,29 @@ uinode option_b.bl List_0 0 -14
 # 0.88 of its size (0.6 on the screen, as the Event List card's text) and 4 higher. Its box (Text_help_0, 275 wide at
 # 137.5) keeps its left end where it was (137.5 x 0.88 = 121; Text_help_1, 290 at 145: 127.6), so it is x 228-385,
 # y 52-61, whether the game draws it from its left end or its centre.
-uihide option_l2_b.bl Null_midasi_back
-uinode option_l2_b.bl Null_0 -108.8 -111.8
-uinode option_l2_b.bl Text_help_0 121 -4 0.88
-uinode option_l2_b.bl Text_help_1 127.6 -4 0.88
+uihide option_l2_b.bl@title Null_midasi_back
+uinode option_l2_b.bl@title Null_0 -108.8 -111.8
+uinode option_l2_b.bl@title Text_help_0 121 -4 0.88
+uinode option_l2_b.bl@title Text_help_1 127.6 -4 0.88
 # the empty short-help line at the layout's top left (screen x 165, y 39: over the mission bar) is not drawn
-uihide option_b.bl Text_short_help01
+uihide option_b.bl@title Text_short_help01
 # The MENU / OK bar (145x40: 99x27 here) at the right end under the rows, its right edge on the screen's as on the
 # bottom screen: button centre at screen 348.7,174 = root 71.6,79.4; its part (Button_0 at 127.5,110 inside it) moved
 # to -55.9,-30.6. x 299-398, y 160-188 (the "Dragon Ball" label starts at y 190).
-uinode option_b.bl Part_button_decide01 -55.9 -30.6
+uinode option_b.bl@title Part_button_decide01 -55.9 -30.6
+# "Delete Data" (X; the title's Options only; 88x38: 60x26 here) hung from the bottom screen's top right corner: at this
+# place its centre was at screen 406,44, cut off by the edge. Above the help line, right of the heading: centre at 367,31,
+# x 337-397, y 18-44 (the version number ends at y 18, the help line starts at y 52).
+uinode option_b.bl@title Part_button_shortcut_x01 98.5 -131
 # Back (B) at the left end of the same line: button centre at screen 226,174 = root -108.8,79.4; its part (Button_0
 # at -185.5,103 inside it) moved to 76.7,-23.6: x 216-236, y 162-186 (clear of the energy bars, x 12-205). "Back"
 # beside it as in the Warp list (12 right of the button's centre, 3.5 above it; not while a message box is up)
-uinode option_b.bl Part_button_back01 76.7 -23.6
-image ui/back_label.png at 238 170.5 20 when opt == 1 and fctl == 1 and pa in 0xf0a000..0xffff60 and ps in 0xf0a000..0xffff60 and smsg == 0
-# The pause panel's mission bar (352x46 at 0,-66 of Part_mokuteki01: across the whole top screen, x 24-376, y 31-77,
-# through the Options heading) made smaller and moved into the left column while Options is up. A bar's own scale
-# is its fill (the game's gauges grow from their left end): scaled itself (0.6, the last round) it shrank towards
-# its left end, x -70..139, and its text started off the screen ("he Ginyu Force in battle."). So the whole part (bar,
-# text and icon) is scaled instead, 0.55 about its origin, at -95.2,-29.2: bar centre 200 - 95.2 = 104.8,
-# 120 - 29.2 - 66 x 0.55 = 54.5; x 8-202 (left of the "Options" heading, x 216), y 42-67 (its art ~49-60), between
-# the area name (y 0-30) and "Current Energy" (y 92). Its text (left-aligned, from 9.5 - 146.5 of the bar's centre)
-# from x 29.5, about 150 wide at 0.55: ends at ~180; the icon (at -150) at x 22. Back as the game has it once
-# Options is closed.
-uinode adv_pause_t.bl Part_mokuteki01 -95.2 -29.2 0.55 when opt == 1 and fctl == 1 and pa in 0xf0a000..0xffff60 and ps in 0xf0a000..0xffff60
+uinode option_b.bl@title Part_button_back01 76.7 -23.6
+image ui/back_label.png at 238 170.5 20 when world != 9 and opt == 1 and fctl == 1 and pa in 0xf0a000..0xffff60 and ps in 0xf0a000..0xffff60 and smsg == 0
 # The title's Options (same layouts, same places): the logo made 0.75 of its size and moved left as for the Main Menu
 # (art x 12-220, y 38-154), so the list has the right half; the copyright lines (from y 184) stay under it.
-uinode title_t.bl Null_0 -78 -25 0.75 when mode == 1 and world != 9 and opt == 1 and tsky >= 0x003000 and tsky < 0x100000
-uinode title_t.bl Model_title_logo01 -72 -21.25 0.75 when mode == 1 and world != 9 and opt == 1 and tsky >= 0x003000 and tsky < 0x100000
+uinode title_t.bl Null_0 -78 -25 0.75 when mode == 1 and world != 9 and opt == 1 and scene == 35
+uinode title_t.bl Model_title_logo01 -72 -21.25 0.75 when mode == 1 and world != 9 and opt == 1 and scene == 35
 # Team Members (pause menu): one screen. The member's card (zukan_t, top) at 0.75 on the left as in the Character
 # List (rules there; L / R and LT / RT pick another member and page as before), the team's five cards (nakama01_b,
 # bottom; D-pad moves the cursor, B goes back) as a row in the bottom right, under the member's 3D model (x 265-400,
@@ -720,14 +875,15 @@ uitop 0x3fd2e4 nakama01_b.bl 200 120 1
 # (screen 292,204.4). The cards (50x72, List_char01 at 2,-5, cards at x -108..108, every other one 10 lower) are x
 # 213-372, y 180-229; the cursor's frame (82x102) x 203-382, y 170-237; "Leader" under the first card, y 220-231.
 # Left of them the card's art ends at x 192 and the fusion bar (when shown) at 202.
-uinode nakama01_b.bl Part_team01 92 84.4 0.6
+# G4: smaller and lower, so that more of the member shows: 0.48 at 92,99 (cards y 194-233), "Leader" back at 0.6
+uinode nakama01_b.bl Part_team01 92 99 0.48
+uinode nakama01_b.bl Text_leader -106 51 1.25
 # the yellow band behind the row (Null_obi: a 350x96 bar with a dark band and two lines across the whole width)
 # is the bottom screen's backdrop: not drawn. The empty short-help line (top left) is not drawn either.
 uihide nakama01_b.bl Null_obi Text_short_help01
-# the cost disc (Null_cost01, 52x52 at 170,12: it would be at x 375-406, past the edge) above the row's left end,
-# in the gap between the card (x 192) and the model (x 265): -118,-85 of the part, screen 221,153 (x 206-237,
-# y 138-169, above the first card's frame at 170)
-uinode nakama01_b.bl Null_cost01 -118 -85
+# the cost disc (Null_cost01, 52x52 at 170,12: it would be past the edge) left of the row, between it and "Back":
+# -190,0 of the part, screen 205,217.5 (x 192-218)
+uinode nakama01_b.bl Null_cost01 -190 0
 # Back (x 0-29, y 206-240, under the card) where the bottom screen has it; "Back" beside it, as in the Character List
 # (not while the system message box is up). The X / Y tabs, if the game shows them, stay at the top right (x 220-400,
 # y 0-28), clear of the type icon, which is moved down as in the Character List.
@@ -752,10 +908,20 @@ uinode shop_cos_l2_b.bl Null_0 -83 -100
 # at 0.72 of its size, and ends before the edge)
 uinode shop_cos_l2_b.bl Null_0 -44 -100 0.72 when lang == 7
 uinode shop_cos02_l2_b.bl Null_0 -83 -100
+uinode shop_cos02_l2_b.bl Null_0 -44 -100 0.72 when lang == 7
+uinode shop_cos02_l2_b.bl Null_0 -98 -100 when lang == 5
+uinode shop_cos02_l2_b.bl Null_0 -105 -100 when lang == 8
 # Back where the bottom screen has it (bottom left, under Energy Needed), with "Back" beside it
-uinode shop_cos_b.bl Part_button_back01 -321.2 120.3
-uinode shop_cos02_b.bl Part_button_back01 -321.2 120.3
-image ui/back_label.png at 35 217.5 27.6 when shop == 1 and smsg == 0 or shopl == 1 and smsg == 0
+# (at full size, as on every other page: root 200,120 at 1)
+uinode shop_cos_b.bl Part_button_back01 -200 53.333 1.666667
+uinode shop_cos02_b.bl Part_button_back01 -200 53.333 1.666667
+image ui/back_label.png at 35 217.5 27.6 when shop == 1 and smsg == 0 or shopl == 1 and smsg == 0 and smenu == 0 and anote == 0
+# G2: buying asks Yes / No without a word of its own, over the list: the answers in the list's place, the list and its line aside; the outfit is on the
+# character, both energy lists stay in view
+value buyq = 1 when shopl == 1 and smenu == 1 and smsg == 0
+uinode msg_button_select02_b.bl List_0 114.5 -95 1.05 when buyq == 1
+uinode shop_cos02_b.bl List_0 -10 2000 when buyq == 1
+uinode shop_cos02_b.bl Part_button_back01 -200 2000 1.666667 when buyq == 1
 # the character 25 to the left, clear of the lists (its hands then end at about x 222)
 uinode charamake_cos_t.bl Null_model_char -25 0 when shop == 1 or shopl == 1
 # Special Move Learning Machine: one screen. The top screen keeps the machine's own picture (title top left, Current
@@ -770,8 +936,11 @@ uinode charamake_cos_t.bl Null_model_char -25 0 when shop == 1 or shopl == 1
 # 227-381), y 63-191: "Spend Energy" y ~59-67, its rows y 71-92 and 94-115, "Spend Play Coins" y ~132-139, its rows
 # 137-158 and 159-181 (frames to 191), above Play Coins (191) and right of the energy bars (209).
 # Row text at 0.7.
-uitop 0x3fd2e4 gasya_b.bl 306.5 112 0.7 hide when gres == 1 or smsg == 1 or anote == 1 or gasl == 1 and svcmsg == 1
-uitop 0x3fd2e4 gasya_l2_b.bl 306.5 112 0.7 hide when gres == 1
+# G4: 0.76 at 295,112 (x 197-394, y 59-198), the energy list at 0.8 left of it, Back below that one, bottom left
+uinode gasya_t.bl Part_adv_pause_energy01 -38.2 -5.4 0.8
+uinode gasya_t.bl Part_gamecoin01 -56 4
+uitop 0x3fd2e4 gasya_b.bl 295 112 0.76 hide when gres == 1 or smsg == 1 or anote == 1 or gasl == 1 and svcmsg == 1
+uitop 0x3fd2e4 gasya_l2_b.bl 295 112 0.76 hide when gres == 1
 # the bottom screen's dragon window (3D models) and its heading's star burst are not drawn (the heading text itself
 # is hidden by the game here; only the help line shows)
 uihide gasya_l2_b.bl Part_window_dra01 Null_midasi_back
@@ -779,39 +948,34 @@ uihide gasya_l2_b.bl Part_window_dra01 Null_midasi_back
 # 15-293). Made 0.85 of its size (its two boxes keep their left ends: 145 x 0.85 = 123.25, 137.5 x 0.85 = 116.9), so
 # 278 x 0.85 x 0.7 = 165 on the screen; Null_0 at -111.4,-94.3: x 306.5 + (-111.4 + 5) x 0.7 = 232 to 397, y 112 -
 # 94.3 x 0.7 = 46 (~42-50): under the title, above "Spend Energy" (59).
-uinode gasya_l2_b.bl Null_0 -111.4 -94.3
+uinode gasya_l2_b.bl Null_0 -111.4 -95
 uinode gasya_l2_b.bl Text_help_1 123.25 0 0.85
 uinode gasya_l2_b.bl Text_help_0 116.9 0 0.85
 # Back (at -185.5,103 inside Part_button_back01: x 0-29, y 206-240, on the Green Energy bar) to the bottom right,
 # right of Play Coins: button centre at screen 348,220 = root (348 - 306.5)/0.7 = 59.3, (220 - 112)/0.7 = 154.3, so
 # the part moved by 244.8,51.3 (button x 338-358, y 208-232); "Back" beside it (20.5 right of the centre and 5.5
 # above it at full size, x 0.7: 362.4,216.2; x 362-382), not while a message box is up
-uinode gasya_b.bl Part_button_back01 244.8 51.3
-image ui/back_label.png at 362.4 216.2 20 when gasha == 1 and smsg == 0 and sortr == 0
+# G4: bottom left at full size, as on every other page (root 200,120 at 1)
+uinode gasya_b.bl Part_button_back01 -125 10.526 1.315789
+uiwide gasya_b.bl Part_button_back01 left
+# (and only with its button: the page fades in from black after a move is learned)
+value mback = runtime top_px_9_217
+# (G2: with keyboard prompts the button is a dark key, 3b3d45: the word was never there)
+image ui/back_label.png at 35 217.5 27.6 when gasha == 1 and smsg == 0 and sortr == 0 and mback in 0x580000..0xff3838 or gasha == 1 and smsg == 0 and sortr == 0 and mback in 0x2c2e34..0x505260
 # The result (the move just learnt, gasya02_t, on the top screen): kept, so the lists can stand aside while it is
 # shown ("gres"); the game draws it where it always does.
 uitop 0x3fd2e4 gasya02_t.bl keep
 # (The machine's first-time talk -- "This is a super cool machine my mom built..." -- is msg_com02_left01_tb loaded
 # for the bottom screen: rule 13 brings it to the top screen. A speaker on the right uses msg_com02_right01_tb, which
 # no rule moves yet: see the optional rule below.)
-# In the machine the box no longer covers the energy rows: it goes above them, under the title, right of "Current
-# Energy", where the lists were (they stand aside while a message or a notice is up, rule above, as the dragon's
-# wishes do for its question; the help line too, below). Its bar (338x98 at -51,83 of PartRoot_0) at ~0.81 (PartRoot_0
-# at 0.95 of the box's 0.85; 12-20: was 0.8235, which left the text at ~0.69 of its size, small and soft; now ~0.79):
-# seen in window shots (test\c2_trunks_test.bat), its red/yellow disc from x 131 to the right edge with the button
-# whole, the dark band y 46-106, the speaker's name at ~32-45 (under the title, y 8-30), above the Red Energy bar
-# (from y 116) and right of the "Current Energy" heading (x 9-125). Its question ("Spend 1
-# Play Coins for every 1 Special Move learned?") has its Yes / No in the Save menu's list (msg_button_select02_b,
-# "smenu": two buttons, Yes from y ~103, against the box): its list (List_0, at 113,-36 of the list's 0.62) moved to
-# 113,-15: Yes and No (x ~270-390) under the box, over the empty right-hand column.
-uinode msg_com02_left01_tb.bl PartRoot_0 76.94 -144 0.95 when gasl == 1
-# Its bar's red/yellow disc (the left end of HorizontalBar_0's own art, not a node of its own) is wholly in sight
-# here (elsewhere the box's left end is off the screen's edge), so it covered the start of the second line and the
-# speaker's name sat on it: the text (Text_0, 271 wide at 3.5,-26 of the bar) at 0.835, its left end moved right of the
-# disc with a small gap (bar x -88 instead of -132, right end 138 as before), and the name (Text_charname at -143,-58) 30 to the right.
-uinode msg_com02_left01_tb.bl Null_message 22 -4.3 0.835 when gasl == 1
-uinode msg_com02_left01_tb.bl Null_charname 30 0 when gasl == 1
-uinode msg_button_select02_b.bl List_0 113 -15 when gasl == 1 and smenu == 1
+# In the machine a talk or a question (the lists stand aside while it is up, rule above; the help line too, below) stands under the title
+# at the left edge, not along the bottom over the energy rows: G2: the box at 0.75 (PartRoot_0 at 0.88 of the box's 0.85), x 0-253, y 51-107
+# (16 lower than before: the speaker's name lay on the title), the energy rows 20 lower while it is up,
+# its disc at the screen's edge (it stood in mid-screen, its disc cut off straight); the answers beside it as on every page, their lower ends level
+# with it (x 268-394, Yes y ~68, No y ~92)
+uinode msg_com02_left01_tb.bl PartRoot_0 -92.3 -134.9 0.88 when gasl == 1
+uinode msg_button_select02_b.bl List_0 114.5 -111.2 1.05 when gasl == 1 and smenu == 1
+uinode gasya_t.bl Part_adv_pause_energy01 -38.2 14.6 0.8 when gasl == 1 and smsg == 1
 uinode gasya_l2_b.bl Null_0 -111.4 2000 when gasl == 1 and smsg == 1 or gasl == 1 and anote == 1 or gasl == 1 and svcmsg == 1
 # after a battle, the EXP screens (bottom) over the victory pose (top): header top left, the team's cards bottom right,
 # the reserve bar under them, Next / Skip top right. Told by the red star corner of the bottom screen, while the top
@@ -856,7 +1020,7 @@ uihide team01b_b.bl Text_short_help01
 # it stays on the bottom screen, which is not shown, so "Team Edit" is the one title, as with the Event List)
 # "Back" beside the button (x 35-63, y 212-223, on the band's left end, under its bottom line; not while a message box
 # is up)
-image ui/back_label.png at 35 217.5 27.6 when tedit == 1 and smsg == 0 or teditb == 1 and smsg == 0
+image ui/back_label.png at 35 217.5 27.6 when tedit == 1 and smsg == 0 and anote == 0 and letters == 0 or teditb == 1 and smsg == 0 and anote == 0 and letters == 0
 #
 # Switch Chara. (Y, team02_b; NOT SEEN, from the tree only): the member's card (zukan_t) at 0.75 on the left as in the
 # Character List and Team Members, its 3D model on the right (face y 35-110); the team's five cards and the row of
@@ -870,33 +1034,46 @@ uitop 0x3fd2e4 team02_b.bl 298 185.6 0.7
 # the band behind the team's cards (its full-width lines would cross the member's card) is not drawn, nor the empty
 # short-help line
 uihide team02_b.bl Null_obi Text_short_help01
-# Back and the Y tab (Sort, x 220-308, y 0-28) full size where the 3DS has them: (200 - 298) / 0.7 = -140,
+# Back and the Y tab (Sort, x 312-400, y 0-28) full size where the 3DS has them: (200 - 298) / 0.7 = -140,
 # (120 - 185.6) / 0.7 = -93.714, at 1 / 0.7 = 1.428571
 uinode team02_b.bl button_back01 -140 -93.714 1.428571
 uinode team02_b.bl Part_button_shortcut_set01 -140 -93.714 1.428571
 # the A hint ("Grab", 88x32 at 156,112 inside Null_deside01) full size in the top right corner beside Sort: centre
-# y 9 instead of 232, so the part 223 / 0.7 = 318.571 higher: -140,-412.286 (x 312-400, y -7..25)
-uinode team02_b.bl Null_deside01 -140 -412.286 1.428571
+# y 13.5 instead of 232 (its word level with Sort's), so the part 218.5 / 0.7 = 312.143 higher; Sort is at the right
+# edge (x 312-400), so the hint goes 90 / 0.7 = 128.571 to its left: -268.571,-405.857 (x 222-310, y -2..29)
+uinode team02_b.bl Null_deside01 -268.571 -405.857 1.428571
 # OK (Start; 145x40 at 127.5,110 inside Part_button_decide01) at 0.6 (node 0.857143 x 0.7) bottom left, right of
 # "Back": centre 110,225 = 298 + 0.7 x (x + 0.857143 x 127.5), 185.6 + 0.7 x (y + 0.857143 x 110): the part at
 # -377.857,-38 (x 66.5-153.5, y 213-237)
 uinode team02_b.bl Part_button_decide01 -377.857 -38 0.857143
+# (the other languages' "Back" is longer, "Retour" to x 71: there 0.75 from the same right end, x 77-153)
+uinode team02_b.bl Part_button_decide01 -356.34 -26.21 0.75 when lang >= 5
 # the cost disc (52x52 at 174,5 of Part_team01, at 0,-45: x 420 at this size, off the screen) at the bottom between OK
 # and the row: centre 176,222 = 298 + 0.7 x x, 185.6 + 0.7 x (-45 + y): -174.29,97 (x 158-194, y 204-240)
 uinode team02_b.bl Null_cost01 -174.29 97
 # "Team A" (box 100 wide at -142,-50 of Part_team01, text from its left end: x 164 here, over the card's art) to
 # start at x 200: -90,-50 (y 119)
-uinode team02_b.bl Text_team01 -90 -50
+uinode team02_b.bl Text_team01 -68 -50
 # the passing note ("The leader can't be changed.", Part_help01 at 0,-77, its text at 18.5,78 of it) centred over the
 # row: x 298 + 0.7 x (-18.5 + 18.5) = 298, y 185.6 + 0.7 x (-46 + 78) = 208
 uinode team02_b.bl Part_help01 -18.5 -46
 image ui/back_label.png at 35 217.5 27.6 when tsw == 1 and smsg == 0
+# G2: under a question ("Undo switch and revert to previous settings?") the row to choose from, OK, the cost and Back stand aside: half of each showed beside the box
+uinode team02_b.bl list_nakama01 0 2000 0.9 when tsw == 1 and smsg == 1
+uinode team02_b.bl Part_button_decide01 -377.857 2000 0.857143 when tsw == 1 and smsg == 1
+uinode team02_b.bl Null_cost01 -174.29 2000 when tsw == 1 and smsg == 1
+uinode team02_b.bl button_back01 -140 2000 1.428571 when tsw == 1 and smsg == 1
 # the member's card as in the Character List (zukan_t rules there; these hold while this page is up). The fusion bar
 # (which the Character List puts at the bottom left, x 68-202) would be under OK: out of sight here.
-uinode zukan_t.bl Null_status -105.25 24 0.75 when tsw == 1
-uinode zukan_t.bl Null_finisher02 -105.25 46.5 0.75 when tsw == 1
+# G4: as the Character List now: the card at 0.64 (its Special Move page is wide: to x ~250), the figure smaller (0.52, feet y ~143), and the team's five cards lower
+# and smaller (0.63, y 143-183), so that the whole figure stands above them
+uinode zukan_t.bl Null_status -119 8.6 0.64 when tsw == 1
+uinode zukan_t.bl Null_finisher02 -119 28 0.64 when tsw == 1
+uinode zukan_t.bl Model_char 0 -25 0.52 when tsw == 1
+uinode team02_b.bl Part_team01 31 -33 0.9
+uinode team02_b.bl Part_team01 31 -42 0.9 when tsw == 1 and smsg == 1   # (G2: "Leader" clear of a question's box)
 uinode zukan_t.bl Part_type_all01 181 -72 0.8 when tsw == 1
-uinode zukan_t.bl Null_fusion_now01 32 -87 0.75 when tsw == 1
+uinode zukan_t.bl Null_fusion_now01 27.5 -144 0.66 when tsw == 1
 uinode zukan_t.bl Null_fusion_info01 0 2000 when tsw == 1
 # Dragon Ball trivia: one screen, as the Event List: the title top left (the bottom screen's own, moved up), the
 # entry's picture shrunk to a card on the left with its name bar under it, the list on the right; Back bottom left
@@ -929,6 +1106,21 @@ uinode location_t.bl Part_eventlist_text_parts01 -82 77 0.6 when loc == 1
 # card (Text_0 x 1/1.68 = 0.595 of the wider bar; at -81.3: 0.6 x 1.68 x -81.3 = -82 from the bar's centre = x 118).
 uinode location_t.bl Picture_0 136.7 0 1.68 1 when loc == 1
 uinode location_t.bl Text_0 -81.3 -3 0.595 1 when loc == 1
+# The entry's text (Confirm: msg_com01_tb, the game's notices: "msgcard" / "anote") came in the middle of the page, over the
+# picture and the list, and could not be read. While it is up the list and Confirm stand aside (out of sight) and the
+# text has their place: centre 319,120 at 0.55, x ~245-395, y ~72-168, beside the picture (to x 238). On the blue alone
+# it was hard to read: the name's black bar (Picture_0, 400x20 at 0.6) is the panel behind it then, as high as the
+# picture and joining its black side (x 238-400, y 40-184), the name (Text_0, sized back to 0.54) its heading at y ~54.
+uinode location_t.bl Picture_0 335 -141.7 0.675 12 when loc == 1 and anote == 1
+uinode location_t.bl Text_0 0 -8.1 1.333 0.075 when loc == 1 and anote == 1
+# (German, French, Spanish, Italian: lines up to ~205 wide at that size: the picture 30 to the left, its black side out of
+# the screen, the panel x 208-400 and the text's centre at 288)
+# G5: English too, its words at 0.65 then
+uinode location_t.bl Null_0 -112 -8 0.6 when loc == 1 and anote == 1
+uinode location_t.bl Picture_0 310 -141.7 0.8 12 when loc == 1 and anote == 1
+uinode location_t.bl Text_0 -33 -8.1 1.125 0.075 when loc == 1 and anote == 1
+uinode location_b.bl List_0 116 2000 0.62 when loc == 1 and anote == 1
+uinode location_b.bl Part_button_shortcut_a01 0 2000 when loc == 1 and anote == 1
 # Changing Room: one screen, laid out as the Clothing Shop (same top layout, same places). The top screen keeps its
 # own picture ("Changing Room" top left, "Rotate Chara." top right, the character in the middle on the blue backdrop);
 # the bottom screen's lists (the four parts, then the outfits, then the colours) go in the right half under "Rotate
@@ -944,6 +1136,9 @@ uitop 0x3fd2e4 charamake03_l2_b.bl 320 88 0.6 only when world == 9
 # scroll bar at 123.5): rows x 248-392, y 45-140 (centres 53.8 .. 130.6), scroll bar x 386-396.
 uitop 0x3fd2e4 charamake04_b.bl 320 88 0.6 only when world == 9
 uitop 0x3fd2e4 charamake04_l2_b.bl 320 88 0.6 only when world == 9
+# G4: seven rows instead of five (nothing else stands under them)
+uirows charamake04_b.bl List_0 7
+uinode charamake04_b.bl List_0 -10 39
 # The colours (charamake05_b, not seen: List_0 at -19,1.1, twelve swatches 50x46 in three staggered rows of four,
 # x -118..108, y -72..77 of the root, cursor frames 82x76): x 249-385 (frames 240-394), y 45-134 (frames to 143).
 uitop 0x3fd2e4 charamake05_b.bl 320 88 0.6 only when world == 9
@@ -958,13 +1153,15 @@ uihide charamake05_l2_b.bl Part_window_dra01 Null_midasi_back
 uinode charamake03_l2_b.bl Null_0 -83 -100
 uinode charamake04_l2_b.bl Null_0 -83 -100
 uinode charamake05_l2_b.bl Null_0 -83 -100
+uinode charamake05_l2_b.bl Null_0 -97 -100 when lang == 7
 # the empty short-help lines (top left) are not drawn
 uihide charamake03_b.bl Text_short_help01
 uihide charamake04_b.bl Text_short_help01
-# Back where the shop has it (bottom left, button centre 16,222 at 0.6), with "Back" beside it
-uinode charamake03_b.bl Part_button_back01 -321.2 120.3
-uinode charamake04_b.bl Part_button_back01 -321.2 120.3
-uinode charamake05_b.bl Part_button_back01 -321.2 120.3
+# Back at full size where every other page has it (x 0-29, y 206-240: root 200,120 at 1 = 320 - 0.6 x 200, 88 + 0.6 x
+# 53.333, at 1 / 0.6), with "Back" beside it
+uinode charamake03_b.bl Part_button_back01 -200 53.333 1.666667
+uinode charamake04_b.bl Part_button_back01 -200 53.333 1.666667
+uinode charamake05_b.bl Part_button_back01 -200 53.333 1.666667
 image ui/back_label.png at 35 217.5 27.6 when chg == 1 and smsg == 0 or chgl == 1 and smsg == 0 or chgc == 1 and smsg == 0
 # The parts page's MENU / OK button (Start: done; 145x40 at 127.5,110 inside Part_button_decide01, which the file has
 # at -86,0; bottom middle of the 3DS screen) at 0.6 (87x24) in the bottom right corner, where the shop has Current
@@ -972,6 +1169,12 @@ image ui/back_label.png at 35 217.5 27.6 when chg == 1 and smsg == 0 or chgl == 
 # -70,116.67 (x 311-398, y 212-236). (Under the rows, as Options does, would sit in the way of the file's three other
 # rows if the game ever shows them.)
 uinode charamake03_b.bl Part_button_decide01 -70 116.67
+# G4: while a question is up ("Wear this clothing?", "This will undo your current settings."), its Yes / No stand where
+# the rows are and its box over OK: the rows, their heading line, OK and Back are out of sight until it is answered.
+uinode charamake03_b.bl List_0 -2 2000 when chg == 1 and smenu == 1
+uinode charamake03_l2_b.bl Null_0 -83 2000 when chg == 1 and smenu == 1
+uinode charamake03_b.bl Part_button_decide01 -70 2000 when chg == 1 and smenu == 1
+uinode charamake03_b.bl Part_button_back01 -200 2000 when chg == 1 and smenu == 1
 # the character 25 to the left, clear of the lists, as in the shop (its hands then end at about x 222; the lists'
 # frames start at 236-240)
 uinode charamake_cos_t.bl Null_model_char -25 0 when chg == 1 or chgl == 1 or chgc == 1
@@ -982,13 +1185,15 @@ uinode charamake_cos_t.bl Text_nocos -25 10 when chg == 1 or chgl == 1 or chgc =
 # Adventure bonus: one screen. The top screen's heading stays top left; the three cards come up under it, centred,
 # at 0.7, their spotlights with them, so the dialogue box under them ("Which card do you wish to choose?", from y 172)
 # stays readable. Root at 200,106: cards y 57-155 (x 94-306), the cursor's frame y 44-168. Card text at 0.7.
-uitop 0x3fd2e4 loginbonus_b.bl 200 106 0.7
-uitop 0x3fd2e4 loginbonus_l2_b.bl 200 106 0.7
+# (now at 0.6 round x 166, not 0.7 in the middle: the third card lay over the one who deals them, Bulma, Ziku ..., who
+# stands at x ~265-345 on the top screen's own picture. Cards x ~75-257, y ~64-148, between the title's star and her)
+uitop 0x3fd2e4 loginbonus_b.bl 166 106 0.6
+uitop 0x3fd2e4 loginbonus_l2_b.bl 166 106 0.6
 # the bottom screen's dragon window and its heading's star burst are not drawn; its heading ("Select Card") goes to
 # the top right corner, clear of the title (top left), the cards and the dialogue: Null_0 at screen 300,14 (the text
 # starts ~10 left of it: x ~290-395)
 uihide loginbonus_l2_b.bl Part_window_dra01 Null_midasi_back
-uinode loginbonus_l2_b.bl Null_0 142.9 -131.4
+uinode loginbonus_l2_b.bl Null_0 223.3 -153.3 1.1667
 # The prize banner: when the game loads it for the bottom screen, drawn on the top one at its own size (it is 400
 # wide: made for a 400 screen), across the middle over the cards, as on the 3DS it is over them. (A copy loaded for
 # the top screen is not touched.)
@@ -1026,6 +1231,13 @@ uinode loading_t.bl Null_window 0 -52 0.7 when tips == 1
 uinode loading_t.bl Picture_dragonball01 -96 -51 when tips == 1
 uinode loading_t.bl Text_midasi01 -65 -59 when tips == 1
 uinode loading_t.bl Text_midasi02 60 -61 when tips == 1
+# (G5: Spanish, French, Italian have a longer title, "Liste Conseils" to x 167: the ball, its word and the tip's name 58 further right)
+uinode loading_t.bl Picture_dragonball01 -13 -51 when tips == 1 and lang >= 6
+uinode loading_t.bl Text_midasi01 18 -59 when tips == 1 and lang >= 6
+uinode loading_t.bl Text_midasi02 143 -61 when tips == 1 and lang >= 6
+# the title's two big stars not drawn there (as the Event List's): a white point of them stuck out under the band
+uinode midasi01_tb.bl Picture_midasi_back02 0 2000 when tips == 1
+uinode midasi01_tb.bl Picture_midasi_back03 1 2000 when tips == 1
 # Special Move learning (after a battle, page afb7f36d: learn03_t top, learn_l2_b + learn_b bottom): one screen, laid
 # out as the Spec. Move List. The top screen's Teachable Characters panel is already the left panel (learn03_t rules
 # there); the bottom screen's title ("Choose a Special Move to learn", x ~59-309, y ~10-24), description bar
@@ -1036,17 +1248,19 @@ uinode loading_t.bl Text_midasi02 60 -61 when tips == 1
 # drawn ("hide when learnb == 0") rather than lying over the character's card.
 value learnl = runtime uitop60
 value learnb = runtime uitop61
-uitop 0x3fd2e4 learn_l2_b.bl 200 120 1 hide when learnb == 0 only when world == 9
+uitop 0x3fd2e4 learn_l2_b.bl 200 120 1 hide when learnb == 0 and tpick == 0
 uitop 0x3fd2e4 learn_b.bl 200 120 1 only when world == 9
 # its dragon window (3D models) and the title's two big stars (would lie over the characters' panel) not drawn
 uihide learn_l2_b.bl Part_window_dra01 Picture_midasi_back02 Picture_midasi_back03
 # the stat bar 30 to the right, so "Back" fits beside the button (as the Spec. Move List)
 uinode learn_l2_b.bl HorizontalBar_mokuteki01_back01 60 105
+uinode learn_l2_b.bl HorizontalBar_mokuteki01_back01 67 105 when lang >= 5
 # The list (List_0 at -20,-5: rows 202x38 at y -39, 1, 41 (Cancel the last shown), cursor frame 234x68, scroll bar
 # at 117, the "Learnable Special Move" heading above the rows) at 0.75, centre 303,100 (as the Spec. Move List's,
-# 6 higher for the heading): frames x 215-396, rows x 227-379; heading y ~41-52 (level with the Teachable
+# 6 higher for the heading): frames x 219-400, rows x 231-383; heading y ~41-52 (level with the Teachable
 # Characters band, y 39-53), rows y ~56-131, the third row's frame to ~156; above the description bar.
-uinode learn_b.bl List_0 103 -20 0.75
+uinode learn_b.bl List_0 108.5 -20 0.75
+# (the question about the move, three answers or Yes / No: the shared rule at the talk box's own, clear of the move it is about)
 # ("Back" beside the button: with the move-learning talk box, after the last uitop rule)
 # before the results rules below (first focus rule wins): the top screen alone
 focus top when world == 9 and learnb == 1
@@ -1066,14 +1280,13 @@ focus top when world == 9 and lsel == 1
 # menu's msg_button_select02_b, already moved: "smenu"). "quizl" / "quizb": 1 while the genre list's layouts are up,
 # "quizban" the banner, "quizm" the quiz's right / wrong marks (quiz02_b, loaded with the questions' page).
 value quizl = runtime uitop62
-value quizb = runtime uitop63
 value quizban = runtime uitop64
 value quizm = runtime uitop65
 uitop 0x3fd2e4 quiz_l2_b.bl 200 120 1 only when world == 9
 uitop 0x3fd2e4 quiz_b.bl 200 120 1 only when world == 9
-# its dragon window (3D models: the big yellow disc) and the title's two big stars not drawn (as the Event List's);
+# its dragon window (3D models: the big yellow disc) not drawn (as the Event List's); the title's white star stays, the title is hard to read without;
 # the red corner and the title's letters stay top left (x ~16-190, y ~10-28)
-uihide quiz_l2_b.bl Part_window_dra01 Picture_midasi_back02 Picture_midasi_back03
+uihide quiz_l2_b.bl Part_window_dra01
 # The list (List_0 at -14,-7: rows 220x30 at y -52, -20, 12, 44 of it, four in view, text at -11; cursor frame
 # 252x60; scroll bar at 123.5, its backing 14x120) at 0.64 (the Event List's size), at 113,-28 (screen 313,92): rows
 # x 242.6-383.4 (frames from 232.4), scroll bar x 387.5-396.5; rows y 49-130 (the first 49-68, its frame from 39.5),
@@ -1095,6 +1308,10 @@ uinode quiz_l2_b.bl Text_help01_body 126 -2 2 1
 # 340,223); "Back" beside it (20.5 right of the centre, 5.5 above it, as in the Event List: x 360.5-388)
 uinode quiz_b.bl Part_button_back01 325.5 0
 image ui/back_label.png at 360.5 217.5 27.6 when quizb == 1 and smsg == 0 and sortr == 0
+# G5: "Are you sure you want to do Anime Part 1?" has the talk's big Yes / No over the list: the list, its score line and Back
+# stand aside while it is up
+uinode quiz_b.bl List_0 113 2000 0.64 when quizb == 1 and choice == 1
+uinode quiz_l2_b.bl Part_help01 115.5 2000 0.64 when quizb == 1 and choice == 1
 # The banner (midasi02_tb: a 67-high band across the whole width, the genre's name on a red bar, two Dragon Balls the
 # game flies in), at full size centred at 200,48 (band y 15-81): over the statue, above the player (from y 111),
 # rather than across the middle as on the bottom screen. Only in the game world (the title's and other pages' copies
@@ -1206,6 +1423,13 @@ value wishl = runtime uitop106
 value wish = runtime uitop107
 focus top when world == 9 and trinfo == 1
 focus top when world == 9 and psel == 1
+# StreetPass's menu and Character List (their layout: at the end of this file)
+value spm = runtime uitop168
+value spl = runtime uitop170
+focus top when spm == 1 or spl == 1
+# The Ziku-kan Radar's page "Received Connection" with the networks found: all of it is on the top screen
+value ssid = runtime uitop:radar_ssid_t.bl
+focus top when ssid == 1
 focus top when world == 9 and wishl == 1 or world == 9 and wish == 1
 # Unlocking a barrier (page ab2c8f4e: barrier_t top, barrier_b bottom; rules with uitop109): the top screen
 # alone while the orb (barrier_b, moved to the top screen) is up. "bar": 1 while it is.
@@ -1245,6 +1469,14 @@ msgword msgs "schermo inferiore" "schermo" 700e264e 861b9911
 msgword msgs "schermo\nsuperiore per" "schermo\nper" c08ae3e2
 msgword msgs "schermo superiore" "schermo" 056988a1 48771887 77c8cd7e c4a622ca
 msgword always msgs "Premi </4><7=12><4=0.8,1> per ritornare al Menu HOME." "Ora puoi chiudere il gioco." de3ebddb
+# Titles in four pieces ("F", "reeform", "F", "usion Reversal Confirmation"): the space after the first word is part of
+# its piece, and missing in the game's own text of these: Freeform Fusion Confirmation and Freeform Fusion Reversal
+# Confirmation in English, Confirmation Inversion in French, Movimiento especial and Coup spécial (battle).
+# (they are longer: they go where the shorter HOME button message above leaves room)
+msgword msgs "reeform" "reeform " 42eba43b 6780fbe7
+msgword msgs "onfirmation" "onfirmation " 6780fbe7
+msgword msgs "ovimiento" "ovimiento " 9ecd53b4
+msgword msgs "oup" "oup " 9ecd53b4
 # (the hint on the map of the lower screen, seen when that screen is shown: Tab, the two-screen layouts, Classic)
 msgword always msgs "Tap Touch Screen" "Click the Map" e6f7a299
 msgword always msgs "Touchscreen antippen" "Karte anklicken" e6f7a299
@@ -1273,8 +1505,9 @@ focus top when world == 9 and bgreen < 45 and pmenu == 0
 # menus on the bottom screen not yet drawn on the top one: both screens side by side
 pip 50 side when world == 9 and bgreen < 45 and pmenu == 0
 # character creation and the other new-game pages before the world loads
-pip 50 side when mode == 10 and world != 9
-focus both when mode == 10 or world == 9
+pip 50 side when mode == 10 and world != 9 and scene != 35
+# (the mode is 10 already when "Use this character?" was answered No and Character Creation goes on: not split then)
+focus both when mode == 10 and scene != 35 or world == 9
 
 # "Outlines" setting: off leaves out the game's outline pass (an edge filter at 400x240, jagged when upscaled)
 value outl = runtime outlines
@@ -1321,32 +1554,34 @@ value fspd = u32 0x6fcb78 > 0x17b4
 set fspd = 0x41c80000 when flight == 0 and fspd == 0x42160000 or flight == 0 and fspd == 0x42480000
 set fspd = 0x42160000 when flight == 1 and fspd == 0x41c80000 or flight == 1 and fspd == 0x42480000
 set fspd = 0x42480000 when flight == 2 and fspd == 0x41c80000 or flight == 2 and fspd == 0x42160000
+# "Flight turning" setting (runtime/turning.cpp): the step that turns the flying player, and
+# the updates a second: the step knows 30 only, and with 60 fps on the player turned twice as fast. Needs games/dispatched.txt.
+extra turning 0x41742c 0x6fed9c
 
-# "Restore swords" setting (on by default): the US release swapped the swords in some attack and story scenes for
-# wooden sticks by giving those scenes a second, US-English version ("special/<name>_en_us.jarc" next to
-# "<name>.jarc"). The game asks for "<name>_<language>.jarc" first and loads the plain one when that does not exist
-# (0x493878). Its language name for this, "en_us" at 0x56ae10, is used for nothing else (the text has its own
-# setting), so with the setting on its first letter is changed ("xn_us": no such scene exists) and the original
-# scenes are loaded; off puts it back.
-value swords = runtime swords
-value enus = u8 0x56ae10
-set enus = 0x78 when swords == 1 and enus == 0x65
-set enus = 0x65 when swords == 0 and enus == 0x78
-# The European languages' names (de_eu, es_eu, fr_eu, it_eu, next in the same table) likewise: the European release
-# has its own versions of a sword scene (special/spc_at_0640_<language>_eu.jarc, the sword model swapped as in the US
-# one), which the language files keep; with the setting on they are not found and the original scene is loaded.
-value deeu = u8 0x56ae30
-value eseu = u8 0x56ae38
-value freu = u8 0x56ae40
-value iteu = u8 0x56ae48
-set deeu = 0x78 when swords == 1 and deeu == 0x64
-set deeu = 0x64 when swords == 0 and deeu == 0x78
-set eseu = 0x78 when swords == 1 and eseu == 0x65
-set eseu = 0x65 when swords == 0 and eseu == 0x78
-set freu = 0x78 when swords == 1 and freu == 0x66
-set freu = 0x66 when swords == 0 and freu == 0x78
-set iteu = 0x78 when swords == 1 and iteu == 0x69
-set iteu = 0x69 when swords == 0 and iteu == 0x78
+# "Original scenes and signs" setting (on by default). Swords: the US release swapped the swords in four attack scenes for wooden sticks by
+# giving those scenes a second, US-English version ("special/<name>_en_us.jarc" next to "<name>.jarc"; the European
+# one has its own of spc_at_0640). The game asks for "<name>_<language>.jarc" first and loads the plain one when that
+# does not exist (0x493878; the language's name from 0x56ae64, called there only, the scene's name at sp+0x88). With the
+# setting on these four scenes find none and the originals are loaded. Seven more scenes have an English version
+# (spc_at_0030, 0540, 0550, spc_as_0300, 0301, snr_op_0010, snr_ed_0010), but for their lettering: the plain ones are
+# Japanese (the opening's and the ending's logo, attack names), so they are left alone (up to 0.6.4 they were swapped
+# too). Needs games/dispatched.txt.
+extra originals 0x56ae64 0x88 spc_at_0020 spc_at_0250 spc_at_0270 spc_at_0640
+# Signs: the US release also took the name off Satan City's banner, signs and posters. Such a picture is told by its size,
+# format and pixels (FNV-1a 64), and only its pixels are put back, where the model has it. The poster and the signs of the
+# towns are still in one file of the US game (stgi.vrm); the banner, the larger signs
+# (cap_wkb0p), a background picture and three attacks' sounds (their cues have the same names and numbers) only come with
+# the player's own Japanese copy: the builder puts them into the folder "originals" beside romfs.bin.
+extra originals picture afb1af5c1458059f 45ae34554c5e93d0 adventure/field/stgim/stgi.vrm
+extra originals picture 80ceddbd24269006 458edda1a3d35e3a adventure/field/stgim/stgi.vrm
+extra originals picture 2839505413652373 b175d7a97d9c662c originals/satan_city_banner.jimg
+extra originals picture b1c1c00cd93b86f8 6d2d8d2fdcb4b3ac originals/satan_city_signs.jimg
+extra originals in adventure/field/stgb/dis_stgb_a_d_e.jmdl adventure/field/stgh/dis_stgh_a.jmdl adventure/field/stgi/dis_stgi_a.jmdl
+extra originals in pac/adv_stgbt.jarc pac/adv_stght.jarc pac/adv_stgit.jarc pac/cap_wkb0p.jarc battle/field/batb1/dis_battle.jmdl
+extra originals file ui/picture/stage_back_stgbb.jtex eb86d8e47f93ea62
+extra originals file sound/spc/spc_at_0020.acb 7f681d4859a31d3e
+extra originals file sound/spc/spc_at_0250.acb f0935fc226a5c990
+extra originals file sound/spc/spc_at_0270.acb a5931e9deaae76c1
 
 # New-game Character Creation (mode 1, before the game world is loaded; the Changing Room's rules above are for
 # world 9 only, so these take the same layouts' loads there): one screen, laid out as the Changing Room. The top
@@ -1358,17 +1593,17 @@ set iteu = 0x69 when swords == 0 and iteu == 0x78
 # go to the right half under the list (y 153-201), on every page. Values (ngrace ...) in the front-end block.
 # 66: the top screen's layout, kept (for its uinode rules); 67/68 races, 69/70 genders, 71/72 parts, 73/74 outfits,
 # 75/76 colours
-uitop 0x3fd2e4 charamake_t.bl keep only when mode == 1 and world != 9
-uitop 0x3fd2e4 charamake_b.bl 320 88 0.6 only when mode == 1 and world != 9
-uitop 0x3fd2e4 charamake_l2_b.bl 320 88 0.6 only when mode == 1 and world != 9
-uitop 0x3fd2e4 charamake02_b.bl 326.4 109 0.8 only when mode == 1 and world != 9
-uitop 0x3fd2e4 charamake02_l2_b.bl 320 88 0.6 only when mode == 1 and world != 9
-uitop 0x3fd2e4 charamake03_b.bl 320 88 0.6 only when mode == 1 and world != 9
-uitop 0x3fd2e4 charamake03_l2_b.bl 320 88 0.6 only when mode == 1 and world != 9
-uitop 0x3fd2e4 charamake04_b.bl 320 88 0.6 only when mode == 1 and world != 9
-uitop 0x3fd2e4 charamake04_l2_b.bl 320 88 0.6 only when mode == 1 and world != 9
-uitop 0x3fd2e4 charamake05_b.bl 320 88 0.6 only when mode == 1 and world != 9
-uitop 0x3fd2e4 charamake05_l2_b.bl 320 88 0.6 only when mode == 1 and world != 9
+uitop 0x3fd2e4 charamake_t.bl keep only when mode == 1 and world != 9 or scene == 35 and world != 9
+uitop 0x3fd2e4 charamake_b.bl 320 88 0.6 only when mode == 1 and world != 9 or scene == 35 and world != 9
+uitop 0x3fd2e4 charamake_l2_b.bl 320 88 0.6 only when mode == 1 and world != 9 or scene == 35 and world != 9
+uitop 0x3fd2e4 charamake02_b.bl 326.4 109 0.8 only when mode == 1 and world != 9 or scene == 35 and world != 9
+uitop 0x3fd2e4 charamake02_l2_b.bl 320 88 0.6 only when mode == 1 and world != 9 or scene == 35 and world != 9
+uitop 0x3fd2e4 charamake03_b.bl 320 88 0.6 only when mode == 1 and world != 9 or scene == 35 and world != 9
+uitop 0x3fd2e4 charamake03_l2_b.bl 320 88 0.6 only when mode == 1 and world != 9 or scene == 35 and world != 9
+uitop 0x3fd2e4 charamake04_b.bl 320 88 0.6 only when mode == 1 and world != 9 or scene == 35 and world != 9
+uitop 0x3fd2e4 charamake04_l2_b.bl 320 88 0.6 only when mode == 1 and world != 9 or scene == 35 and world != 9
+uitop 0x3fd2e4 charamake05_b.bl 320 88 0.6 only when mode == 1 and world != 9 or scene == 35 and world != 9
+uitop 0x3fd2e4 charamake05_l2_b.bl 320 88 0.6 only when mode == 1 and world != 9 or scene == 35 and world != 9
 # the races' and genders' headings ("Choose your race." / "Pick your gender!") where the parts' is, their dragon
 # windows and star bursts not drawn
 uihide charamake_l2_b.bl Part_window_dra01 Null_midasi_back
@@ -1428,7 +1663,13 @@ uinode profile02_b.bl List_0 113 0 0.64
 uinode profile03_b.bl List_0 113 0 0.64
 uihide profile02_l2_b.bl Picture_midasi_back02 Picture_midasi_back03
 uihide profile03_l2_b.bl Picture_midasi_back02 Picture_midasi_back03
-image ui/back_label.png at 35 217.5 27.6 when prof1 == 1 and smsg == 0 and rcorner in 0xc00000..0xff3030 or prof2 == 1 and smsg == 0 or prof3 == 1 and smsg == 0
+image ui/back_label.png at 35 217.5 27.6 when prof1 == 1 and smsg == 0 and rcorner in 0xc00000..0xff3030 and anote == 0 or prof2 == 1 and smsg == 0 and anote == 0 or prof3 == 1 and smsg == 0 and anote == 0
+# (G5: the card's black photo frame is left out: over the same sky inside and outside it was only a black line around nothing;
+# Change Title's card has none either)
+uinode profile_card01_t.bl Window_frame_black 0 2000 when prof1 == 1
+# (G5: without the frame the title's yellow bar ended in the sky: now from the star to the screen's right edge)
+uinode profile_card01_t.bl Null_color_line01 32 0 1.13 1 when prof1 == 1
+uinode profile_card01_t.bl Null_color_line02 32 0 1.13 1 when prof1 == 1
 uinode profile_card01_t.bl Null_model 34.4 0 when prof1 == 1
 uinode profile_card01_t.bl Null_model 88.3 0 when prof2 == 1
 uinode profile_card02_t.bl Null_model -88.3 0 when prof3 == 1
@@ -1445,34 +1686,43 @@ uitop 0x3fd2e4 arena_tnm_b.bl 200 120 1 only when world == 9
 uitop 0x3fd2e4 arena_btl_l2_b.bl 315 76 0.58 only when world == 9
 uitop 0x3fd2e4 arena_btl_b.bl 315 76 0.58 only when world == 9
 uihide arena02_l2_b.bl Part_window_dra01
-uinode arena_tnm_t.bl Part_tournament01 0 -30 0.74 when arena02 == 1
+# G5: the same between the rounds (no rules, prizes or buttons then): at full size the announcer's box ("The first match will
+# be ...!") lay over the cards. The box as a question's: at 0.74 along the bottom left, its disc at the screen's edge
+uinode arena_tnm_t.bl Part_tournament01 0 -30 0.74
+value tnmt = runtime uitop84
+uinode msg_com02_left01_tb.bl PartRoot_0 -94.5 20.3 0.87 when tnmt == 1 and smsg == 1
 uinode arena02_l2_b.bl List_0 -121 83 0.66
 uinode arena02_l2_b.bl List_1 85 83 0.66
 image ui/back_label.png at 35 217.5 27.6 when arena02 == 1 and smsg == 0
 # "Enter the tournament?" (Yes / No, the Save menu's list, with the system message box): while it is up the Battle
 # Rules, Prizes, Back and Enter are not drawn (moved out of sight); the bracket stays. The question box at 0.74
 # (PartRoot_0 at 0.87 of the box's 0.85) along the bottom left (bar 250 wide, x 4-254, y 166-238), Yes and No at
-# 0.56 (the list at 0.9 of the list's 0.62) right of it (buttons x 286-394, Yes centre y 191, No 212). Only there.
+# 0.56 (the list at 0.9 of the list's 0.62) right of it (buttons x 286-394, Yes centre y 191, No 212). (G2: so now on every page: the rules at the talk box's own, uitop13.)
 uinode arena02_l2_b.bl List_0 -121 2000 0.66 when arena02 == 1 and smenu == 1
 uinode arena02_l2_b.bl List_1 85 2000 0.66 when arena02 == 1 and smenu == 1
 uinode arena02_b.bl Part_button_back01 0 2000 when arena02 == 1 and smenu == 1
 uinode arena02_b.bl Part_button_shortcut_a01 0 2000 when arena02 == 1 and smenu == 1
-uinode msg_com02_left01_tb.bl PartRoot_0 -89.7 16.85 0.87 when arena02 == 1 and smenu == 1
-uinode msg_button_select02_b.bl List_0 129 95.3 0.9 when arena02 == 1 and smenu == 1
 # Ranking Outlook: the bottom screen's dark backdrop (full screen, over the arena), "Ranking Outlook" top left, the
 # prediction bracket at 0.735 under it (crown y 38, odds to y 160, x 82-318), the team band at 0.62 along the bottom
 # (y 175-235, "You" at y 167), Back bottom left, Confirm (START) at 0.62 in the top right corner (x 306-396, y 4-29);
 # "Predict which will be first." at 0.8 under the title (x ~8-150, y ~36). The backdrop's own title star is not drawn.
 uihide arena_tnm_l2_b.bl Null_midasi_back
 uinode arena_tnm_b.bl Part_tournament01 0 -26 0.735
-uinode arena_tnm_l2_b.bl Text_short_help01 -190 -84 0.8
+# (G5: now under the cards, on the dark right of the team's name: up there it ran over the star's point to the crown)
+uinode arena_tnm_l2_b.bl Text_short_help01 -73 31 0.8
 uinode arena_tnm_b.bl Part_button_decide01 72 -172.2 0.62
 uinode arena_team_t.bl Part_team01 0 85 0.62 when atnm == 1
+# G5: a question there ("Are you sure you want to proceed?"): its box covered the band but for one card; the band stands aside
+uinode arena_team_t.bl Part_team01 0 2000 0.62 when atnm == 1 and smenu == 1
+uinode arena_tnm_b.bl button_back01 0 2000 when atnm == 1 and smenu == 1
 image ui/back_label.png at 35 217.5 27.6 when atnm == 1 and smsg == 0
 # 100ManFight: laid out as Team Edit: the band at 0.9 (as there), the list of opponents at 0.58 in the top right (rows
 # x 243-371, y 32-124), "Choose your opponent." over it (x ~213, y 16) and "Defeated: 0" at its right (x 333-397),
 # Back full size bottom left (the parts placed at 1 / 0.58 as Team Edit's).
 uihide arena_btl_l2_b.bl Part_window_dra01 Null_midasi_back
+# (G5: "Choose your opponent." under the title, at 0.8 of its size instead of 0.58: x 22-166, y 41; it stood small and pale
+# between the title and "Defeated")
+uinode arena_btl_l2_b.bl Text_help_1 -206 42.7 1.38
 uinode arena_btl_l2_b.bl HorizontalBar_0 86.2 -103
 uinode arena_btl_b.bl Part_button_back01 -198.276 75.862 1.724138
 uinode arena_team_t.bl Part_team01 0 56.3 0.9 when abtl == 1
@@ -1481,45 +1731,81 @@ image ui/back_label.png at 35 217.5 27.6 when abtl == 1 and smsg == 0
 # left; its 3D model on the right). 91: picking the second person (grid and First Person / Requirements / Energy
 # Needed panel), 92 the same with the fusion tree, 93/94 Chara. To Undo Fusion, 95/96 Freeform Fusion's menu. Only in
 # the game world.
-uitop 0x3fd2e4 fusion01_avatar01_b.bl 200 120 1 only when world == 9
-uitop 0x3fd2e4 fusion01_b.bl 200 120 1 only when world == 9
+uitop 0x3fd2e4 fusion01_avatar01_b.bl 200 120 1 hide when smsg == 1 only when world == 9
+uitop 0x3fd2e4 fusion01_b.bl 200 120 1 hide when smsg == 1 only when world == 9
 uitop 0x3fd2e4 fusion03_l2_b.bl 200 120 1 only when world == 9
 uitop 0x3fd2e4 fusion03_b.bl 200 120 1 only when world == 9
 uitop 0x3fd2e4 sure_fusion_top_l2_b.bl 200 120 1 only when world == 9
-uitop 0x3fd2e4 sure_fusion_top_b.bl 338.7 114.3 0.62 only when world == 9
-uinode zukan_t.bl Null_status -105.25 24 0.75 when fav == 1 or ffu == 1 or fund == 1 or sfu == 1
-uinode zukan_t.bl Null_finisher02 -105.25 46.5 0.75 when fav == 1 or ffu == 1 or fund == 1 or sfu == 1
-uinode zukan_t.bl Part_type_all01 181 -72 0.8 when fav == 1 or ffu == 1 or fund == 1 or sfu == 1
-uinode zukan_t.bl Null_fusion_info01 -194 33 when fav == 1 or ffu == 1 or fund == 1 or sfu == 1
-uinode zukan_t.bl Null_fusion_now01 32 -87 0.75 when fav == 1 or ffu == 1 or fund == 1 or sfu == 1
+uitop 0x3fd2e4 sure_fusion_top_b.bl 331.6 172.8 0.65 only when world == 9
+# (the card at 0.64 on all the fusion pages, as on Switch Characters: clear of a question's box and, its wide Special Move page too, of the figure)
+# (G4: "favk", "ffuk": also while a box is up, which hides the page's own layout: at "requirements not met" the card jumped to full size)
+value favk = 1 when fav == 1 until zres == 0 or ffu == 1 or fund == 1 or sfu == 1 or charlist == 1
+value ffuk = 1 when ffu == 1 until zres == 0 or fav == 1 or fund == 1 or sfu == 1 or charlist == 1
+uinode zukan_t.bl Null_status -119 8.6 0.64 when ffu == 1 or fund == 1 or sfu == 1 or fav == 1 or favk == 1 or ffuk == 1
+uinode zukan_t.bl Null_finisher02 -119 28 0.64 when ffu == 1 or fund == 1 or sfu == 1 or fav == 1 or favk == 1 or ffuk == 1
+# G4: picking the second person as the Character List now: the whole figure left of the First Person
+# panel, ten cards in one row along the bottom (0.63 at 4.5,86: x 72-337; its cards are 0.8 already)
+uinode zukan_t.bl Model_char -36 -2 0.7 when fav == 1 or favk == 1
+uirows fusion01_avatar01_b.bl List_0 1 10
+uinode fusion01_avatar01_b.bl Part_scrollbar02 0 36 1.4 1
+uinode zukan_t.bl Part_type_all01 181 -72 0.8 when fav == 1 or ffu == 1 or fund == 1 or sfu == 1 or favk == 1 or ffuk == 1
+uinode zukan_t.bl Null_fusion_info01 -196 33 0.95 when ffu == 1 or fund == 1 or sfu == 1
+uinode zukan_t.bl Null_fusion_now01 32 -87 0.75 when ffu == 1 or fund == 1 or sfu == 1
+uinode zukan_t.bl Null_fusion_info01 24 -115 0.66 when fav == 1 or favk == 1
+uinode zukan_t.bl Null_fusion_info01 -181 33 0.95 when ffu == 1 and lang >= 5   # (clear of the longer words for "Back")
+uinode zukan_t.bl Null_fusion_info01 -196 2000 0.95 when ffuk == 1 and smsg == 1
+uinode zukan_t.bl Null_fusion_now01 27.5 -144 0.66 when fav == 1 or ffu == 1 or favk == 1 or ffuk == 1
 # the grid at 0.6 under the model (x 195-345, y ~143-215, as the Character List's), the First Person panel at 0.6 at
-# the right edge (x 341-399, y 112-232), "Pick 2nd person!" at 0.7 right of "Status" (x ~89-175, y 8), left of the
+# the right edge (x 341-399, y 112-232), "Pick 2nd person!" at 0.7 right of "Status" (x ~89-175, y 21), left of the
 # Y / X tabs; Back where the 3DS has it
-uinode fusion01_avatar01_b.bl List_0 57.4 60.6 0.6
+uinode fusion01_avatar01_b.bl List_0 4.5 86 0.63
+uinode fusion01_avatar01_b.bl List_0 8.5 86 0.61 when lang == 5 or lang == 8
 uinode fusion01_avatar01_b.bl Part_fusion01_joken_parts01 81.2 41.8 0.6
-uinode fusion01_avatar01_b.bl Text_short_help01 -125 -112 0.7
+uinode fusion01_avatar01_b.bl Text_short_help01 -125 -99 0.7
 uinode fusion01_b.bl Scissor_0 70 55 0.6
 uinode fusion01_b.bl Null_tree_size 70 55 0.6
 uinode fusion01_b.bl Part_fusion01_joken_parts01 81.2 41.8 0.6
-uinode fusion01_b.bl Text_short_help01 -125 -112 0.7
-image ui/back_label.png at 35 217.5 27.6 when fav == 1 and smsg == 0 or ffu == 1 and smsg == 0 or fund == 1 and smsg == 0 or sfu == 1 and smsg == 0
+uinode fusion01_b.bl Text_short_help01 -125 -99 0.7
+image ui/back_label.png at 35 217.5 27.6 when fav == 1 and smsg == 0 or ffu == 1 and smsg == 0 or fund == 1 and smsg == 0 and anote == 0 or sfu == 1 and smsg == 0 and learnm == 0
 # Chara. To Undo Fusion: its two cards at 0.45 in the gap between the card (x 192) and the model's legs (x 280), centred
-# at 238,172; its title ("Chara. To Undo Fusion") at 0.75 right of "Status"; X, A Next and Back at their own places
+# at 238,172; its line ("Chara. To Undo Fusion") at 0.55 left of the type icon; X, A Next and Back at their own places
 uihide fusion03_l2_b.bl Part_window_dra01 Null_midasi_back
-uinode fusion03_l2_b.bl Null_0 -90 -112 0.75
-uinode fusion03_b.bl List_0 38 53.5 0.45
-# Freeform Fusion: its four buttons at 0.62 down the right (x 262-398, y 66-144) under their title ("Use StreetPass to
-# fuse!", 0.75, x ~262-386, y 50), the help line along the bottom between Back and the right edge (the strip at 0.8,
-# 0.6 of its length: x 75-345, y 212-228; icon and text placed again in it, as the Quiz's), Back and the tabs full size
-# where the 3DS has them
+# (G2: that line, small and pale over the name band's end and the model's hair, says what the title says: not shown)
+uinode fusion03_l2_b.bl Null_0 61 2000 0.55
+# ("Freeform Fusion Reversal Confirmation", as StreetPass opens it, would go under the Y tab: the title at 0.64, to x ~300)
+uinode zukan_t.bl Part_midasi01 -72 -35.3 0.64 when fund == 1
+# (G2: at 0.7, y ~118-177: at 0.45 its name could not be read, and a question's box cut it in half)
+uinode fusion03_b.bl List_0 38 33 0.7
+# (G2: the pill "Currently Fused" lay across the model's face; the pill along the bottom, "Post-Fusion", says it. Under a question no Back
+# and Next without their words)
+uinode zukan_t.bl Null_fusion_now01 32 2000 0.75 when fund == 1
+uinode zukan_t.bl Null_fusion_info01 -181 33 0.95 when fund == 1 and lang >= 5   # (clear of the longer words for "Back")
+uinode zukan_t.bl Null_fusion_info01 -194 2000 when fund == 1 and smsg == 1
+uinode fusion03_b.bl Part_button_back01 0 2000 when fund == 1 and smsg == 1
+uinode fusion03_b.bl Part_button_shortcut_a01 0 2000 when fund == 1 and smsg == 1
+# G2: Freeform Fusion: its four buttons at 0.65 down the right (x 251-394, y 122-204), under the model's face,
+# the pill "Registered Character" on the left under the card, the help line along the bottom from beside Back to the right edge, as on StreetPass's
+# menu; Back and the tabs full size where the 3DS has them. The bottom screen's own title ("Use StreetPass to fuse!", small and pale
+# across the end of the name band and the model's hair) is not shown: the help line says the same
 uihide sure_fusion_top_l2_b.bl Null_midasi_back
-uinode sure_fusion_top_l2_b.bl Null_0 57 -70 0.75
-uinode sure_fusion_top_l2_b.bl Part_help01 10 36 0.8
-uinode sure_fusion_top_l2_b.bl HorizontalBar_help01_back01 0 80 0.6 1
-uinode sure_fusion_top_l2_b.bl Picture_mokuteki01_icon02 -254 0 1.667 1
-uinode sure_fusion_top_l2_b.bl Text_help01_body 52 -2 1.667 1
-uinode sure_fusion_top_b.bl Part_button_back01 -223.7 9.19 1.6129
-uinode sure_fusion_top_b.bl Part_button_shortcut_set01 -223.7 9.19 1.6129
+uinode sure_fusion_top_l2_b.bl Null_0 61 2000 0.55
+uinode zukan_t.bl Null_fusion_info01 -214.5 21 0.85 when sfu == 1
+# ("Currently Fused" would be behind the buttons; the pill says "Post-Fusion" then)
+uinode zukan_t.bl Null_fusion_now01 32 2000 0.75 when sfu == 1
+uinode sure_fusion_top_l2_b.bl HorizontalBar_help01_back01 98 100 0.8
+uinode sure_fusion_top_l2_b.bl Picture_mokuteki01_icon02 -262 0
+uinode sure_fusion_top_l2_b.bl Text_help01_body -81.5 -2
+uinode sure_fusion_top_b.bl Part_button_back01 -202.5 -81.2 1.53846
+uinode sure_fusion_top_b.bl Part_button_shortcut_set01 -202.5 -81.2 1.53846
+# (under a talk box or a question: the buttons, the help line and Back aside)
+uinode sure_fusion_top_l2_b.bl HorizontalBar_help01_back01 98 2000 0.8 when sfu == 1 and smsg == 1 or sfu == 1 and learnm == 1
+uinode sure_fusion_top_b.bl Part_button_back01 -202.5 2000 1.53846 when sfu == 1 and smsg == 1 or sfu == 1 and learnm == 1
+# Character Registration (the Character List's page, here with its talk box on the right): while the box is up the characters' icons,
+# Sort and Back stand aside
+uinode zukan_b.bl List_0 106.5 2000 0.6 when charlist == 1 and learnm == 1
+uinode zukan_b.bl button_back01 0 2000 when charlist == 1 and learnm == 1
+uinode zukan_b.bl Part_button_shortcut_set01 0 -2000 when charlist == 1 and learnm == 1
+# G2 end
 # Prize screens in town ("EXP earned" / "You've acquired EXP!" after an Adventure Bonus EXP card, and the other
 # rewards that come with the team's EXP cards): one screen. 97/98: the bottom screen's EXP pill and Skip
 # (btl_result_l2_b) / the team's EXP cards (btl_result02_b), drawn on the top screen under the message ("You've
@@ -1549,17 +1835,24 @@ uinode btl_result02_b.bl Part_button_shortcut_a01 50 24 0.75 when zres == 1
 # gained a new Special Move!", four lines) in a box with its speaker on the right, msg_com02_right01_tb, loaded for
 # the bottom screen; with the top screen alone that talk was out of sight and A had to be pressed blind. Brought to
 # the top screen as rule 13's left-hand box, mirrored: its bar (HorizontalBar_0, 338x98, at 51,83 of the root) at
-# 0.85, x 57-344, y 155-238, over the description and stat bars while it is up. Only on this screen ("learnb").
-uitop 0x3fd2e4 msg_com02_right01_tb.bl 157 126 0.85 only when world == 9 and learnb == 1
+# 0.85, x 57-344, y 155-238, over the description and stat bars while it is up. Only on this screen ("learnb") and
+# on StreetPass's (its menu, Character List, Freeform Fusion and Character Registration: "<name> has now been registered.").
+uitop 0x3fd2e4 msg_com02_right01_tb.bl 157 126 0.85 only when world == 9 and learnb == 1 or world == 9 and charlist == 1 or world == 9 and sfu == 1 or world == 9 and psel == 1 or world == 9 and spm == 1 or world == 9 and spl == 1
 # "Back" beside the screen's Back button, unless one of the two talk boxes is up (it would lie on the box's left end)
-value learnm = runtime uitop99
-image ui/back_label.png at 35 217.5 27.6 when learnb == 1 and smsg == 0 and learnm == 0
+# G2: under a talk box, a question or a notice: no help line, stat bar or Back button half behind it
+value learnq = 1 when learnb == 1 and smsg == 1 or learnb == 1 and learnm == 1 or learnb == 1 and anote == 1
+uinode learn_l2_b.bl Part_help01 0 2000 when learnq == 1
+uinode learn_l2_b.bl HorizontalBar_mokuteki01_back01 60 2000 when learnq == 1
+uinode learn_b.bl Part_button_back01 0 2000 when learnq == 1
+uinode learn02_b.bl Part_button_back01 0 2000 when world == 9 and smsg == 1
+# G2 end
+image ui/back_label.png at 35 217.5 27.6 when learnb == 1 and learnq == 0
 # Special Move replacing (after a battle, a character whose list is full learning one: page b26c9162, zukan_t top,
 # learn_l2_b + learn02_b bottom): one screen. The character's card ("Special Move Learning", name band y 46-72,
 # model on the right from x ~270) stays as it is; the bottom screen's "Current Special Moves" list on the card's
 # left, between the name band and the "Special Move to Learn" panel, which goes down to the bottom right at 0.8,
 # clear of Back (bottom left). learn_l2_b stays hidden (learn rules). "repl": 1 while learn02_b is up.
-uitop 0x3fd2e4 learn02_b.bl 200 120 1 only when world == 9
+uitop 0x3fd2e4 learn02_b.bl 200 120 1
 # the bottom screen's yellow window and its red tab (300x162 / 40x136, under the list) not drawn
 uihide learn02_b.bl Window_status01_window01 Picture_status01_kirikae_back01
 # The list (List_0 at 152,0 of Null_window, which is at screen 0,113; heading left-aligned from -152; heading top to
@@ -1573,7 +1866,7 @@ uinode learn02_b.bl List_0 118 19 0.72
 # x ~385.
 uinode zukan_t.bl Null_finisher02 -8 94 0.8 when repl == 1
 # Back (learn02_b, x 0-29 y 206-240) where it is; "Back" beside it, unless the talk box is up
-image ui/back_label.png at 35 217.5 27.6 when repl == 1 and smsg == 0
+image ui/back_label.png at 35 217.5 27.6 when repl == 1 and smsg == 0 and anote == 0 or repl == 1 and smsg == 0 and trade == 0
 # New-game Character Creation after OK (focus rule and "ngnote" with the Profile / Fusion focus rules): one screen.
 # While the name notice or "Use this character?" is up, the parts page's list, its heading line, the race's name bar
 # and description, Back, Auto Set and OK are not drawn (moved out of sight) and the character (centred at x ~197, x
@@ -1608,11 +1901,15 @@ uitop 0x3fd2e4 reward02_b.bl 200 120 1 only when world == 9
 uinode reward02_t.bl Null_window01 -92 2 0.6 when trinfo == 1
 uinode reward02_t.bl Null_window02 -92 2 0.6 when trinfo == 1
 uihide reward02_t.bl Picture_midasi_back02 Picture_midasi_back03
+# (the longest title, French "Information Entraînements", ran to x ~316, under the Sort tab: the title at 0.9, its corner kept)
+uinode reward02_t.bl Part_midasi01 -20 -12 0.9 when trinfo == 1 and lang == 7
 # The list (List_0 at 0,17: rows 240x28 at y -75, -45 ... of it, six in view, scroll bar at 137, "No related items."
 # at 0,-25) at 0.64 (the Event List's size), at 108,-16.4 (screen 308,103.6): rows x 231-385, scroll bar x 393-398,
 # rows y ~46-161, right of the card's art (to x 217), under the Sort tab (Y, x 220-308, y 0-28, where it is). Row
 # text at 0.64. Back (x 0-29, y 206-240) where it is; the empty short-help line not drawn.
-uinode reward02_b.bl List_0 108 -16.4 0.64
+# (at 0.6 and 6 to the right of that, rows x 242-386: the card's "Success!" star, to x ~226, ran into the "!" marks at
+# the rows' left ends)
+uinode reward02_b.bl List_0 114 -16.4 0.6
 uihide reward02_b.bl Text_short_help01
 image ui/back_label.png at 35 217.5 27.6 when trinfo == 1 and smsg == 0
 # Freeform Fusion's "Choose a Fusion Partner": one screen, laid out as Freeform Fusion's menu (the hovered character's
@@ -1620,28 +1917,32 @@ image ui/back_label.png at 35 217.5 27.6 when trinfo == 1 and smsg == 0
 # of partners (sure_fusion_select_b), 105: its help line ("Choose a fusion partner.", sure_fusion_select_l2_b).
 uitop 0x3fd2e4 sure_fusion_select_b.bl 200 120 1 only when world == 9
 uitop 0x3fd2e4 sure_fusion_select_l2_b.bl 200 120 1 only when world == 9
-uinode zukan_t.bl Null_status -105.25 24 0.75 when psel == 1
-uinode zukan_t.bl Null_finisher02 -105.25 46.5 0.75 when psel == 1
+uinode zukan_t.bl Null_status -111.5 13 0.7 when psel == 1
+uinode zukan_t.bl Null_finisher02 -111.5 34 0.7 when psel == 1
 uinode zukan_t.bl Part_type_all01 181 -72 0.8 when psel == 1
 uinode zukan_t.bl Null_fusion_info01 -194 33 when psel == 1
+uinode zukan_t.bl Null_fusion_info01 -184 33 when psel == 1 and lang >= 5
 uinode zukan_t.bl Null_fusion_now01 32 -87 0.75 when psel == 1
-# The list (List_0 at -9,4: rows 220x30 at y -66, -34 ... of it, five in view (-82..82), scroll bar at 123.5) at 0.62
-# (Freeform Fusion's buttons' size), at 122,-4 (screen 322,116): rows x 254-390, scroll bar x 396-401, rows y 65-167,
-# right of the card (to x 192), under the help line; the help line (its group Null_0, at -175,-103) at 0.7 at 57,-70
-# (from x 257, y 50; "Choose a fusion partner." ~196 wide at full size: x ~257-394), its star not drawn. Back and the
-# Sort tab (X, x 312-400 y 0-28) where they are; the empty short-help line not drawn.
-uinode sure_fusion_select_b.bl List_0 122 -4 0.62
+# G2: the list (List_0 at -9,4: rows 220x30 at y -66, -34 ... of it, five in view (-82..82), scroll bar at 123.5) at 0.6 at
+# 124,47 (screen 324,167): rows x 253-385, scroll bar x 389-395, rows y 118-216, right of the card (to x 192), under
+# the model's face. Its line ("Choose a fusion partner.") is the title over again, small and pale across the model's hair: not shown. Back
+# and the Sort tab (X, x 312-400 y 0-28) where they are; the empty short-help line not drawn.
+uinode sure_fusion_select_b.bl List_0 124 47 0.6
 uihide sure_fusion_select_b.bl Text_short_help01
 uihide sure_fusion_select_l2_b.bl Null_midasi_back
-uinode sure_fusion_select_l2_b.bl Null_0 57 -70 0.7
-image ui/back_label.png at 35 217.5 27.6 when psel == 1 and smsg == 0
+uinode sure_fusion_select_l2_b.bl Null_0 61 2000 0.55
+uinode sure_fusion_select_b.bl List_0 124 2000 0.6 when psel == 1 and smsg == 1 or psel == 1 and learnm == 1
+uinode zukan_t.bl Null_fusion_info01 -194 2000 when psel == 1 and smsg == 1 or psel == 1 and learnm == 1
+uinode sure_fusion_select_b.bl Part_button_back01 0 2000 when psel == 1 and smsg == 1 or psel == 1 and learnm == 1
+# G2 end
+image ui/back_label.png at 35 217.5 27.6 when psel == 1 and smsg == 0 and learnm == 0
 # Shenron's "Choose your wish!": one screen over the field, laid out as the Dragon Quiz's genre list (the same
 # layouts' shapes: its title, list and help line where the Quiz has them). 106: the title and help line
 # (dragon_l2_b), 107: the wishes (dragon_b). Only in the game world.
 uitop 0x3fd2e4 dragon_l2_b.bl 200 120 1 only when world == 9
 uitop 0x3fd2e4 dragon_b.bl 200 120 1 only when world == 9
-# the dragon window (3D models) and the title's two big stars not drawn; "Choose your wish!" top left (red corner)
-uihide dragon_l2_b.bl Part_window_dra01 Picture_midasi_back02 Picture_midasi_back03
+# the dragon window (3D models) not drawn; "Choose your wish!" top left (red corner) on its white star, hard to read without
+uihide dragon_l2_b.bl Part_window_dra01
 # The wishes (List_0 at -14,-7: rows 220x30 at y -52, -20, 12, 44 of it, four in view; scroll bar at 123.5) at 0.64,
 # at 113,-28 (screen 313,92): rows x 242.6-383.4, y 49-130, scroll bar x 387.5-396.5, right of the player (x ~190-210)
 uinode dragon_b.bl List_0 113 -28 0.64
@@ -1683,32 +1984,44 @@ uinode msg_com01_tb.bl Part_cursor02 284.6 80 when ngpart == 0
 # does), so that it reads over a busy page: Window_0 (a dark card, turned, yellow stripes along two sides; about 600 x
 # 560 across at full size, its middle under the text) scaled with Button_0's text, its Dragon Ball (kazari02) out of
 # sight. (The window cannot be squeezed into a flat box: its stripes cross it.)
-# Any page with the character card (zukan_t, up: "zres"): the card's name band (y 46-72), its panel (y 85 on) and the
-# character's model (x ~270-370, head from y ~30) leave a strip between the title (x 0-75) and the model: the two
-# lines at 0.75 centred at 172,23 (x ~107-240, y 5-43), the star after the second line (x 238-262), no card
-uinode msg_com01_tb.bl Button_0 -46.67 -155 1.25 when zres == 1 and ngpart == 0
-uinode msg_com01_tb.bl Part_cursor02 104 13 when zres == 1 and ngpart == 0
-# A recruit ("<name> has become your ally!": the Allies card, zukan_t, up with none of its other pages' layouts: the
-# Character List, Team Members, Team Edit, Switch Chara., the Fusion pages, Special Move learning / replacing /
-# Teachable Characters, the partner choice): the two lines at 0.75 centred at 130,157, over the card's panel (x 0-257,
-# y 85-230; the notice is up until A), the card at 0.34 (~ x 30-230, y 75-240), right of the screen's edge and left of
-# the character's model (x ~270-370); the star after the second line (x ~200-215)
-uinode msg_com01_tb.bl Button_0 -116.67 68.33 1.25 when zres == 1 and ngpart == 0 and charlist == 0 and team == 0 and tsw == 0 and tedit == 0 and teditb == 0 and fav == 0 and ffu == 0 and fund == 0 and sfu == 0 and repl == 0 and lsel == 0 and psel == 0 and learnl == 0 and learnb == 0
-uinode msg_com01_tb.bl Window_0 0 0 0.453 0.453 when zres == 1 and ngpart == 0 and charlist == 0 and team == 0 and tsw == 0 and tedit == 0 and teditb == 0 and fav == 0 and ffu == 0 and fund == 0 and sfu == 0 and repl == 0 and lsel == 0 and psel == 0 and learnl == 0 and learnb == 0
-# The Additional Clothing Shop (charamake_cos_t up): the right-hand column beside the player, where the shop's
-# lists go: the line at 0.55 centred at 305,128 (x ~237-373), the star under its right end, the card at 0.28
-# (~ x 215-395, y 56-221: under the title, right of the player)
+# G2: "A mighty new warrior named <name> is born!" (StreetPass's Freeform Fusion: its service, 4, runs and no page is up; on its pages the rules
+# below come after): small words across the new character's body. And "You can learn new Special Moves! ..." after a battle (learn_b), across
+# its list. The same flat dark panel along the bottom, two lines
+value spsv = u8 0x6fced8 > 0x10a0
+uinode msg_com01_tb.bl Button_0 0 153 1.25 when spsv == 1 and world == 9 or learnb == 1 and world == 9
+uinode msg_com01_tb.bl Part_cursor02 203 6 when spsv == 1 and world == 9 or learnb == 1 and world == 9
+uinode msg_com01_tb.bl Window_0 0 3 1.2 0.17 turn 0 when spsv == 1 and world == 9 or learnb == 1 and world == 9
+uinode msg_com01_tb.bl Picture_msg_com01_kazari02 0 9000 when spsv == 1 and world == 9 or learnb == 1 and world == 9
+# G2: any page with the character card (zukan_t, up: "zres"; "<move> learned!", a recruit's "<name> has become your ally!"): small words
+# beside the title looked lost, and a card over the middle covered the name and the numbers. So a flat dark panel along the bottom,
+# where the talk boxes are (the notice's own window, squeezed, without its Dragon Ball), the words at 0.75 centred on it, the star
+# at its right end; "turn 0": the game has the window at an angle, two of its sides yellow: they are the panel's upper and lower edge. (German, Spanish, French, Italian: a recruit's line is one long one, up to 271 wide: it fits)
+uinode msg_com01_tb.bl Button_0 0 153 1.25 when zres == 1 and ngpart == 0
+uinode msg_com01_tb.bl Part_cursor02 203 6 when zres == 1 and ngpart == 0
+# (from edge to edge, as the game's own yellow-lined bands: at 0.92 it ended in mid-picture on both sides)
+uinode msg_com01_tb.bl Window_0 0 3 1.2 0.17 turn 0 when zres == 1 and ngpart == 0
+uinode msg_com01_tb.bl Picture_msg_com01_kazari02 0 9000 when zres == 1 and ngpart == 0
+# G2 end
+# G2: the clothing pages (charamake_cos_t up: "Purchased ...!", "You can now buy new clothing!"): the flat panel along the bottom too, not a tilted card over the
+# energy; what it would half cover (the energy lists, Back) stands aside while it is up
 value ccos = runtime uitop37
-uinode msg_com01_tb.bl Button_0 175 20 0.9167 when ccos == 1 and ngpart == 0
-uinode msg_com01_tb.bl Part_cursor02 116 26 when ccos == 1 and ngpart == 0
-uinode msg_com01_tb.bl Window_0 0 0 0.509 0.509 when ccos == 1 and ngpart == 0
+uinode msg_com01_tb.bl Button_0 0 153 1.25 when ccos == 1 and ngpart == 0
+uinode msg_com01_tb.bl Part_cursor02 203 6 when ccos == 1 and ngpart == 0
+uinode msg_com01_tb.bl Window_0 0 3 1.2 0.17 turn 0 when ccos == 1 and ngpart == 0
+uinode msg_com01_tb.bl Picture_msg_com01_kazari02 0 9000 when ccos == 1 and ngpart == 0
+uinode shop_cos02_b.bl Part_button_back01 -200 2000 1.666667 when shopl == 1 and anote == 1
 # The Special Move Learning Machine ("gasl": e.g. "Thanks to leveling up, you've unlocked a more powerful Special
 # Move!"): in place of its lists (they stand aside, see its rules), as its talk box, not over the energy rows: the lines at 0.55
 # centred at 305,118, the star under the last line's end, the card at 0.30 (~ x 215-400, right of the energy bars)
 uinode msg_com01_tb.bl Button_0 175 3.33 0.9167 when gasl == 1 and ngpart == 0
-uinode msg_com01_tb.bl Part_cursor02 100 40 when gasl == 1 and ngpart == 0
-uinode msg_com01_tb.bl Window_0 0 0 0.545 0.545 when gasl == 1 and ngpart == 0
-uinode msg_com01_tb.bl Picture_msg_com01_kazari02 -146 2000 when zres == 1 and ngpart == 0 and charlist == 0 and team == 0 and tsw == 0 and tedit == 0 and teditb == 0 and fav == 0 and ffu == 0 and fund == 0 and sfu == 0 and repl == 0 and lsel == 0 and psel == 0 and learnl == 0 and learnb == 0 or ccos == 1 and ngpart == 0 or gasl == 1 and ngpart == 0
+uinode msg_com01_tb.bl Part_cursor02 126 33 when gasl == 1 and ngpart == 0
+uinode msg_com01_tb.bl Window_0 0 3 0.67 0.33 turn 0 when gasl == 1 and ngpart == 0   # (G2: flat, as the panel elsewhere, and high enough for its three lines; the star right of the last)
+uinode msg_com01_tb.bl Picture_msg_com01_kazari02 -146 2000 when gasl == 1 and ngpart == 0
+# Dragon Ball trivia's text, in the list's place (the rest with the location_b rules above)
+# (G5: English 0.65 at 304,124: y ~68-181 on the panel; 0.55 left half of it empty)
+uinode msg_com01_tb.bl Button_0 173.33 8.33 1.0833 when loc == 1 and anote == 1
+uinode msg_com01_tb.bl Button_0 146.67 6.67 0.9167 when loc == 1 and anote == 1 and lang >= 5
+uinode msg_com01_tb.bl Part_cursor02 128 118 when loc == 1 and anote == 1
 # Barrier unlocking (flying up to a sky barrier, or a Time Rift's: barrier_t's name band top left (x 0-216, y 14-40),
 # Energy Needed list left (to y ~170), Current Energy list bottom right (from x ~316, y ~145), the player in the
 # middle, x ~170-230, y ~110-220): one screen. The bottom screen's orb ("UNLOCK BARRIER!" or "NOT ENOUGH ENERGY", its
@@ -1747,9 +2060,9 @@ uitop 0x3fd2e4 profile03_l2_b.bl 200 120 1 only when mode == 1 and world != 9
 uitop 0x3fd2e4 btl_result_l2_b.bl 200 120 1 only when world == 9 and bptr != 0
 uitop 0x3fd2e4 btl_result_b.bl 200 120 1 only when world == 9 and bptr != 0
 uitop 0x3fd2e4 btl_result02_b.bl 200 120 1 only when world == 9 and bptr != 0
-uitop 0x3fd2e4 learn_char_sel_b.bl 200 120 1 only when world == 9
-uitop 0x3fd2e4 adv_pause_b.bl 305 115 0.672 only when world == 9
-uitop 0x3fd2e4 adv_pause_l2_b.bl 200 120 1 hide when prof1 == 1 and proft !in 0xd0a000..0xfff060 or prof1 == 0 and pa !in 0xf0f0f0..0xffffff and lang < 5 or prof1 == 0 and pa !in 0xf0f0f0..0xffffff and lang > 8 or prof1 == 0 and pade !in 0xf0f0f0..0xffffff and lang >= 5 and lang <= 8 only when world == 9
+uitop 0x3fd2e4 learn_char_sel_b.bl 200 120 1
+uitop 0x3fd2e4 adv_pause_b.bl 282 146 0.88 only when world == 9
+uitop 0x3fd2e4 adv_pause_l2_b.bl 200 120 1 hide when prof1 == 1 and proft !in 0xd0a000..0xfff060 or prof1 == 0 and pa !in 0xa0a0a0..0xffffff and lang < 5 or prof1 == 0 and pa !in 0xa0a0a0..0xffffff and lang > 8 or prof1 == 0 and pade !in 0xa0a0a0..0xffffff and lang >= 5 and lang <= 8 only when world == 9
 # Photo Fusions, the Take Photo page (photo_t top: the camera view, two face outlines over all of it, x ~27-173 and
 # ~227-373; its help band y ~205-226): the bottom screen's START FUSION! orb (photo_b, a 400x240 layout, the orb
 # ~147 across) on the top screen at 0.42, between the two faces (root at 200,120: the orb x ~169-231)
@@ -1765,16 +2078,18 @@ uinode profile_card01_t.bl Picture_black01 0 2000 when wroom == 1 or wlocal == 1
 uinode profile_card01_t.bl HorizontalBar_charaname 79 -60 0.9 when wroom == 1 or wlocal == 1
 uinode profile_card01_t.bl Window_status01_window01 -2 32 0.9 1 when wroom == 1 or wlocal == 1
 uinode profile_card01_t.bl Null_model 88.3 0 when wroom == 1 or wlocal == 1
-uinode msg_com01_tb.bl Button_0 195 116.67 1.25 when wroom == 1 or wlocal == 1
-uinode msg_com01_tb.bl Part_cursor02 96 14.7 when wroom == 1 or wlocal == 1
-image ui/back_label.png at 35 217.5 27.6 when wroom == 1 and smsg == 0 or wlocal == 1 and smsg == 0
+image ui/back_label.png at 35 217.5 27.6 when wroom == 1 and smsg == 0 and anote == 0 or wlocal == 1 and smsg == 0 and anote == 0
 # The ending credits (staffroll_t top: the story pictures and the running characters; staffroll_b bottom: the cast
 # and staff names, page after page) on one screen: the names at 0.49 on the left (x 0-157, y ~40-145: above the
 # heads of the running characters), the pictures at 0.6 on the right (x ~148-400), lowered so the characters still
 # run in front of them. The characters keep their size (3D models: a node's scale moves them but does not resize
 # them) and run 25 further right. The white flash and the closing "Presented by" line stay full screen.
 uitop 0x3fd2e4 staffroll_t.bl keep
-uitop 0x3fd2e4 staffroll_b.bl 78 92 0.49
+# (12 further right than where its left edge meets the screen's: the longest job titles, "Customer Service Manager", start
+# left of the bottom screen's edge and lost their first letters; 10 higher, clear of the runners' heads)
+# G5: 14 more, into the empty strip above: the last name of a long page touched a runner's hair
+# (G5: 5 further right: "Senior Vice President of Sales" began left of the screen)
+uitop 0x3fd2e4 staffroll_b.bl 95 68 0.49
 # Sort Refine (Sort on a list: Character List, Team Members, ...): one screen. 131: narrow_l2_b (the page's
 # backdrop, the title "Sort Refine", the Reset tab), 132: narrow_b (the rows Sort, Rank, Ally, Race ..., the scroll
 # bar, OK, Back). The page full size on the top screen in place of the list, as the bottom screen has it: a settings
@@ -1789,6 +2104,8 @@ uitop 0x3fd2e4 narrow_b.bl 200 120 1
 # the bottom left it would lie against the help text. "Back" beside it.
 uitop 0x3fd2e4 qrcode_b.bl 200 120 1
 uinode qrcode_b.bl Part_button_back01 0 -203
+# (its help text's first line lay across the frame's lower edge: the text at 0.7, both lines under the frame)
+uinode qrcode_t.bl Text_help 0 103 0.7
 image ui/back_label.png at 35 14.5 27.6 when qrb == 1 and smsg == 0
 # The DLC page, the team cost limit page and the multiplayer battle lobby pages (values dlcp ... ngpi, with the focus
 # rules): one screen, laid out as Sort Refine and the Multiplayer Room. Each page's bottom layouts on the top screen.
@@ -1847,7 +2164,7 @@ uinode net_result_b.bl List_0 115 14 0.64
 # screen-edge black frame not drawn: at that size a black box round it), the list at 0.64 on the right. Ziku-kan Quest
 # (net_top_gp): its list at 0.64 on the right of the map picture. Stage Select: the list at 0.64 on the left (x ~25-174,
 # y ~69-171), beside the stage's map; the page's line ("Opponent selecting stage now...") under the top screen's
-# heading. Battle Preparations (net_ready) and Details (net_top_gp_info): full size, as the game has them.
+# heading. Details (net_top_gp_info): full size, as the game has it. Battle Preparations: rules at the end of the uitop rules.
 uitop 0x3fd2e4 net_ranking_t.bl keep
 uitop 0x3fd2e4 midasi01_tb.bl keep only when world == 9 and bptr == 0
 # The dialogue boxes as the game loads them on the top screen (the field's talks, "Go outside?", "Hey! Want to
@@ -1884,7 +2201,7 @@ uinode net_top_wifi_l2_b.bl Text_help01_body -81.5 -2
 uinode net_top_gp_l2_b.bl HorizontalBar_help01_back01 92 100 0.8
 uinode net_top_gp_l2_b.bl Picture_mokuteki01_icon02 -262 0
 uinode net_top_gp_l2_b.bl Text_help01_body -81.5 -2
-image ui/back_label.png at 35 217.5 27.6 when dlcp2 == 1 and smsg == 0 or nlsel == 1 and smsg == 0 or nreq == 1 and smsg == 0 or nent == 1 and smsg == 0 or nrdy == 1 and smsg == 0 or nstg == 1 and smsg == 0 or nwifi == 1 and smsg == 0 or ngp == 1 and smsg == 0 or ngpi == 1 and smsg == 0
+image ui/back_label.png at 35 217.5 27.6 when dlcp2 == 1 and smsg == 0 and anote == 0 or nlsel == 1 and smsg == 0 and anote == 0 or nreq == 1 and smsg == 0 and anote == 0 or nent == 1 and smsg == 0 and anote == 0 or nrdy == 1 and smsg == 0 and anote == 0 or nstg == 1 and smsg == 0 and anote == 0 or nwifi == 1 and smsg == 0 and anote == 0 or ngp == 1 and smsg == 0 and anote == 0 or ngpi == 1 and smsg == 0 and anote == 0
 # The town's EXP prize screen and its Results card (an Adventure Bonus or the Quiz: "rexpc", the team's EXP cards,
 # up): their heading (the red star corner's title, Part_midasi01: four texts in a row, Text_midaisi_0..3, each placed
 # from the one before) reads "EXPEearned" in English: the game's own message pieces are "E" (red), "XP", "E" (red)
@@ -1894,14 +2211,15 @@ image ui/back_label.png at 35 217.5 27.6 when dlcp2 == 1 and smsg == 0 or nlsel 
 # English only (the other languages' headings are their own); the prize screen's heading layout (midasi01_tb, on the
 # top screen) kept for that (a "keep" rule that no value names), the card's is zukan_t's own (kept above). Only while
 # the EXP cards are up, in town.
-uinode midasi01_tb.bl Text_midaisi_2 22 2000 when rexpc == 1 and lang == 1
-uinode midasi01_tb.bl Text_midaisi_3 36 -2000 when rexpc == 1 and lang == 1
-uinode zukan_t.bl Text_midaisi_2 22 2000 when rexpc == 1 and lang == 1
-uinode zukan_t.bl Text_midaisi_3 36 -2000 when rexpc == 1 and lang == 1
+uinode midasi01_tb.bl Text_midaisi_2 22 2000 when rexpc == 1 and lang == 1 or rexpc == 1 and lang == 4
+uinode midasi01_tb.bl Text_midaisi_3 36 -2000 when rexpc == 1 and lang == 1 or rexpc == 1 and lang == 4
+uinode zukan_t.bl Text_midaisi_2 22 2000 when rexpc == 1 and lang == 1 or rexpc == 1 and lang == 4
+uinode zukan_t.bl Text_midaisi_3 36 -2000 when rexpc == 1 and lang == 1 or rexpc == 1 and lang == 4
 # "Back" beside Sort Refine's Back (x 0-29, y 206-240, where it is), unless the list under it already has its own there
 # (lists whose own "Back" sits elsewhere, Training List, Gasha, Warp, Quiz, hide theirs while Sort Refine is up: "sortr == 0")
 image ui/back_label.png at 35 217.5 27.6 when sortr == 1 and smsg == 0 and charlist == 0 and evlist == 0 and smlist == 0 and team == 0 and tedit == 0 and teditb == 0 and lsel == 0 and psel == 0 and trinfo == 0 and learnb == 0 and repl == 0 and fav == 0 and ffu == 0 and fund == 0 and sfu == 0 and prof1 == 0 and prof2 == 0 and prof3 == 0 and mpmet == 0 and mptitle == 0 and mproom == 0 and mplocal == 0 and tsw == 0 and loc == 0 and shop == 0 and shopl == 0 and chg == 0 and chgl == 0 and chgc == 0 and tips == 0 and arena02 == 0 and atnm == 0 and abtl == 0 and wish == 0 and bar == 0 and wroom == 0 and wlocal == 0
-uinode staffroll_t.bl Null_pic 64 27 0.6
+# (G5: the pictures 40 further right: the longest names ran onto them)
+uinode staffroll_t.bl Null_pic 104 27 0.6
 uinode staffroll_t.bl Null_char 225 0
 # Back (button at -185.5,103 of its part) full size at the top left (x 0-29, y 3-37; the help band covers the bottom
 # left): the part at 0, -203 / 0.42, at 1 / 0.42; "Back" beside it
@@ -1954,11 +2272,14 @@ uinode net_top_local_l2_b.bl HorizontalBar_help01_back01 92 100 0.8
 uinode net_top_local_l2_b.bl Picture_mokuteki01_icon02 -262 0
 uinode net_top_local_l2_b.bl Text_help01_body -81.5 -2
 uinode net_top_b.bl List_0 115 4 0.64
-# The game's notices in the room (msg_com01_tb, its rules above: e.g. Players Met with nobody met, "No multiplayer battle
-# records recorded."): under the list, right of the card, above the help line: the text at 0.75 centred at 317,186
-# (two lines ~123 x 31: x ~255-378, y ~170-202), the star at its bottom right (x ~381-397, y ~190-204)
-uinode msg_com01_tb.bl Button_0 195 116.67 1.25 when mproom == 1 or mplocal == 1
-uinode msg_com01_tb.bl Part_cursor02 96 14.7 when mproom == 1 or mplocal == 1
+# The game's notices on these pages, on the choice of the team and on Chara. To Undo Fusion (msg_com01_tb, its rules above: "No multiplayer battle records recorded.", "You have no
+# teams ready to fight. / Set them to do so via Team Edit.", "Your opponent has left the battle. / Returning to opponent
+# selection."): over the whole picture, as on the 3DS's bottom screen: the dark window with its Dragon Ball bottom left
+# (Window_0 at 1.25), the text at 0.8 centred at 200,120, the star (A: next) bottom right; the "Back" label under it not drawn
+uinode msg_com01_tb.bl Button_0 0 6.67 1.3333 when mproom == 1 or mpmet == 1 or prof3 == 1 or mplocal == 1 or wroom == 1 or wlocal == 1 or nlsel == 1 or nreq == 1 or nrtry == 1 or nres == 1 or nent == 1 or nrdy == 1 or nstg == 1 or nwifi == 1 or ngp == 1 or ngpi == 1 or trade == 1 and tafter == 0 or tafter == 1 and tteach == 1 or tafter == 1 and tmove == 1 or nteam == 1 or fund == 1
+uinode msg_com01_tb.bl Part_cursor02 215 110 when mproom == 1 or mpmet == 1 or prof3 == 1 or mplocal == 1 or wroom == 1 or wlocal == 1 or nlsel == 1 or nreq == 1 or nrtry == 1 or nres == 1 or nent == 1 or nrdy == 1 or nstg == 1 or nwifi == 1 or ngp == 1 or ngpi == 1 or trade == 1 and tafter == 0 or tafter == 1 and tteach == 1 or tafter == 1 and tmove == 1 or nteam == 1 or fund == 1
+uinode msg_com01_tb.bl Window_0 0 0 1.5625 1.5625 when mproom == 1 or mpmet == 1 or prof3 == 1 or mplocal == 1 or wroom == 1 or wlocal == 1 or nlsel == 1 or nreq == 1 or nrtry == 1 or nres == 1 or nent == 1 or nrdy == 1 or nstg == 1 or nwifi == 1 or ngp == 1 or ngpi == 1 or trade == 1 and tafter == 0 or tafter == 1 and tteach == 1 or tafter == 1 and tmove == 1 or nteam == 1 or fund == 1
+uinode msg_com01_tb.bl Picture_msg_com01_kazari02 -146 63 when mproom == 1 or mpmet == 1 or prof3 == 1 or mplocal == 1 or wroom == 1 or wlocal == 1 or nlsel == 1 or nreq == 1 or nrtry == 1 or nres == 1 or nent == 1 or nrdy == 1 or nstg == 1 or nwifi == 1 or ngp == 1 or ngpi == 1 or trade == 1 and tafter == 0 or tafter == 1 and tteach == 1 or tafter == 1 and tmove == 1 or nteam == 1 or fund == 1
 # A Main or Sub event's "<event> successfully cleared!" notice in the field, over the event's card (the card on the left
 # half of the top screen, x 0-220, y 63-187; the player in the middle from x ~178): in the free space right of the
 # player, over the ground below the buildings, as in the Multiplayer Room: the text at 0.75 centred at 317,186, the
@@ -1967,7 +2288,7 @@ value evmain = runtime uitop14
 value evsub = runtime uitop15
 uinode msg_com01_tb.bl Button_0 195 116.67 1.25 when evmain == 1 and ngpart == 0 or evsub == 1 and ngpart == 0
 uinode msg_com01_tb.bl Part_cursor02 96 14.7 when evmain == 1 and ngpart == 0 or evsub == 1 and ngpart == 0
-image ui/back_label.png at 35 217.5 27.6 when mproom == 1 and smsg == 0 or mplocal == 1 and smsg == 0 or mptitle == 1 and smsg == 0 or mpmet == 1 and smsg == 0
+image ui/back_label.png at 35 217.5 27.6 when mproom == 1 and smsg == 0 and anote == 0 or mplocal == 1 and smsg == 0 and anote == 0 or mptitle == 1 and smsg == 0 and anote == 0 or mpmet == 1 and smsg == 0 and anote == 0
 # Special Move learning, the Teachable Characters page (a move picked on "Choose a Special Move to learn", or one
 # bought at the Learning Machine: learn_char_sel_b bottom, the hovered character's card zukan_t top): one screen, laid
 # out as the move-replace page. The card's title and name band stay where they are, the character's model on the
@@ -1980,41 +2301,67 @@ uinode zukan_t.bl Null_status -123 10 0.6 when lsel == 1
 # The new move's card (Part_waza01 at 0,-47: heading from -142,-62, the yellow arc 350 x 0.88 wide, the stat row to
 # +172, the band to +42) at 0.7, at -30,90 (screen 170,210): arc x 62-278, y 180-239, the heading from x ~71, y ~167;
 # right of Back and "Back" (x 0-63). The band's black backing and its two full-width lines not drawn.
-uinode learn_char_sel_b.bl Part_waza01 -30 90 0.7
+# G4: 0.64, x 62-260, so that the cards stand beside it
+uinode learn_char_sel_b.bl Part_waza01 -38 91 0.64
 uihide learn_char_sel_b.bl midasi02_Picture_black01 midasi02_Picture_line_top01 midasi02_Picture_line_bottom01
 # Teachable Characters right of the move panel, under the face: the cards (list_nakama01: 50x72 at 0.8, 42 apart, the
 # first at -126 of it) at 0.7 (0.78 of their 0.9), the first centred at 258,152 (cards 28x40, y 132-172, 29 apart,
 # rightwards over the body); the heading (Text_midasi02; drawn from 35 right of its place, ~175 wide, 14 under it, at
 # 0.6) above them, x ~238-343, y ~118-126.
-uinode learn_char_sel_b.bl list_nakama01 146 32 0.7
-uinode learn_char_sel_b.bl Text_midasi02 3 -16 0.6
+# G4: beside the new move at the bottom, over the legs, no longer over the chest
+uinode learn_char_sel_b.bl list_nakama01 155.5 93 0.66
+# (Its right end stands at a rule with a condition's place, the game no longer moving it by its width: so each language has
+# its own x, for the same left end, x ~238. French "Personnages pouvant apprendre" is smaller: x ~248-379.)
+uinode learn_char_sel_b.bl Text_midasi02 97 45 0.6
+uinode learn_char_sel_b.bl Text_midasi02 95 45 0.6 when lang == 5
+uinode learn_char_sel_b.bl Text_midasi02 108 45 0.6 when lang == 6
+uinode learn_char_sel_b.bl Text_midasi02 121 45 0.52 when lang == 7
+uinode learn_char_sel_b.bl Text_midasi02 83 45 0.6 when lang == 8
+# (the line when the search or Sort leaves nobody: said once, by the list's own (at the end of this file), not by the card too, over the
+# other texts; so on the other lists. Not on Freeform Fusion's own page: there it says that nobody is registered)
+uinode zukan_t.bl Text_nolist 0 2000 when lsel == 1 or charlist == 1 or tsw == 1 or fav == 1
 # Sort (the Y tab, or X: 88x38) at 0.75, centred at 313,14 (x 280-346, y 0-28): right of the title (to x ~270),
 # left of the card's type icon (x 365-397)
 uinode learn_char_sel_b.bl Part_button_shortcut_y01 113 -106 0.75
 uinode learn_char_sel_b.bl Part_button_shortcut_x01 113 -106 0.75
-image ui/back_label.png at 35 217.5 27.6 when lsel == 1 and smsg == 0
+# Longer titles stop left of the tabs: scaled from the left edge, on their own line (y 22: -200 and -98 times what the scale
+# leaves of 1). Here French "Apprentissage Coups Speciaux" (to x 367) and Italian "Apprendi Mosse speciali" (x ~290); on Switch
+# Characters, whose tabs start at x 222, French "Changer Personnages" (x 259), German (x 232)
+# and Italian (x 227).
+uinode zukan_t.bl Part_midasi01 -50 -24.5 0.75 when lsel == 1 and lang == 7
+uinode zukan_t.bl Part_midasi01 -14 -6.9 0.93 when lsel == 1 and lang == 8
+uinode zukan_t.bl Part_midasi01 -34 -16.7 0.83 when tsw == 1 and lang == 7
+uinode zukan_t.bl Part_midasi01 -14 -6.9 0.93 when tsw == 1 and lang == 5
+uinode zukan_t.bl Part_midasi01 -10 -4.9 0.95 when tsw == 1 and lang == 8
+# G4: (widescreen: its button goes to the left edge with "Back")
+uiwide learn_char_sel_b.bl button_back01 left
+image ui/back_label.png at 35 217.5 27.6 when lsel == 1 and smsg == 0 and anote == 0 or lsel == 1 and smsg == 0 and trade == 0
 
-# The pause menu (its two uitop rules, PAUSE-NATIVE, are the last ones: the buttons and the hint line; "pmenu" with
-# the field's focus rules): drawn by the game on the top screen, over the right of its own pause panel (the area name
-# along the top, the mission bar under it, the energy list down the left, x 12-210 from y 115, the Dragon Balls in
-# the bottom right, from y 190).
+# The pause menu (its two uitop rules, PAUSE-NATIVE, come after the pages'; "pmenu" with the field's focus rules): drawn
+# by the game on the top screen, with its own pause panel. The area name and the mission bar stay where the game has
+# them (to y 67). Under them two columns, y 71-201: the energy list with the Dragon Balls below it on the left, the
+# buttons on the right; along the bottom Back and the help line, as in the Multiplayer Room.
+# The energy list (x 11-209, y 94-232 of the panel) at 0.68: x 12-147, y 71-164; the Dragon Balls (label y 191, bar x
+# 225-383, to y 234) at 0.72: x 12-126, y 170-201. The parts are scaled, not the bars (a bar's own scale is its fill).
+uinode adv_pause_t.bl Part_adv_pause_energy01 -59.5 -32 0.68
+uinode adv_pause_t.bl Part_dragonball01 -206 -1.1 0.72
+uinode adv_pause_t.bl Part_adv_pause_energy01 0 2000 when opt == 1 and fctl == 1 and pa in 0xf0a000..0xffff60 and ps in 0xf0a000..0xffff60
+uinode adv_pause_t.bl Part_dragonball01 0 2000 when opt == 1 and fctl == 1 and pa in 0xf0a000..0xffff60 and ps in 0xf0a000..0xffff60
 # The buttons (List_0 at 0,-10: 120x30 each, columns at x -65 and 65, rows at y -48, -16, 16, 48; the cursor's glow
-# 152x60) at 0.672, root at 305,115: buttons x 221-389, y 66-151 (glow x 210-400, from y 56), under the mission
-# bar and right of the energy list. Back is moved out of sight, as on the one-screen menu before (the pause panel has
-# no room for it; B closes the menu as on the 3DS: the button is still there for it, a hidden one no longer is).
-uinode adv_pause_b.bl Part_button_back01 0 2000
+# 152x60) at 0.88, root at 282,146: x 172-392, y 82-192 (glow from x 158, clear of the energy list).
+# Back in the bottom left corner at its full size (Button_0 at -185.5,103 of its part: screen 14.5,223).
+uinode adv_pause_b.bl Part_button_back01 -93.18 -29.55 1.13636
+image ui/back_label.png at 35 217.5 27.6 when world == 9 and pmenu == 1 and prof1 == 0 and smsg == 0 and smenu == 0 and pa in 0xa0a0a0..0xffffff and lang < 5 or world == 9 and pmenu == 1 and prof1 == 0 and smsg == 0 and smenu == 0 and pa in 0xa0a0a0..0xffffff and lang > 8 or world == 9 and pmenu == 1 and prof1 == 0 and smsg == 0 and smenu == 0 and pade in 0xa0a0a0..0xffffff and lang >= 5 and lang <= 8
 # The hint line is drawn only while the bottom screen's "Pause Menu" title is up (pa: white inside its "a", there
 # from the first frame the menu slides in; ps, the old rules' second point, is grey here with the backdrop drawn) or the Profile page is: the game keeps it loaded as Profile opens
 # from the menu, so it stood alone over the field for half a second after the buttons and the panel had slid away.
 # The hint line ("Check current team.": Part_help01, a 560x48 strip at 0,80 of it, its "?" at -162 and its text, 337
-# wide, left aligned, at 18.5,-2 of the strip) under the buttons, at 0.64, as the Quiz's high score line: the part at
-# 112.6,-7.2 (strip centre 312.6,164; art y ~156-172), the strip 0.55 of its length (560 x 0.55 x 0.64 = 197: x
-# 214-411, from the left column's edge to past the screen's), its icon and text placed again in it at 0.64: icon
-# centre x 312.6 + 0.352 x -257.4 = 222, text from 312.6 + 0.352 x 77.3 - 0.64 x 168.5 = 232.
-uinode adv_pause_l2_b.bl Part_help01 112.6 -7.2 0.64
-uinode adv_pause_l2_b.bl HorizontalBar_help01_back01 0 80 0.55 1
-uinode adv_pause_l2_b.bl Picture_mokuteki01_icon02 -257.4 0 1.818 1
-uinode adv_pause_l2_b.bl Text_help01_body 77.3 -2 1.818 1
+# wide, left aligned, at 18.5,-2 of the strip) along the bottom as the Multiplayer Room's: at 0.8, the strip from x 78
+# (clear of the German "Zurueck", to x 74) to past the right edge (y 221), its icon and text moved 100 to the left in
+# it: icon x 92, text from 102.
+uinode adv_pause_l2_b.bl Part_help01 102 37 0.8
+uinode adv_pause_l2_b.bl Picture_mokuteki01_icon02 -262 0
+uinode adv_pause_l2_b.bl Text_help01_body -81.5 -2
 # The same hint line is the Profile page's help line ("Change title shown on profile."; that page loads it with its
 # own layouts): there along the bottom of the top screen, between "Back" (x 35-63) and the buttons (from x 262), at
 # 0.79: the part at -36,35.8 (strip centre 164,219; art y ~211-227), the strip 0.434 of its length (192: x 68-260),
@@ -2094,6 +2441,14 @@ autosave pending qsreq != 0
 # back (a quick save is dropped instead: F5 again).
 quicksave withdraw qsreq
 
+# Mods: a page in the Esc menu for what is in the "mods" folder of the saves folder, and profiles with a save of their own
+extra mods
+# Characters mods add (runtime/modchars.cpp): 0x591654(manager, id) answers whether a character that is not the player's is
+# shown in the Character List all the same (its EX Fusion was done once); yes for theirs. Then the field's update.
+extra characters 0x591654 0x45e788
+# "Add to Steam" on the Game page (runtime/steam.cpp): this program as a non-Steam game in the Steam library.
+extra steam
+
 # Cheats (the menu's Cheats page; "cheat" lines, see runtime/profile.cpp). Gives write values the game itself can
 # reach, once, when chosen; the game keeps them in its save the next time it saves.
 # Energy: the game's variables ([[0x6fdc04]+0x5100], words; the game keeps each at most 999): what is held of each
@@ -2118,6 +2473,73 @@ cheat "Fill all Energy" e_purple = e_purple_max when scene != 25 and scene != 33
 cheat "Fill all Energy" e_yellow = e_yellow_max when scene != 25 and scene != 33 and scene != 34 and scene != 35
 cheat "Fill all Energy" e_green = e_green_max when scene != 25 and scene != 33 and scene != 34 and scene != 35
 cheat "Fill all Energy" note "Each colour filled up to what your team can carry (recruit more of a race to carry more)."
+# Gifts and "Edit characters" on the Cheats page (runtime/gifts.cpp): done on the game's thread at the field's update
+# with the game's own functions.
+extra gifts 0x45e788
+# In battle, while on. Ultra Gauge ([0x6fbf88], 0 outside a battle: +4 your side's, +0x10 the most it holds): kept full.
+value ugauge = u32 0x6fbf88 > 4
+value ugauge_max = u32 0x6fbf88 > 0x10
+cheat "Full Ultra Gauge" toggle ugauge = ugauge_max when ugauge_max != 0
+cheat "Full Ultra Gauge" note "Your side's Ultra Gauge stays full in battle."
+# Ki: the battle's fighters ([0x6fbd28], 0 outside: +0x2c how many, +4 their pointers), each with its side (+0x2568,
+# 0: yours), its health (+0x256c), its ki (+0x2588, written by 0x56abfc) and the most it holds (+0x258c, 10). A fighter
+# that is out of the battle (no health) is left alone.
+value nfight = u32 0x6fbd28 > 0x2c
+value fside1 = u8 0x6fbd28 > 0x4 > 0x2568
+value fki1 = u32 0x6fbd28 > 0x4 > 0x2588
+value fkimax1 = u32 0x6fbd28 > 0x4 > 0x258c
+value fhp1 = u32 0x6fbd28 > 0x4 > 0x256c
+cheat "Unlimited ki" toggle fki1 = fkimax1 when nfight >= 1 and fside1 == 0 and fhp1 != 0
+value fside2 = u8 0x6fbd28 > 0x8 > 0x2568
+value fki2 = u32 0x6fbd28 > 0x8 > 0x2588
+value fkimax2 = u32 0x6fbd28 > 0x8 > 0x258c
+value fhp2 = u32 0x6fbd28 > 0x8 > 0x256c
+cheat "Unlimited ki" toggle fki2 = fkimax2 when nfight >= 2 and fside2 == 0 and fhp2 != 0
+value fside3 = u8 0x6fbd28 > 0xc > 0x2568
+value fki3 = u32 0x6fbd28 > 0xc > 0x2588
+value fkimax3 = u32 0x6fbd28 > 0xc > 0x258c
+value fhp3 = u32 0x6fbd28 > 0xc > 0x256c
+cheat "Unlimited ki" toggle fki3 = fkimax3 when nfight >= 3 and fside3 == 0 and fhp3 != 0
+value fside4 = u8 0x6fbd28 > 0x10 > 0x2568
+value fki4 = u32 0x6fbd28 > 0x10 > 0x2588
+value fkimax4 = u32 0x6fbd28 > 0x10 > 0x258c
+value fhp4 = u32 0x6fbd28 > 0x10 > 0x256c
+cheat "Unlimited ki" toggle fki4 = fkimax4 when nfight >= 4 and fside4 == 0 and fhp4 != 0
+value fside5 = u8 0x6fbd28 > 0x14 > 0x2568
+value fki5 = u32 0x6fbd28 > 0x14 > 0x2588
+value fkimax5 = u32 0x6fbd28 > 0x14 > 0x258c
+value fhp5 = u32 0x6fbd28 > 0x14 > 0x256c
+cheat "Unlimited ki" toggle fki5 = fkimax5 when nfight >= 5 and fside5 == 0 and fhp5 != 0
+value fside6 = u8 0x6fbd28 > 0x18 > 0x2568
+value fki6 = u32 0x6fbd28 > 0x18 > 0x2588
+value fkimax6 = u32 0x6fbd28 > 0x18 > 0x258c
+value fhp6 = u32 0x6fbd28 > 0x18 > 0x256c
+cheat "Unlimited ki" toggle fki6 = fkimax6 when nfight >= 6 and fside6 == 0 and fhp6 != 0
+value fside7 = u8 0x6fbd28 > 0x1c > 0x2568
+value fki7 = u32 0x6fbd28 > 0x1c > 0x2588
+value fkimax7 = u32 0x6fbd28 > 0x1c > 0x258c
+value fhp7 = u32 0x6fbd28 > 0x1c > 0x256c
+cheat "Unlimited ki" toggle fki7 = fkimax7 when nfight >= 7 and fside7 == 0 and fhp7 != 0
+value fside8 = u8 0x6fbd28 > 0x20 > 0x2568
+value fki8 = u32 0x6fbd28 > 0x20 > 0x2588
+value fkimax8 = u32 0x6fbd28 > 0x20 > 0x258c
+value fhp8 = u32 0x6fbd28 > 0x20 > 0x256c
+cheat "Unlimited ki" toggle fki8 = fkimax8 when nfight >= 8 and fside8 == 0 and fhp8 != 0
+value fside9 = u8 0x6fbd28 > 0x24 > 0x2568
+value fki9 = u32 0x6fbd28 > 0x24 > 0x2588
+value fkimax9 = u32 0x6fbd28 > 0x24 > 0x258c
+value fhp9 = u32 0x6fbd28 > 0x24 > 0x256c
+cheat "Unlimited ki" toggle fki9 = fkimax9 when nfight >= 9 and fside9 == 0 and fhp9 != 0
+value fside10 = u8 0x6fbd28 > 0x28 > 0x2568
+value fki10 = u32 0x6fbd28 > 0x28 > 0x2588
+value fkimax10 = u32 0x6fbd28 > 0x28 > 0x258c
+value fhp10 = u32 0x6fbd28 > 0x28 > 0x256c
+cheat "Unlimited ki" toggle fki10 = fkimax10 when nfight >= 10 and fside10 == 0 and fhp10 != 0
+cheat "Unlimited ki" note "Your fighters' ki stays full in battle."
+# Super Saiyan 2 and 3 (runtime/battleforms.cpp, "extra battleforms" below)
+cheat "Super Saiyan 2 and 3" feature
+cheat "Super Saiyan 2 and 3" remember
+cheat "Super Saiyan 2 and 3" note "In battle, your fighters who can turn Super Saiyan can also turn Super Saiyan 2 and 3. Nothing of it is saved."
 # Play Coins: the console's own count (gamecoin.dat, read once as the game starts) and the game's copy of it (u16, the
 # one the Special Move Learning Machine shows and spends from, writing the file back as it does); 300 is a 3DS's most.
 value pcoins = u16 0x6fe560
@@ -2167,6 +2589,31 @@ cheat "Fuse without requirements" note "Any two characters with an EX Fusion can
 # spaceship; heap table 0x773740, 32 slots, made by 0x119f80(heap, memory, size, name)): with 137 rows it was full and
 # the game crashed after Back (GitHub #13). The "heap" line gives that heap an overflow heap (patch 0064).
 # Tested with 137 partners (test\ff_test.bat). Needs games/dispatched.txt (0x3a61c0, 0x3eaf2c, 0x425d88).
+extra skip 0x37a028 0x499828 0x370e50
+# StreetPass (runtime/streetpass.cpp): the game writes its message after each save and reads others' when its StreetPass
+# page opens; this carries them between players, once the player said yes. Needs 2.2.0 (its message is 0x408 bytes).
+extra streetpass
+# The character search (runtime/search.cpp): the update of the pages with a list of characters (made at 0x380688:
+# Character List, Switch Characters, the fusion pages, Special Move Learning, ...). A tab in the look of the list's own
+# Sort: F, or the left stick pressed in; the list narrows with each letter. Needs games/dispatched.txt.
+extra search 0x3802e8
+# The character's number on the card's Profile page (runtime/cardnumber.cpp): the card's two functions that show a
+# character (r1 the character, or its number in the list). Needs games/dispatched.txt (both are in it).
+extra cardnumber 0x3ada5c 0x3ae860
+# Its place in the page (Null_profile, 256x140 around its middle), the card's text "Text_nolist", 220 wide: beside the
+# race's bar (y -57.2, its icon ends at x 46), to the right edge of the text below (x 125). This rule stands after the
+# ones for that text's own place.
+value cardnumber = runtime cardnumber
+uinode zukan_t.bl Text_nolist 95 -59.6 0.8 when cardnumber == 1
+# Sharp character icons (runtime/portraits.cpp): the update of the menu pages (as skip's third). The icons
+# (ui/picture/char_icon_%04u.jtex) are the game's own pictures of its models; the same camera takes them again, large.
+extra portraits 0x370e50
+# Any color (runtime/look.cpp): the update of the maker, the object behind Character Creation and the Changing Room. A
+# bar under the swatches of its color pages (the game's X button, or a click) opens sliders in the swatches' place.
+# "look" is 1 while they are up: the swatches stand aside.
+extra look 0x401374
+value look = runtime look
+uinode charamake05_b.bl List_0 -19 2000 when look == 1
 partners "Solo Freeform Fusion" list 0x3a61c0 0x761f18 5 0x3d1460
 partners "Solo Freeform Fusion" row 0x3eaf2c 0x3d14ac
 partners "Solo Freeform Fusion" pick 0x425d88 0x3d11e4
@@ -2175,7 +2622,11 @@ partners "Solo Freeform Fusion" recruited 0x58fff4 0x6fc1d0 0x2fc 0xc 0xc30 0 16
 partners "Solo Freeform Fusion" character 0x590a70 0xf0ffffff
 partners "Solo Freeform Fusion" other 0x12abf0 0x6fd854 0x578 0x9c82d866
 partners "Solo Freeform Fusion" heap 0x773740 32 0x119f80 0xa000
+# (the game's graphics memory, address and size, read by 0x1603d0 and 0x1602d0: pictures in the overflow heap were black squares, as the "X" of "Fuse?")
+partners "Solo Freeform Fusion" linear 0x6ff088
 partners "Solo Freeform Fusion" level 0x58a1f0
+# Partners other players brought (StreetPass, 0x506dbc of the object at 0x6fd7e4: at most 5) come first in the list.
+partners "Solo Freeform Fusion" met 0x506dbc 0x6fd7e4 5
 partners "Solo Freeform Fusion" moves 0x588cc4 0x588a28 0 0 0
 partners "Solo Freeform Fusion" name 0x587be4
 # (The page's "Skip ahead one day" is the runtime's own: the game looks at the date only as it loads the save
@@ -2186,5 +2637,376 @@ partners "Solo Freeform Fusion" name 0x587be4
 # start-up (0x104ff0) gets its locale index in r1 (the table at 0x56ae08: 1 en_us, 5 de_eu, 6 es_eu, 7 fr_eu, 8 it_eu)
 # and loads that language's text; French, German, Italian and Spanish read their own update RomFS
 # (romfs_update_<suffix>.bin, made by the builder from the player's European 2.2.0 update) and are offered only when
-# that file is there. ("Restore swords" covers their scenes too: its rules above.)
-language 0x104ff0 r1 English=1 French=7/fr German=5/de Italian=8/it Spanish=6/es
+# that file is there. ("Original scenes and signs" covers their scenes too: its rules above.)
+# (The European release has all five itself, each with its own text and font files; its English is 4, en_eu.)
+region USA language 0x104ff0 r1 English=1 French=7/fr German=5/de Italian=8/it Spanish=6/es
+region EUR language 0x104ff0 r1 English=4 French=7 German=5 Italian=8 Spanish=6
+
+# The line "fuseport X is out" and its menu row (runtime/newversion.cpp; the menu can turn it off). The running
+# release is read from version.txt beside this file.
+update RichardJames571/fuseport when mode == 1 and world != 9 and scene == 35 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 and tsky >= 0x003000 and tsky < 0x100000
+# Fast forward (the menu's button for it) without drawing every step (runtime/speedup.cpp): the scene machine, its
+# update, what the main loop's update (0x104774) does after it and before it (function, pointer to its argument), and
+# where a multiplayer game shows
+extra speedup 0x6fd868 0x518b20 0x105810 0x10e1f8 0 0x10a2d8 0 0x10a304 0 0x10d3b0 0 0x1184c4 0x6fef00 0x109c30 0x6fd850 0x6fe838
+# Battle camera fixes (runtime/battlecam.cpp): the battle camera's step, the end of an animation, the step that gives a
+# fighter its new look, the top screen's scene drawing, the camera it is drawn with, the updates a second (30 or 60),
+# the animations' player (a pointer), its "all played", and svcSleepThread
+extra battlecam 0x4f08d0 0x51ea5c 0x4deba4 0x4f6a6c 0x7737d4 0x6fed9c 0x6fbd34 0x594318 0x177df8
+# Super Saiyan 2 and 3 in battle: the fighters, the scenes' update, the moves, a character learns a move, a fighter gets
+# it, a move's row by its id, the effect Super Saiyan gives, the two moves
+extra battleforms 0x6fbd28 0x518b20 0x6fbeec 0x40c83c 0x476198 0x58f0d0 0x12 0x3c3b6ff1 0x84870894
+# Transformations of mods (runtime/modforms.cpp): the scenes' update, the step that gives a fighter its new look
+extra forms 0x518b20 0x4deba4
+# Special Move Trading (values with the battle lobby's; its character, Teachable Characters and move-to-forget pages follow
+# the Character List's and the learning pages' rules above).
+# The move to trade ("tpick", learn02_b + learn_l2_b): the list as on the move-replace page, a little smaller and lower
+# (at 0.68, its heading from y ~92, rows to ~185), the page's line ("Choose a Special Move to trade!") at 0.8 between the
+# name band and the list, the move's Power line and stat bar (learn_l2_b) along the bottom.
+uinode learn02_b.bl List_0 118 31 0.68 when tpick == 1
+uinode learn_l2_b.bl Picture_midasi_back01 0 2000 when tpick == 1
+uinode learn_l2_b.bl Text_help_1 106 61 0.8 when tpick == 1
+# Character Confirmation (163: trade_kakunin_l2_b, 164: trade_kakunin_b): the character's card keeps its title, name band
+# and model; the two players' bands with their moves at 0.68 across it, under the face (y ~95-184), instead of the card's
+# panel of the moves that stay; the page's line ("Trade if it looks good!") above them, Power line (y 192) and stat bar
+# (y 208) below, OK at 0.7 bottom right, Learn. Char. left of the type icon as Sort is on the learning page.
+uitop 0x3fd2e4 trade_kakunin_l2_b.bl 200 120 1
+uitop 0x3fd2e4 trade_kakunin_b.bl 200 120 1
+uihide trade_kakunin_l2_b.bl Null_midasi_back
+uinode trade_kakunin_l2_b.bl Text_help_1 106 61 0.8
+uinode trade_kakunin_l2_b.bl Part_help01 0 -8
+uinode trade_kakunin_l2_b.bl Part_finisher_strength01_help01 0 -17
+uinode trade_kakunin_b.bl Null_0 0 26 0.68
+uinode trade_kakunin_b.bl Part_button_decide01 60.75 31 0.7
+uinode trade_kakunin_b.bl Part_button_shortcut_x01 113 -106 0.75
+uinode zukan_t.bl Null_status 0 2000 when trk == 1
+# (French "Échange Coups Spéciaux", Italian "Scambio Mossa Speciale": the longest headings, their ends lay under Learn. Char.)
+uinode zukan_t.bl Part_midasi01 -20 -9.8 0.9 when trk == 1 and lang == 7 or trk == 1 and lang == 8
+image ui/back_label.png at 35 217.5 27.6 when trk == 1 and smsg == 0 and anote == 0
+# "Trading Complete" (165: midasi02_tb, a band across the screen, loaded for the bottom one): over the card's panel, below
+# the face.
+uitop 0x3fd2e4 midasi02_tb.bl 200 165 0.9 only when trade == 1
+# ("<move> learned!" after the page of who learns it: the dark panel along the bottom, as at the Learning Machine: G2's rules above)
+# Battle Preparations (net_ready_b / _l2_b over the stage's picture, net_stageselect_t): everything of both screens in one
+# picture. The two teams' bands at 0.8 from y 56 to 195, under the page's title; the stage's map at 0.42 in the top right
+# corner (x 337-387, y 9-52, its "Map" heading not drawn) and its name at 0.62 left of it (x 120-330, y ~36-52), both
+# above the bands; the help line ("Waiting for battle to start...") along the bottom beside "Back", as in the rooms. OK stays
+# where it is (the help line is not up then).
+uitop 0x3fd2e4 net_stageselect_t.bl keep
+uinode net_ready_b.bl Null_0 0 -29 0.8
+uinode net_stageselect_t.bl Null_map 112 -96 0.42 when nrdy == 1
+uinode net_stageselect_t.bl Text_midasi00 125 -2000 when nrdy == 1
+uinode net_stageselect_t.bl HorizontalBar_stagename 25 -76 0.62 when nrdy == 1
+uinode net_ready_l2_b.bl HorizontalBar_help01_back01 92 100 0.8
+uinode net_ready_l2_b.bl Picture_mokuteki01_icon02 -262 0
+uinode net_ready_l2_b.bl Text_help01_body -81.5 -2
+# Which team fights (net_team_l2_b's line "Select team!", the lists are Team Edit's): under the heading, as on Stage Select
+uitop 0x3fd2e4 net_team_l2_b.bl 200 120 1
+uihide net_team_l2_b.bl Null_midasi_back
+uinode net_team_l2_b.bl Part_midasi01 0 24
+# StreetPass (the counter's menu, "spm", and its Character List, "spl": the people met) on the top screen alone.
+# 168-171: the menu's four entries, its title line and help line; the list's rows, its line.
+uitop 0x3fd2e4 suretigai_top_b.bl 200 120 1
+uitop 0x3fd2e4 suretigai_top_l2_b.bl 200 120 1
+uitop 0x3fd2e4 suretigai_char_list_b.bl 200 120 1
+uitop 0x3fd2e4 suretigai_char_list_l2_b.bl 200 120 1
+uitop 0x3fd2e4 suretigai_top_t.bl keep
+# G2: the menu: how many were met (suretigai_top_t's List_0, at the bottom left on the 3DS) at 0.8 (x 13-171, y 95-152), left of the player at the counter (x ~195-220) and clear of the box of a question (from y ~171);
+# the entries at 0.72 on the right, the first level with the count's heading; the help line along the bottom beside Back.
+# The bottom screen's own line ("Use StreetPass with nearby players.") is not shown: light letters over the room, and the
+# title, the count's heading and the help line say as much
+uinode suretigai_top_t.bl List_0 -107 15 0.8
+uinode suretigai_top_b.bl List_0 107 21 0.72
+# (under a talk box or a question the entries stand aside)
+uinode suretigai_top_b.bl List_0 107 2000 0.72 when spm == 1 and smsg == 1 or spm == 1 and learnm == 1
+uihide suretigai_top_l2_b.bl Null_midasi_back
+uinode suretigai_top_l2_b.bl Part_midasi01 0 2000
+uinode suretigai_top_l2_b.bl HorizontalBar_help01_back01 98 100 0.8
+uinode suretigai_top_l2_b.bl Picture_mokuteki01_icon02 -262 0
+uinode suretigai_top_l2_b.bl Text_help01_body -81.5 -2
+# (under a talk box or a question, both along the bottom, no help line and no Back button without its word, nor Delete)
+uinode suretigai_top_l2_b.bl HorizontalBar_help01_back01 98 2000 0.8 when spm == 1 and smsg == 1 or spm == 1 and learnm == 1 or spm == 1 and anote == 1
+uinode suretigai_top_b.bl Part_button_back01 0 2000 when spm == 1 and smsg == 1 or spm == 1 and learnm == 1
+uinode suretigai_char_list_b.bl Part_button_back01 0 2000 when spl == 1 and smsg == 1 or spl == 1 and learnm == 1
+uinode suretigai_char_list_b.bl Part_button_shortcut_a01 0 2000 when spl == 1 and smsg == 1 or spl == 1 and learnm == 1
+# ("Registered for StreetPass.", "You have quit StreetPass.": over the whole picture, as on the Multiplayer Room's pages, the menu's
+# rows standing aside; without this the words lay across them)
+uinode suretigai_top_t.bl List_0 -107 2000 0.8 when spm == 1 and anote == 1
+uinode suretigai_top_b.bl List_0 107 2000 0.72 when spm == 1 and anote == 1
+uinode msg_com01_tb.bl Button_0 0 6.67 1.3333 when spm == 1 or spl == 1
+uinode msg_com01_tb.bl Part_cursor02 215 110 when spm == 1 or spl == 1
+uinode msg_com01_tb.bl Window_0 0 0 1.5625 1.5625 when spm == 1 or spl == 1
+uinode msg_com01_tb.bl Picture_msg_com01_kazari02 -146 63 when spm == 1 or spl == 1
+# G2 end
+# The Character List: as Freeform Fusion's "Choose a Fusion Partner" (the card, zukan_t, on the left), but at 0.7:
+# its pages reach x 273, and the names at 0.55 under the character's face start there (x 272-393, y 125-213, five rows at
+# most), so they hide no move's text or level; Delete (X) stays bottom right. Its
+# line ("View StreetPass Characters appearing in battle.") would be over the title, which says as much: not shown
+# (G2: "splk": also while "<name> removed from the list." is up and the list is gone for a moment: the card jumped to full size)
+value splk = 1 when spl == 1 until zres == 0
+uinode zukan_t.bl Null_status -111.5 13 0.7 when splk == 1
+uinode zukan_t.bl Null_finisher02 -111.5 34 0.7 when splk == 1
+uinode zukan_t.bl Part_type_all01 181 -72 0.8 when splk == 1
+uinode suretigai_char_list_b.bl List_0 132.5 49 0.55
+# (while "remove ... from the list?" asks Yes / No there, the names stand aside)
+uinode suretigai_char_list_b.bl List_0 132.5 2000 0.55 when spl == 1 and smenu == 1
+uihide suretigai_char_list_l2_b.bl Null_midasi_back
+uinode suretigai_char_list_l2_b.bl Text_help_1 0 2000
+image ui/back_label.png at 35 217.5 27.6 when spm == 1 and smsg == 0 and learnm == 0 and anote == 0 or spl == 1 and smsg == 0 and learnm == 0 and anote == 0
+# "Received Connection", the networks the Ziku-kan Radar found (value ssid): A, or a click, goes on
+uitop 0x3fd2e4 radar_ssid_t.bl keep
+# Ziku-ku-kan: the field's lines in the middle ("Timespace hole detected!", "Bonus Rank 3 !", "Scout rate up!") run to
+# x ~345, under the round minimap (from x 300): there at 0.8 of their size, centred at x 150
+uitop 0x3fd2e4 adventure_t.bl keep
+# the title's Options, beside the logo (rules "@title" with the pause menu's Options)
+uitop 0x3fd2e4 option_b.bl@title 300 120 0.68 only when world != 9
+uitop 0x3fd2e4 option_l2_b.bl@title 300 120 0.68 only when world != 9
+# (after every other uitop rule, whose numbers count from the first) The QR Code page's top layout, for its help text
+uitop 0x3fd2e4 qrcode_t.bl keep
+# Photo Fusion's menu: its choices (Take Photo ..., x ~270-390) lay over the right-hand character's chest: both characters
+# to the left, clear of them
+uitop 0x3fd2e4 photo04_t.bl keep
+# G5: without the title's two big bursts, as on the other pages: the left character stood on their points
+uihide photo04_t.bl Picture_midasi_back02 Picture_midasi_back03
+# G5: its message box at the screen's left edge (at x 56 its disc was cut off in mid-screen)
+uinode msg_com02_left01_tb.bl PartRoot_0 -65.9 0 when smsg == 1 and scene == 28
+uinode photo04_t.bl Null_model_char01 -155 0
+uinode photo04_t.bl Null_model_char02 73 0
+# G2: StreetPass, "This will reverse the Freeform Fusion. Proceed?": its long title whole; "Freeform Fusion reversed.": over the whole
+# picture, as the notices on the other pages of StreetPass, not across the two cards
+uitop 0x3fd2e4 fusion02_release01_t.bl keep
+uitop 0x3fd2e4 fusion02_release02_t.bl keep
+uinode fusion02_release01_t.bl Part_midasi01 -28 -16.5 0.84
+value fusdone = runtime uitop:fusion02_release02_t.bl
+uinode msg_com01_tb.bl Button_0 0 6.67 1.3333 when fusdone == 1
+uinode msg_com01_tb.bl Part_cursor02 215 110 when fusdone == 1
+uinode msg_com01_tb.bl Window_0 0 0 1.5625 1.5625 when fusdone == 1
+uinode msg_com01_tb.bl Picture_msg_com01_kazari02 -146 63 when fusdone == 1
+# G2 end
+value zkk = u32 0x6fceb0 > 0x34c
+uinode adventure_t.bl Null_info01 -50 0 0.8 when world == 9 and zkk == 1
+# Playing with others (runtime/together.cpp; Esc > Playing together): before anything is sent the player is
+# asked once, as the Local Multiplayer room opens (the title's or the game world's; the game waits meanwhile): for the
+# home network and the internet in one, for the home network alone while no relay is known.
+extra together online when mplocal == 1 or wlocal == 1
+# The same for StreetPass over the internet, once and with a relay known, at its counter ("Register for StreetPass" is an entry of this menu).
+extra together streetpass when spm == 1
+
+# Playing with somebody whose mods or looks differ (runtime/company.cpp): each copy tells the other what it changed;
+# battles and trades use what both have, and all that arrives is checked.
+extra company
+# "Teachable Characters" (Special Move Storage) without the stop at every move (runtime/learners.cpp): the page's
+# question whether a character may learn a move. Needs games/dispatched.txt.
+extra learners 0x3cfd34
+# Training List's card (rules with the page's others, after the Character List's)
+uitop 0x3fd2e4 reward01_t.bl keep
+# Warp's map inside a Timespace Rift: the same places as adv_map_move_t's (rules with the Warp page's), but without the
+# player's arrow. The game parks it above the map there, off the 3DS's screen; the smaller map brought it onto the page
+# (148,8, on the French title). The game makes the map's icons as copies of these nodes, so it is moved for good, not "when".
+uitop 0x3fd2e4 adv_map_move_t.bl@rift keep
+uinode adv_map_move_t.bl@rift Picture_icon_adv_map_player01 0 -1000
+uinode adv_map_move_t.bl@rift Part_adv_map_parts01 63.60 8.60 0.8 when warp == 1
+uinode adv_map_move_t.bl@rift Picture_map_back01 -79.50 -10.75 1.2500 when warp == 1
+uinode adv_map_move_t.bl@rift Null_map_shadow -79.50 -10.75 1.2500 when warp == 1
+uinode adv_map_move_t.bl@rift Null_grid -79.50 -10.75 1.2500 when warp == 1
+
+# G1: the title's Main Menu and the pages of playing together, margins and overlaps (the rules above place the pages)
+# Main Menu: the two copyright lines at 0.8, so that "Back" stands beside its button as on every other page (the lines' left
+# end at x ~82, "Back" to x 63)
+uinode title_t.bl Text_copyright 0 86 0.8 when tmenu == 1
+region USA image ui/back_label.png at 35 217.5 27.6 when tmenu == 1 and smsg == 0
+region EUR image ui/back_label.png at 35 171.5 27.6 when tmenu == 1 and smsg == 0
+# The player cards of the rooms, Select Opponent, Results and the Rematch Menu: without the black frame made for the
+# 3DS's screen edge (at the card's size a black box round it), as the week's ranking above
+value g1card = 1 when mproom == 1 or mplocal == 1 or mptitle == 1 or wroom == 1 or wlocal == 1 or nlsel == 1 or nreq == 1 or nrtry == 1 or nres == 1 or mpmet == 1 or prof2 == 1 or prof3 == 1
+uinode profile_card01_t.bl Window_frame_black 0 2000 when g1card == 1
+uinode profile_card02_t.bl Window_frame_black 0 2000 when g1card == 1
+# Rematch Menu: it has no Back, so its help line runs over the whole width, its "?" under the heading's start
+uinode net_retry_l2_b.bl HorizontalBar_help01_back01 0 100 0.8
+uinode net_retry_l2_b.bl Picture_mokuteki01_icon02 -224 0
+uinode net_retry_l2_b.bl Text_help01_body -43.5 -2
+# Opponent Name / Trading Partners: the corner's white star, whose tip came out between the two bands, not drawn (as in the
+# rooms), and the blue team's name in line with the heading (x 12)
+uihide net_entry_l2_b.bl Picture_midasi_back02 Picture_midasi_back03
+uinode net_entry_b.bl Text_avatarname01 8 -3
+# Battle Preparations: "Fight!" a little to the left, off the red leader's head
+uinode net_ready_b.bl Part_hukidasi_battle01 -42 49
+# Special Move Trading, Character Confirmation: its line starts where the one of the page before does (x 18)
+uinode trade_kakunin_l2_b.bl Text_help_1 118 61 0.8
+# ... and the character whole and small, standing on the blue band (feet y ~95, head y ~32, under the tab): it stood behind
+# both bands, with "P2" on its belt
+uinode zukan_t.bl Model_char 0 -60 0.38 when trk == 1
+# A question on the trade's pages (the box along the bottom, x 56-341, from y ~170): what it would half cover stands aside
+# until it is answered. The move to trade: the page's line, the Power line, the stat bar and Back; the list higher and at 0.62, whole
+# above the box. Character Confirmation ("Saving...", "Now trading..."): the Power line, the stat bar, OK and Back. Who learns the move: Sort, the new move's card, its heading and Back.
+value g1ask = 1 when tpick == 1 and smsg == 1
+value g1conf = 1 when trk == 1 and smsg == 1
+value g1teach = 1 when lsel == 1 and smsg == 1
+uinode learn02_b.bl List_0 112 6 0.62 when g1ask == 1
+uinode learn02_b.bl Part_button_back01 0 2000 when g1ask == 1
+uinode learn_l2_b.bl Text_help_1 106 2000 0.8 when g1ask == 1
+uinode learn_l2_b.bl Part_help01 0 2000 when g1ask == 1
+uinode learn_l2_b.bl Part_finisher_strength01_help01 0 2000 when g1ask == 1
+uinode trade_kakunin_l2_b.bl Part_help01 0 2000 when g1conf == 1
+uinode trade_kakunin_l2_b.bl Part_finisher_strength01_help01 0 2000 when g1conf == 1
+uinode trade_kakunin_b.bl Part_button_decide01 60.75 2000 0.7 when g1conf == 1
+uinode trade_kakunin_b.bl Part_button_back01 0 2000 when g1conf == 1
+uinode learn_char_sel_b.bl Part_waza01 -30 2000 0.7 when g1teach == 1
+uinode learn_char_sel_b.bl Part_button_shortcut_y01 113 -2000 0.75 when g1teach == 1
+uinode learn_char_sel_b.bl Part_button_shortcut_x01 113 -2000 0.75 when g1teach == 1
+uinode learn_char_sel_b.bl button_back01 0 2000 when g1teach == 1
+# Battle, the strip with a line of news ("During opponent's action", battle_info01_t: 440x28, by its place Null_top at 0,-96):
+# with another player it stays up through each turn of theirs, and lay under the type triangle and the radar. There at 0.8,
+# below the gauges and left of the radar (x 0-346, y 36-53).
+# (not while the teams are shown: the mission's line lies there)
+uitop 0x3fd2e4 battle_info01_t.bl keep hide when teamkey == 1 and bhud == 1
+uinode battle_info01_t.bl Null_top -30 -82 when company == 1
+uinode battle_info01_t.bl Part_battle_info_parts01 -30 -82 0.8 when company == 1
+# The skills that come up at the sides ("Skill", "Nice Pass": battle_skill_tb): both lists 25 lower, the right one's heading
+# clear of the "Teams" prompt under the radar (y 57-69)
+# (nor over the teams' lists while they are shown)
+uitop 0x3fd2e4 battle_skill_tb.bl keep hide when teamkey == 1 and bhud == 1
+uinode battle_skill_tb.bl List_player -125 52
+uinode battle_skill_tb.bl List_enemy 125 52
+# Select Opponent: one help line, the white strip's; the pale one over the heading's lower edge said no more than the heading
+uinode net_leaderselect_l2_b.bl Text_help_0 137.5 2000
+# The rooms, Select Opponent and the Rematch Menu, a question box or a notice over them: the help strip stands aside, and
+# under a notice (white text on a see-through dark window) the list too, whose words showed between the notice's own
+uinode net_top_l2_b.bl Part_help01 0 2000 when smsg == 1 or anote == 1
+uinode net_top_local_l2_b.bl Part_help01 0 2000 when smsg == 1 or anote == 1
+uinode net_leaderselect_l2_b.bl Part_help01 0 2000 when smsg == 1 or anote == 1
+uinode net_retry_l2_b.bl Part_help01 0 2000 when smsg == 1 or anote == 1
+uinode net_top_b.bl List_0 115 2000 0.64 when anote == 1
+uinode net_leaderselect_b.bl List_0 115 2000 0.64 when anote == 1
+uinode net_retry_b.bl List_0 115 2000 0.64 when anote == 1
+# Players Met, "You've set <name> to be a favorite...": the same dark window (above), its list aside as well
+uinode profile03_b.bl List_0 113 2000 0.64 when anote == 1
+# Results: the game leaves its heading empty beside the red star; ours, in the headings' look
+image ui/results_title.png at 11 9 150 when nres == 1 and smsg == 0 and anote == 0
+# Team Edit, its lists (also which team fights): 8 to the left, so that the right column (it ended 2.6 from the edge) and its
+# selected frame (cut off at the edge) are whole, and the headings 1 up off the buttons
+uinode team01a_b.bl List_adventure -14 -33
+uinode team01a_b.bl List_network -14 56
+uinode team01a_b.bl Null_0 -14 -35
+uinode team01b_b.bl List_adventure -14 -33
+uinode team01b_b.bl List_network -14 56
+uinode team01b_b.bl Null_0 -14 -35
+# G4: the Learning Machine's own top layout (its rules are with that page; here because "uitop<n>" values count the rules)
+uitop 0x3fd2e4 gasya_t.bl keep
+# G4: the headings' help lines ("Choose your clothing!", "Spend either Energy or Play Coins.": Text_help_1 and _0 of a page's
+# heading) in the letters of the titles (black, white edge) instead of small grey ones that were hard to read on the picture
+# (by the style's file: every layout with that heading has it but the Sub Event card, eventlist01_sub01_t, which keeps its own whole)
+uipatch 0x3fa738 0x430 0x10 Text_help_1@special01_l_d_ruby 0x114 file:special01_l_d_ruby.jtxs
+uipatch 0x3fa738 0x430 0x10 Text_help_1@special01_l_d_ruby 0x118 file:special01_l.jfnt
+uipatch 0x3fa738 0x430 0x10 Text_help_1@special01_l_d_ruby 0x11c file:special01_l_d_ruby_style.jtxs
+uipatch 0x3fa738 0x430 0x10 Text_help_1@special01_l_d_ruby 0x128 0x3f266666
+uipatch 0x3fa738 0x430 0x10 Text_help_1@special01_l_d_ruby 0x12c 0x3f266666
+# G4: a search or a Sort that leaves nobody ("There are no characters to sort."): the lists' own line, in white letters with a
+# dark edge instead of small grey ones (the headings' font has no "ö", "è" ...); on the pages that are empty then in the middle of the picture, on Switch Characters where the row was
+uipatch 0x3fa738 0x430 0x10 Text_nolist@special02_m_ad_ruby 0x114 file:default01_i_ruby.jtxs
+uipatch 0x3fa738 0x430 0x10 Text_nolist@special02_m_ad_ruby 0x11c file:default01_i_ruby_style.jtxs
+uipatch 0x3fa738 0x430 0x10 Text_nolist_0@special02_m_ad_ruby 0x114 file:default01_i_ruby.jtxs
+uipatch 0x3fa738 0x430 0x10 Text_nolist_0@special02_m_ad_ruby 0x11c file:default01_i_ruby_style.jtxs
+uinode learn_char_sel_b.bl Text_nolist -237 -133 1.1
+uinode zukan_b.bl Text_nolist -65 -156 1.7
+uinode fusion01_avatar01_b.bl Text_nolist_0 -7 -121 1.4
+# G4: which move to forget: under a talk box or the question the new move's panel stands aside (it showed through the box) and the
+# list is a little smaller, whole above it (third row to y ~160)
+uinode zukan_t.bl Null_finisher02 -8 2000 0.8 when repl == 1 and smsg == 1 and tpick == 0
+uinode learn02_b.bl List_0 118 10 0.62 when repl == 1 and smsg == 1 and tpick == 0
+# G4: Freeform Fusion: the whole figure (0.6, feet y ~197) between it and the four buttons, which
+# covered it from the chest down
+uinode zukan_t.bl Model_char -109 22 0.6 when sfu == 1
+# G4: the Changing Room, under a question: the character a little smaller and higher (0.8), its feet clear of the box
+uidepth charamake_cos_t.bl Model_char
+uinode charamake_cos_t.bl Null_model_char -25 -25 0.8 when chg == 1 and smenu == 1
+# G4: the fusion pages, "Choose the first person." and the like: the row, half behind the box, Sort and Back without its word stand aside
+uinode zukan_b.bl List_0 106.5 2000 0.6 when charlist == 1 and smsg == 1
+uinode zukan_b.bl button_back01 0 2000 when charlist == 1 and smsg == 1
+uinode zukan_b.bl Part_button_shortcut_set01 0 -2000 when charlist == 1 and smsg == 1
+# (the second person's page is not drawn then, at its uitop rule: with its row moved away the cursor began on First Person, not on a card)
+# G4: a notice over the character's card ("... was forgotten to learn ...!", a recruit, Character Registration): the card, full size, lay
+# under the notice and over the figure: as on Switch Characters
+# (G2: not on the pages that give the card a place of their own: there it jumped as the notice came up)
+uinode zukan_t.bl Null_status -119 8.6 0.64 when world == 9 and zres == 1 and anote == 1 and ngpart == 0 and splk == 0 and charlist == 0 and team == 0 and psel == 0 and lsel == 0
+# (a move learned into an empty place comes flying in below the card, Null_finisher02, which the game moves itself: its words in the
+# card's last line, its own ground aside)
+uinode zukan_t.bl Part_status_finisher02 -30 -40 0.64 when world == 9 and zres == 1 and anote == 1 and ngpart == 0 and splk == 0 and charlist == 0 and team == 0 and psel == 0 and lsel == 0
+uinode zukan_t.bl Window_status01_window01_0 58 2000 when world == 9 and zres == 1 and anote == 1 and ngpart == 0 and splk == 0 and charlist == 0 and team == 0 and psel == 0 and lsel == 0
+uinode zukan_t.bl Picture_status01_kirikae_back02 -108 2000 when world == 9 and zres == 1 and anote == 1 and ngpart == 0 and splk == 0 and charlist == 0 and team == 0 and psel == 0 and lsel == 0
+# (a move learned in another's place: its line in a red panel is a layout of its own, learn_t, built like the card: with it)
+uinode learn_t.bl Null_status -119 8.6 0.64 when world == 9 and zres == 1 and anote == 1 and ngpart == 0 and splk == 0 and charlist == 0 and team == 0 and psel == 0 and lsel == 0
+# G2: the Clothing Shop's Energy Needed and Current Energy (its rules are with the notices')
+uitop 0x3fd2e4 shop_cos_energy_t.bl keep
+uinode shop_cos_energy_t.bl Null_energy 0 2000 when ccos == 1 and anote == 1
+uinode shop_cos_energy_t.bl List_energy01 -134 2000 when ccos == 1 and anote == 1
+# G2: widescreen: the character card (its panel and the panel of the move under it) at the left edge with the name band above it: its red end stood 13
+# short of the edge, the backdrop showing beside it
+uiwide zukan_t.bl Null_status left
+uiwide zukan_t.bl Null_finisher02 left
+# Profile, Players Met with nobody met yet ("No multiplayer battle records recorded."): the words lay across the card's own
+# lines. The notice over the whole picture, as on the multiplayer pages
+uinode msg_com01_tb.bl Button_0 0 6.67 1.3333 when prof1 == 1 and ngpart == 0 or prof2 == 1 and ngpart == 0 or prof3 == 1 and ngpart == 0
+uinode msg_com01_tb.bl Part_cursor02 215 110 when prof1 == 1 and ngpart == 0 or prof2 == 1 and ngpart == 0 or prof3 == 1 and ngpart == 0
+uinode msg_com01_tb.bl Window_0 0 0 1.5625 1.5625 when prof1 == 1 and ngpart == 0 or prof2 == 1 and ngpart == 0 or prof3 == 1 and ngpart == 0
+uinode msg_com01_tb.bl Picture_msg_com01_kazari02 -146 63 when prof1 == 1 and ngpart == 0 or prof2 == 1 and ngpart == 0 or prof3 == 1 and ngpart == 0
+# G3: the round map comes back at once after the pause menu and its pages (its menu object, "qspause"), the shops, Team Edit
+# and the Changing Room. After a talk it waits: the game has its map up for half a second before and in the tunnel into a
+# battle. After the Warp page too: the field is there for half a second before it goes black for the new place
+minimap soon when qspause != 0 or shop == 1 or shopl == 1 or tedit == 1 or teditb == 1 or chg == 1 or chgl == 1 or chgc == 1
+minimap late when warp == 1
+# G1, widescreen. The headings of the rooms and of playing together: at the left edge with their star. (Sorted by their length, the longer ones
+# stayed 13 further in than the short ones, so that the heading jumped from page to page.)
+uiwide net_top_l2_b.bl Part_midasi01 left
+uiwide net_top_local_l2_b.bl Part_midasi01 left
+uiwide net_top_wifi_l2_b.bl Part_midasi01 left
+uiwide net_top_gp_l2_b.bl Part_midasi01 left
+uiwide net_top_gp_info_l2_b.bl Part_midasi01 left
+uiwide net_result_l2_b.bl Part_midasi01 left
+uiwide profile02_l2_b.bl Part_midasi01 left
+uiwide profile03_l2_b.bl Part_midasi01 left
+uiwide net_leaderselect_l2_b.bl Part_midasi01 left
+uiwide net_entry_l2_b.bl Part_midasi01 left
+uiwide net_stageselect_l2_b.bl Part_midasi01 left
+uiwide net_team_l2_b.bl Part_midasi01 left
+uiwide net_ready_l2_b.bl Part_midasi01 left
+uiwide net_retry_l2_b.bl Part_midasi01 left
+uiwide wifi_request_l2_b.bl Part_midasi01 left
+# The player card: the word "Profile" with its star. The other player's card (Players Met, Results, Rematch Menu) begins at the edge: all of it there.
+uiwide profile_card01_t.bl Text_midasi02 left
+uiwide profile_card02_t.bl Null_2d left
+# Opponent Name: each player's band with its name at its own side (the names' black ends came to stand free of the edges), the line with its "?"
+uiwide net_entry_b.bl Part_net_obi_parts01 left
+uiwide net_entry_b.bl Part_net_obi_parts02 right
+# (... and "You" at the band's other end by the other edge: it went along with its band, 25 off its place)
+uiwide net_entry_b.bl Part_net_obi_parts01/HorizontalBar_anata_1 right
+uiwide net_entry_b.bl Part_net_obi_parts02/HorizontalBar_anata_1 left
+uiwide net_entry_l2_b.bl HorizontalBar_help01_back01 left
+# The character's card (Character List, Team Members, the learning and the trade pages): the same, its panel too, which ended with a straight cut
+# before the edge
+uiwide zukan_t.bl Part_midasi01 left
+uiwide zukan_t.bl Null_status left
+uiwide zukan_t.bl Null_finisher02 left
+# Fight Requests: its rows in the middle, whole (the chosen row's right end was moved out alone: the row came apart)
+uiwide wifi_request_b.bl Null_button middle
+# (the game leaves out a piece that ends left of its own screen, so the rounded left end of the black name bands went missing at the wide
+# picture's edge, a hard cut: the bands so much further out that the cut lies outside, their names back by as much)
+value g1wide = runtime wide
+uinode profile_card02_t.bl HorizontalBar_charaname -94.5 -60 when g1wide == 1
+uinode profile_card02_t.bl Null_charaname_pos 14.5 0 when g1wide == 1
+uinode net_entry_b.bl HorizontalBar_avatarname -139.5 0 when g1wide == 1
+uinode net_entry_b.bl Text_avatarname01 17.5 -3 when g1wide == 1
+# (Character Confirmation's stat bar ended 5 short of the wide picture's right edge: a little longer, what is on it as it was)
+uinode trade_kakunin_l2_b.bl HorizontalBar_mokuteki01_back01 40 105 1.05 1 when g1wide == 1
+uinode trade_kakunin_l2_b.bl Part_finisher_strength01 -171.43 -7 0.9524 1 when g1wide == 1
+# Battle Preparations: its heading is the stage picture's
+uiwide net_stageselect_t.bl Part_midasi01 left
+# Stage Select and Battle Preparations: the picture of the stage (400 wide) over the whole width of the wide picture; it left a dark strip at each side
+uitop 0x3fd2e4 net_stageselect_l2_t.bl keep
+uinode net_stageselect_l2_t.bl Picture_stageimage01 0 0 1.07 when g1wide == 1
+uinode net_stageselect_l2_t.bl Picture_stageimage01_in 0 0 1.07 when g1wide == 1
+# G4: the learned move's red panel (its rule is with the notices over a card)
+uitop 0x3fd2e4 learn_t.bl keep
+# G2: Freeform Fusion Reversal, widescreen: the small card a quarter of a point to the right (two pieces of its glow met between two
+# pixels, a thin line in the background's colour through it)
+uinode fusion03_b.bl List_0 38.25 33 0.7 when g1wide == 1

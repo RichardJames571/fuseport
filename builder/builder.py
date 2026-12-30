@@ -4,7 +4,9 @@ Run by FuseportBuilder.exe with the bundled Python (on Linux by FuseportBuilder 
 the AppImage or the system's python3); can also be run by hand:
 
     python builder.py --base <game .3ds/.cci> --update <update .cia> [--out <folder>] [--jobs N]
+        (the US or the European release; the game and its 2.2.0 update from the same one)
     python builder.py --add-languages <the European release's 2.2.0 update .cia>   (French, German, Italian, Spanish)
+    python builder.py --add-japanese <the Japanese game .3ds/.cci/.cia>   (what the US release changed in signs and sounds)
 
 (The bundled Python is the embeddable one: its python312._pth turns on isolated mode, so neither this script's
 folder nor the current one is on sys.path and PYTHON* variables are ignored; this script imports only the standard
@@ -49,6 +51,11 @@ APP_EXE = "fuseport.sh" if LINUX else "fuseport.exe"  # what the player starts (
 # (run as the module tools.recomp.gen, so builder\recomp\tools\__init__.py makes tools a package)
 RECOMP = os.path.join(HERE, "recomp")
 TITLE = "00040000001aa900"  # Dragon Ball Fusions (USA)
+TITLE_EU = "00040000001aaa00"  # the European release: the same game with its own code and all five languages in it
+# the releases the game can be built from: what players call them, and the folder of builder\ with the profile and the
+# hooked functions of each (the European ones are made from the US ones by 3dsrecomp's tools/region/port_profile.py when
+# a release is made: that needs both games, which no player has)
+RELEASES = {TITLE: ("US", ""), TITLE_EU: ("European", "eur")}
 GAME = "dof"
 
 
@@ -201,9 +208,20 @@ def linux_emu_dirs():
 BOOT9_SHA = "7331f7edece3dd33 f2ab4bd0b3a5d607 229fd19212c10b73 4cedcaf78c1a7b98"
 
 
+def is_seeddb(path, size):
+    """A seeddb.bin: how many seeds there are, then 32 bytes for each, of which the last 8 are zero."""
+    if size < 0x30 or size % 0x10:
+        return False
+    with open(path, "rb") as f:
+        head = f.read(0x30)
+    n = int.from_bytes(head[0:4], "little")
+    return 0 < n <= (size - 0x10) // 0x20 and not any(head[4:0x10]) and not any(head[0x28:0x30]) and \
+        head[0x16:0x18] == b"\4\0"  # (the first one's title id, 0004...)
+
+
 def add_key(path):
-    """Keeps a key file the player chose (their own console's boot9.bin, or an aes_keys.txt) in fuseport\\keys for
-    decrypting their dump. Only these two kinds are taken, told apart by their contents, not their names."""
+    """Keeps a key file the player chose (their own console's boot9.bin, an aes_keys.txt or a seeddb.bin) in
+    fuseport\\keys for decrypting their dump. Only these are taken, told apart by their contents, not their names."""
     size = os.path.getsize(path)
     if size in (0x10000, 0x8000):
         with open(path, "rb") as f:  # (the protected half, the second of a whole dump: the same on every 3DS)
@@ -211,11 +229,13 @@ def add_key(path):
         if hashlib.sha256(half).hexdigest() != BOOT9_SHA.replace(" ", ""):
             raise WrongFile(f"{os.path.basename(path)} has the size of a boot9.bin but is not one (or a bad dump of it)")
         name = "boot9.bin"
+    elif is_seeddb(path, size):
+        name = "seeddb.bin"
     else:
         with open(path, "rb") as f:
             head = f.read(1 << 16).decode("utf-8", "replace")
         if not re.search(r"(?im)^\s*(slot0x[0-9a-f]{2}key[xyn]|common\d)\s*=\s*[0-9a-f]{32}", head):
-            raise WrongFile(f"{os.path.basename(path)} is not a boot9.bin (64 KiB) or an aes_keys.txt")
+            raise WrongFile(f"{os.path.basename(path)} is not a boot9.bin (64 KiB), an aes_keys.txt or a seeddb.bin")
         name = "aes_keys.txt"
     os.makedirs(KEYS[0], exist_ok=True)
     dst = os.path.join(KEYS[0], name)
@@ -230,24 +250,250 @@ def extract_dump(path, out, what):
     try:
         run_tool("extract.py", [path, out, "--no-unpack"] + key_args(), quiet=True)  # (its layout dump: not for players)
     except RuntimeError as e:
-        if "seed crypto" in str(e) or "seed given" in str(e) or "not a seeddb" in str(e):
-            # (a digital copy whose content is also locked with a seed, as titles bought before their release are)
-            log_only(f"# {e}")
-            raise RuntimeError(
-                f"the {what} file is still encrypted, with a seed as well as the console's keys "
-                f"({os.path.basename(path)}). Use a decrypted dump (GodMode9: open the file, \"Decrypt file\"), or put "
-                f"your own 3DS's seeddb.bin (GodMode9 can make it) next to the file.") from None
-        if "needs KeyX" not in str(e) and "aes_keys" not in str(e):
-            raise
+        encrypted_error(e, path, what)
+
+
+def encrypted_error(e, path, what):
+    """e, from reading path, said in plain words where it is about the keys of an encrypted file; else e itself."""
+    if "seed crypto" in str(e) or "seed given" in str(e) or "not a seeddb" in str(e):
+        # (a digital copy whose content is also locked with a seed, as titles bought before their release are)
         log_only(f"# {e}")
-        key = "boot9.bin" if "--boot9" in str(e) else "aes_keys.txt"
-        print(f"need-key: {key}", flush=True)  # (FuseportBuilder.exe then offers to choose it)
-        how = ("your own 3DS's boot9.bin (GodMode9 saves it from the [M:] drive)" if key == "boot9.bin" else
-               "an aes_keys.txt with your own 3DS's keys (the one Azahar or Citra use)")
+        print("need-key: seeddb.bin", flush=True)
+        had = "The seeddb.bin there has no seed for this title. " if "--seeddb" in key_args() and "seed crypto" in str(e) \
+            else "What is missing is the seed. " if "seed crypto" in str(e) else "The seed there does not fit it. "
         raise RuntimeError(
-            f"the {what} file is still encrypted ({os.path.basename(path)}). The builder can decrypt it with {how}: "
-            f"choose it, or put it next to the file. Or use a decrypted dump (GodMode9: open the file, \"Decrypt "
-            f"file\").") from None
+            f"the {what} file is still encrypted, with a seed as well as the console's keys "
+            f"({os.path.basename(path)}). " + had + "Choose the seeddb.bin of the 3DS the game is installed on (GodMode9 "
+            "makes it: \"Build support files\", then gm9/out/seeddb.bin on the SD card), or put it next to the "
+            "file. Or use a decrypted dump (GodMode9: open the file, \"Decrypt file\").") from None
+    if "needs KeyX" not in str(e) and "aes_keys" not in str(e):
+        raise e
+    log_only(f"# {e}")
+    key = "boot9.bin" if "--boot9" in str(e) else "aes_keys.txt"
+    print(f"need-key: {key}", flush=True)  # (FuseportBuilder.exe then offers to choose it)
+    how = ("your own 3DS's boot9.bin (GodMode9 saves it from the [M:] drive)" if key == "boot9.bin" else
+           "an aes_keys.txt with your own 3DS's keys (the one Azahar or Citra use)")
+    raise RuntimeError(
+        f"the {what} file is still encrypted ({os.path.basename(path)}). The builder can decrypt it with {how}: "
+        f"choose it, or put it next to the file. Or use a decrypted dump (GodMode9: open the file, \"Decrypt "
+        f"file\").") from None
+
+
+class WrongFile(RuntimeError):
+    """The file the player chose is not the one asked for (not a full disk or a file in use: choosing another helps).
+    which: the launcher's name of that file ("game" or "update"), where it is one of the two."""
+
+    def __init__(self, msg, which=None):
+        super().__init__(msg)
+        self.which = which
+
+
+def identify(path):
+    """(title id, product code) of a 3DS file, from the parts that are readable in an encrypted one too: the NCCH header
+    of a .3ds / .cci, a .cia's TMD (and its content's header, if that is not encrypted). Empty where not known."""
+    def u32(b, o):
+        return int.from_bytes(b[o:o + 4], "little")
+
+    def align(n):
+        return (n + 63) & ~63
+    title = product = ""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(0x200)
+            off = 0
+            if u32(head, 0) == 0x2020:
+                tmd = align(0x2020) + align(u32(head, 8)) + align(u32(head, 12))
+                f.seek(tmd)
+                t = f.read(0x400)
+                kind = int.from_bytes(t[0:4], "big") - 0x10000  # (of its signature, which comes first)
+                if 0 <= kind < 6:
+                    sig = (0x240, 0x140, 0x80)[kind % 3]
+                    title = t[sig + 0x4C:sig + 0x54].hex()
+                off = tmd + align(u32(head, 16))
+            elif head[0x100:0x104] == b"NCSD":
+                off = u32(head, 0x120) * 0x200
+            f.seek(off)
+            nh = f.read(0x200)
+            if nh[0x100:0x104] == b"NCCH":
+                title = title or "%016x" % int.from_bytes(nh[0x118:0x120], "little")
+                product = nh[0x150:0x160].rstrip(b"\0").decode("ascii", "replace")
+    except OSError:
+        pass
+    return title, product
+
+
+def main_title(title):
+    """The game's title id, also from its update's."""
+    return "00040000" + title[8:] if title.startswith("0004000e") else title
+
+
+JAPANESE = ("choose the US or the European game and its 2.2.0 update. (Your Japanese copy is still of use next to it: add it "
+            "under \"Original signs\", in RecompLauncher under Add-ons, for the signs and sounds the other releases changed)")
+
+
+def check_release(game, update):
+    """Refuses files the game cannot be built from, in plain words. game, update: (title id, product code) each, empty
+    where not known (an encrypted file: asked again once it is extracted), update None without one."""
+    for ident, what in ((game, "game"), (update, "update")):
+        if not ident or not ident[0]:
+            continue
+        title, product = ident
+        if re.search(r"-BDLJ$", product):
+            raise WrongFile(f"the {what} file is the Japanese release, which fuseport cannot be built from: " + JAPANESE,
+                            what)
+        if main_title(title) not in RELEASES and what == "update":
+            raise WrongFile("the update file is for another game, not for the US or the European Dragon Ball Fusions (its "
+                            f"title is {title.upper()}): choose the 2.2.0 update (.cia) of your game. If it is the Japanese "
+                            "one: " + JAPANESE, what)
+        if main_title(title) not in RELEASES:
+            raise WrongFile(f"the {what} file is not the US or the European release of Dragon Ball Fusions (its title is "
+                            f"{title.upper()}). If it is the Japanese one: " + JAPANESE, what)
+    if game and update and game[0] and update[0] and main_title(game[0]) != main_title(update[0]):
+        g, u = (RELEASES[main_title(t[0])][0] for t in (game, update))
+        raise WrongFile(f"the game is the {g} release and the update the {u} one: choose the {g} release's 2.2.0 update "
+                        "(.cia)" + ("" if g == "European" else ". (The European update adds languages to a US game: "
+                                    "add it under \"Languages\", in RecompLauncher under Add-ons)"), "update")
+
+
+def look(path, what):
+    """(kind, offset of its NCCH, the NCCH header) of a 3DS file, from its headers alone: kind "cia", "ncsd" or
+    "ncch". Refuses what is not a 3DS file, or a cut off one. The header is None where a CIA's content is encrypted."""
+    def u32(b, o):
+        return int.from_bytes(b[o:o + 4], "little")
+
+    def align(n):
+        return (n + 63) & ~63
+    name = os.path.basename(path)
+    choose = "the 2.2.0 update (.cia)" if what == "update" else "the game (.3ds or .cci)"
+    cut = WrongFile(f"the {what} file ({name}) is not whole (it is cut off or damaged): copy it again from your SD card, "
+                    "or dump it again", what)
+    size = os.path.getsize(path)
+    with open(path, "rb") as f:
+        head = f.read(0x200)
+        if u32(head, 0) == 0x2020:
+            kind = "cia"
+            tmd = align(0x2020) + align(u32(head, 8)) + align(u32(head, 12))
+            off = tmd + align(u32(head, 16))
+            f.seek(tmd)
+            t = f.read(0x240 + 0xC4 + 64 * 36 + 0x30)  # (the longest signature comes first)
+            sig = {0: 0x240, 1: 0x140, 2: 0x80}.get((int.from_bytes(t[0:4], "big") - 0x10000) % 3)
+            # (the first content's size, from the TMD: that is the program, which is all that is read)
+            need = off + int.from_bytes(t[sig + 0xC4 + 64 * 36 + 8:][:8], "big")
+            if len(t) < sig + 0xC4 + 64 * 36 + 0x10 or size < max(need, off + 0x200):
+                raise cut
+        elif head[0x100:0x104] == b"NCSD":
+            kind = "ncsd"
+            off = u32(head, 0x120) * 0x200
+            if size < off + max(u32(head, 0x124) * 0x200, 0x200):
+                raise cut
+        elif head[0x100:0x104] == b"NCCH":
+            kind, off = "ncch", 0
+        elif head[:4] == b"Z3DS":  # (.zcci, .zcia, .zcxi: an emulator's own compressed form)
+            raise WrongFile(f"the {what} file ({name}) is compressed, which the builder cannot read: decompress it first, with "
+                            f"the emulator that compressed it (Azahar can), then choose {choose}", what)
+        else:
+            raise WrongFile(f"the {what} file ({name}) is not a 3DS file: choose {choose}. If it is inside a .zip, .rar "
+                            "or .7z, unpack it first", what)
+        f.seek(off)
+        nh = f.read(0x200)
+    if nh[0x100:0x104] != b"NCCH":
+        if kind == "cia":
+            return kind, off, None
+        raise cut
+    if size < off + u32(nh, 0x104) * 0x200:
+        raise cut
+    return kind, off, nh
+
+
+def exheader_start(path, what, kind, off, nh):
+    """The first bytes of a file's extended header, decrypted if it has to be: an encrypted file that cannot be read is
+    said now. None where nothing can be told (left to the extraction)."""
+    if nh is not None and nh[0x18F] & 4:  # (NoCrypto)
+        with open(path, "rb") as f:
+            f.seek(off + 0x200)
+            return f.read(0x20)
+    old_path = list(sys.path)
+    sys.path[:0] = [os.path.join(RECOMP, "tools")]
+    try:
+        import ctrcrypto
+        found = ctrcrypto.find_key_files(os.path.dirname(os.path.abspath(path)))  # (as extract.py looks for them)
+        args = key_args()
+        given = dict(zip(args[::2], args[1::2]))
+        keys = ctrcrypto.Keys(*(given.get(flag) or found.get(n) for flag, n in
+                                (("--boot9", "boot9.bin"), ("--keys", "aes_keys.txt"), ("--seeddb", "seeddb.bin"))))
+        with open(path, "rb") as f:
+            if kind == "cia":
+                src = ctrcrypto.open_cia(f, keys)
+                nh = src.read(0x200)
+                if nh[0x100:0x104] != b"NCCH":
+                    raise WrongFile(f"the {what} file ({os.path.basename(path)}) could not be decrypted: the keys do not "
+                                    "fit it, or the file is damaged", what)
+            else:
+                src = ctrcrypto.FileSlice(f, off, int.from_bytes(nh[0x104:0x108], "little") * 0x200)
+            if not nh[0x18F] & 4:
+                src = ctrcrypto.NcchContent(src, keys)
+            src.seek(0x200)
+            return src.read(0x20)
+    except SystemExit as e:  # (ctrcrypto's answer for a missing key: sys.exit('message'))
+        encrypted_error(RuntimeError(f"extract.py: {e.code}"), path, what)
+    except (RuntimeError, OSError):
+        raise
+    except Exception as e:  # (anything unforeseen is not a reason to refuse here: the extraction has the last word)
+        log_only(f"# the {what} file was not checked further: {type(e).__name__}: {e}")
+        return None
+    finally:
+        sys.path[:] = old_path
+
+
+def check_files(base, update, readable=True):
+    """The game and update files, looked at before anything is unpacked or changed (a moment: headers only). Raises with
+    what is wrong and what to do. readable=False: encrypted files are not tried with the keys."""
+    files = [(p, what) for p, what in ((base, "game"), (update, "update")) if p]
+    for p, what in files:
+        if not os.path.isfile(p):
+            raise WrongFile(f"the {what} file is not there: {p}. Choose it again (was it moved, or its drive unplugged?)",
+                            what)
+    if base and update and os.path.samefile(base, update):
+        raise WrongFile("the same file was chosen as the game and as the update: choose the .3ds / .cci as the game "
+                        "and its 2.2.0 update .cia as the update", "update")
+    looked = {what: look(p, what) for p, what in files}
+    ids = {what: identify(p) for p, what in files}
+    check_release(ids.get("game"), ids.get("update"))
+    game, upd = (ids.get(w, ("", ""))[0] for w in ("game", "update"))
+    if game.startswith("0004000e"):
+        if upd.startswith("00040000"):
+            raise WrongFile("the game and the update were swapped: choose the .3ds / .cci first, then the update .cia",
+                            "game")
+        raise WrongFile("the game file is the 2.2.0 update, not the game: choose the .3ds / .cci as the game", "game")
+    if upd.startswith("00040000"):
+        raise WrongFile("the update file is the game itself, not its 2.2.0 update: choose the 2.2.0 update (.cia) as the "
+                        "update (or leave it out, if your game file has 2.2.0 in it)", "update")
+    if readable:
+        for p, what in files:
+            ex = exheader_start(p, what, *looked[what])
+            # (the European update's version, told from its code's size as after the extraction: check_eu_version)
+            if ex and what == "update" and upd == EU_UPDATE and int.from_bytes(ex[0x18:0x1C], "little") != EU_TEXT_SIZE:
+                raise WrongFile("that is another version of the European update: the 2.2.0 one (v1040) is needed",
+                                "update")
+
+
+TITLE_NOW = [None]  # (the release of the game file given, when it is known: set by main())
+
+
+def title_now(out):
+    """The release fuseport\\ is, or is about to be, built from: its saves and textures are in folders of that name."""
+    if TITLE_NOW[0]:
+        return TITLE_NOW[0]
+    try:
+        t = title_of(os.path.join(out, "games", GAME, "exheader.bin"))
+    except OSError:
+        return TITLE
+    return t if t in RELEASES else TITLE
+
+
+def own_file(title, name):
+    """A file of builder\\ that each release has its own of (profile.txt, dispatched.txt)."""
+    return os.path.join(HERE, RELEASES[title][1], name)
 
 
 def title_of(exheader):
@@ -264,6 +510,17 @@ def extracted(game_dir):
 def file_id(path):
     st = os.stat(path)
     return [os.path.normcase(path), st.st_size, int(st.st_mtime)]
+
+
+def product_of(d):
+    return (read_json(os.path.join(d, "info.json")) or {}).get("product_code", "")
+
+
+def check_eu_version(title, d):
+    """The European profile is for the 2.2.0 code: another version's (extracted in d) is refused."""
+    text = ((read_json(os.path.join(d, "info.json")) or {}).get("text") or {}).get("size")
+    if title == TITLE_EU and text != EU_TEXT_SIZE:
+        raise WrongFile("that is another version of the European update: the 2.2.0 one (v1040) is needed", "update")
 
 
 def program_id(d):
@@ -327,6 +584,7 @@ def extract(base, update, game_dir, work):
     if update and os.path.samefile(base, update):
         raise RuntimeError("the same file was chosen as the game and as the update: choose the .3ds / .cci as the game "
                            "and its 2.2.0 update .cia as the update")
+    check_release(identify(base), update and identify(update))  # (a moment, before the long reading)
     upd = os.path.join(work, "update")
     bas = os.path.join(work, "base")
     for d in (upd, bas):
@@ -347,12 +605,11 @@ def extract(base, update, game_dir, work):
     update_is_game = "the game file is the 2.2.0 update, not the game: choose the .3ds / .cci as the game"
     if pb.startswith("0004000e"):
         raise RuntimeError(update_is_game)
-    for d, what in ((upd, "update"), (bas, "game")):
-        t = title_of(os.path.join(d, "exheader.bin"))
-        if what == "game" and t == "0004000e001aa900":
-            raise RuntimeError(update_is_game)
-        if t not in (TITLE, "0004000e001aa900"):
-            raise RuntimeError(f"the {what} is not Dragon Ball Fusions (USA): title {t}")
+    ids = [(title_of(os.path.join(d, "exheader.bin")), product_of(d)) for d in (bas, upd)]
+    if ids[0][0].startswith("0004000e"):
+        raise RuntimeError(update_is_game)
+    check_release(*ids)
+    check_eu_version(ids[0][0], upd)
     if not os.path.exists(os.path.join(bas, "romfs.bin")):
         raise RuntimeError("the game file has no RomFS (is it the update?)")
     log_only(f"# dump: game {os.path.getsize(base) // 1000000} MB (program {pb or '?'}), update "
@@ -437,14 +694,21 @@ def probe(path):
     return "merged" if "DOF_patch.cpk" in names else "base"
 
 
+def release_name(ident):
+    title, product = ident
+    if product.endswith("-BDLJ"):
+        return "Japanese"
+    t = main_title(title)
+    return RELEASES[t][0] if t in RELEASES else "other"
+
+
 def extract_merged(base, bas, game_dir, stamp):
     """A game file with the 2.2.0 update already in it (its code and its RomFS with the update's DOF_patch.cpk next
     to DOF.cpk), given without a separate update: the game's own files stand in for both. The game reads the update's
     archive as a RomFS of its own and looks DOF_patch.cpk up by name, so the same image serves as both (a hard link,
     no second copy)."""
     t = title_of(os.path.join(bas, "exheader.bin"))
-    if t != TITLE:
-        raise RuntimeError(f"the game is not Dragon Ball Fusions (USA): title {t}")
+    check_release((t, product_of(bas)), None)
     romfs = os.path.join(bas, "romfs.bin")
     if not os.path.exists(romfs):
         raise RuntimeError("the game file has no RomFS (is it the update? choose the .3ds / .cci as the game)")
@@ -453,6 +717,7 @@ def extract_merged(base, bas, game_dir, stamp):
     if "DOF_patch.cpk" not in names:
         shutil.rmtree(bas, ignore_errors=True)  # (the ~1 GB extraction is no use without the update)
         raise RuntimeError("this game file is version 1.0 (no 2.2.0 update in it): also choose its 2.2.0 update (.cia)")
+    check_eu_version(t, bas)
     os.makedirs(game_dir, exist_ok=True)
     for name in ("code.bin", "romfs_update.bin"):
         try:
@@ -500,7 +765,8 @@ def same_dump(work, base, update):
 
 def translate(game_dir, gen_dir):
     stamp = os.path.join(gen_dir, "builder.json")
-    want = {"code": sha256(os.path.join(game_dir, "code.bin")), "dispatched": sha256(os.path.join(HERE, "dispatched.txt")),
+    dispatched = own_file(title_of(os.path.join(game_dir, "exheader.bin")), "dispatched.txt")
+    want = {"code": sha256(os.path.join(game_dir, "code.bin")), "dispatched": sha256(dispatched),
             "recomp": sha256(os.path.join(RECOMP, "tools", "recomp", "gen.py"))}
     try:
         with open(stamp) as f:
@@ -514,7 +780,7 @@ def translate(game_dir, gen_dir):
         pass
     # (not emptied first: gen.py rewrites only the files whose text changed and removes the ones no longer made, so
     # the compile step redoes only what changed)
-    run_tool("tools.recomp.gen", [game_dir, gen_dir, "--dispatched", os.path.join(HERE, "dispatched.txt")], module=True)
+    run_tool("tools.recomp.gen", [game_dir, gen_dir, "--dispatched", dispatched], module=True)
     with open(stamp, "w") as f:
         json.dump(want, f)
 
@@ -678,7 +944,25 @@ def link(cc, objs, dll, work):
 
 def assemble(out, game_dir):
     # the edition's own files: its profile (one screen, HUD, 60 fps rules), button prompts for other controllers
-    shutil.copy(os.path.join(HERE, "profile.txt"), os.path.join(game_dir, "profile.txt"))
+    title = title_of(os.path.join(game_dir, "exheader.bin"))
+    shutil.copy(own_file(title, "profile.txt"), os.path.join(game_dir, "profile.txt"))
+    # (recomplauncher.json: which release's settings and saves are the ones in use)
+    mark = os.path.join(game_dir, "european.txt")
+    if title == TITLE_EU:
+        with open(mark, "w", encoding="utf-8") as f:
+            f.write("The game here is the European release.\n")
+        # (a pack added before its game file could be read, or while the US release was built here: packs fit both)
+        us, eu = pack_dir(out, TITLE), pack_dir(out, TITLE_EU)
+        if os.path.isdir(us) and not os.path.exists(eu):
+            retry(os.rename, us, eu)
+    elif os.path.exists(mark):
+        os.remove(mark)
+        us, eu = pack_dir(out, TITLE), pack_dir(out, TITLE_EU)
+        if os.path.isdir(eu) and not os.path.exists(us):
+            retry(os.rename, eu, us)
+    # this release's version, for the game's "a newer version is out" line (a build without one never asks)
+    if os.path.isfile(os.path.join(RELEASE, "version.txt")):
+        shutil.copy(os.path.join(RELEASE, "version.txt"), os.path.join(game_dir, "version.txt"))
     # the kinds of draws the game is known to make, so that the first start prepares them ahead (numbers only)
     shutil.copy(os.path.join(HERE, "pipelines.bin"), os.path.join(game_dir, "pipelines.bin"))
     g = os.path.join(game_dir, "glyphs")
@@ -705,7 +989,7 @@ def assemble(out, game_dir):
     if LINUX:
         linux_launchers(out)
     # this edition's defaults for a new player (the settings menu changes them; a player's own settings stay)
-    settings = os.path.join(out, "save", TITLE, "settings.ini")
+    settings = os.path.join(out, "save", title, "settings.ini")
     if not os.path.exists(settings):
         os.makedirs(os.path.dirname(settings), exist_ok=True)
         with open(settings, "w", encoding="utf-8") as f:
@@ -972,12 +1256,8 @@ def self_update():
 PACK_TITLE = TITLE.upper()  # (packs are made for Azahar, whose folders use the upper case title id)
 
 
-def pack_dir(out):
-    return os.path.join(out, "textures", PACK_TITLE)
-
-
-class WrongFile(RuntimeError):
-    """The file the player chose is not the one asked for (not a full disk or a file in use: choosing another helps)."""
+def pack_dir(out, title=None):
+    return os.path.join(out, "textures", (title or title_now(out)).upper())
 
 
 WRONG = 2  # (exit code of the extras below for a WrongFile, 1 for anything else that went wrong)
@@ -1213,7 +1493,7 @@ def add_pack(src, out):
         return WRONG if isinstance(e, WrongFile) else 1
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    say("Texture pack added: turn it on or off in the game's settings (Graphics, or F4).")
+    say("Texture pack added: turn it on or off in the game's settings (Esc, Picture, or F4).")
     return pack_status(out)
 
 
@@ -1221,8 +1501,13 @@ SAVE_FILES = ("character.jprm", "game.jprm", "network.jprm", "system.jprm")
 SAVE_FORMAT = struct.pack("<4I", 0x40000, 1, 4, 1)  # (what the game asks for when it formats its save)
 
 
-def find_saves():
-    """The emulators' save folders for this game on this PC (Azahar, Citra, Lime3DS), one per line."""
+def other_title(title):
+    return next(t for t in RELEASES if t != title)
+
+
+def find_saves(out):
+    """The emulators' save folders for this game on this PC (Azahar, Citra, Lime3DS), one per line: this release's
+    first, then the other's (the two write the same save)."""
     roots = []
     for env in ("APPDATA", "LOCALAPPDATA"):
         base = os.environ.get(env)
@@ -1231,20 +1516,30 @@ def find_saves():
     home = os.path.expanduser("~")
     roots += [os.path.join(home, p) for p in (".local/share/azahar-emu", ".local/share/citra-emu", "Documents/Azahar")]
     roots += linux_emu_dirs()  # (Flatpak installs on Linux)
-    found = []
+    title = title_now(out)
+    found = {title: [], other_title(title): []}
     for r in roots:
-        for d in glob.glob(os.path.join(glob.escape(r), "**", "title", "00040000", TITLE[8:], "data", "*"), recursive=True):
-            if os.path.isdir(d) and any(os.path.exists(os.path.join(d, n)) for n in SAVE_FILES):
-                found.append(d)
+        for d in glob.glob(os.path.join(glob.escape(r), "**", "title", "00040000", "*", "data", "*"), recursive=True):
+            t = "00040000" + os.path.basename(os.path.dirname(os.path.dirname(d))).lower()
+            if t in found and os.path.isdir(d) and any(os.path.exists(os.path.join(d, n)) for n in SAVE_FILES):
+                found[t].append(d)
+    # (played here before with the other release: its save stayed in its own folder)
+    d = os.path.join(out, "save", other_title(title), "savedata")
+    found = found[title] + found[other_title(title)] + ([d] if saves_in(d) else [])
     for d in found:
         print(d)
     return 0 if found else 1
 
 
-def emulator_save(d):
+def emulator_save(d, title=TITLE):
     """The game's newest save under an emulator's folder (Azahar's own, its sdmc, or any folder on the way down to the
-    save), or None: that folder is far easier to choose than the save's own, nine levels down."""
-    down = ["sdmc", "Nintendo 3DS", "*", "*", "title", "00040000", TITLE[8:], "data", "*"]
+    save), or None: that folder is far easier to choose than the save's own, nine levels down. Of the release title, or
+    of the other one if that has none (the two write the same save)."""
+    return newest_save(d, title) or newest_save(d, other_title(title))
+
+
+def newest_save(d, title):
+    down = ["sdmc", "Nintendo 3DS", "*", "*", "title", "00040000", title[8:], "data", "*"]
     ways = [down[i:] for i in range(len(down))] + [["*"] + down, ["*", "*"] + down]
     found = {p for w in ways for p in glob.glob(os.path.join(glob.escape(d), *w))
              if any(os.path.isfile(os.path.join(p, n)) for n in SAVE_FILES)}
@@ -1256,7 +1551,7 @@ def saves_in(d):
     return [n for n in os.listdir(d) if n.lower().endswith(".jprm")] if os.path.isdir(d) else []
 
 
-def save_in(src):
+def save_in(src, title=TITLE):
     """The save the player's pick stands for: its folder and its .jprm files (none: no save there)."""
     src = os.path.abspath(src)
     if os.path.isfile(src):
@@ -1269,18 +1564,19 @@ def save_in(src):
                 continue
             if has:
                 return os.path.join(src, sub), saves_in(os.path.join(src, sub))
-        src = emulator_save(src) or src
+        src = emulator_save(src, title) or src
     return src, saves_in(src)
 
 
 def import_save(src, out):
     """Copies a save (a folder holding the game's .jprm files, as an emulator keeps it) into fuseport's save folder;
     the save that was there is copied aside first."""
-    src, files = save_in(src)
+    title = title_now(out)
+    src, files = save_in(src, title)
     if not files:
         say("No save there: choose the folder that holds the game's .jprm files, or your emulator's own folder.")
         return WRONG
-    root = os.path.join(out, "save", TITLE)
+    root = os.path.join(out, "save", title)
     dst = os.path.join(root, "savedata")
     if os.path.isdir(dst) and os.path.samefile(src, dst):
         say("That is fuseport's own save folder: nothing to import.")
@@ -1366,6 +1662,9 @@ def languages_current(game_dir):
 def make_languages(game_dir):
     """The language files, made (again) if the EU update's RomFS is there and they are missing or out of date. Never
     fails: if they cannot be made, they are taken away (the game is then English only) and False is returned."""
+    if in_game_languages(game_dir):  # (the European release has all five itself; what a US build added is no use to it)
+        drop_languages(game_dir, keep_eu=False)
+        return True
     if not os.path.isfile(os.path.join(game_dir, EU_ROMFS)):
         return True
     if languages_current(game_dir):
@@ -1389,9 +1688,20 @@ def make_languages(game_dir):
         return False
 
 
+def in_game_languages(game_dir):
+    """Whether the game has every language itself: the European release."""
+    try:
+        return title_of(os.path.join(game_dir, "exheader.bin")) == TITLE_EU
+    except OSError:
+        return False
+
+
 def languages_status(out):
     """Exit 0 and the languages there besides English, if they are all there and current."""
     game_dir = os.path.join(out, "games", GAME)
+    if in_game_languages(game_dir):
+        say("English, " + ", ".join(n for _, n in LANG_NAMES) + ": all in your European copy")
+        return 0
     if not os.path.isfile(os.path.join(game_dir, EU_ROMFS)) or not languages_current(game_dir):
         say("English only")
         return 1
@@ -1442,6 +1752,10 @@ def add_languages(path, out, read=False):
     try:
         if not extracted(game_dir):
             raise RuntimeError("build the game first (the languages are added to a built game)")
+        if in_game_languages(game_dir):
+            say("Nothing to add: your European copy has all five languages in it. Choose one in the game's settings "
+                "(Esc, Game).")
+            return 0
         if not read:
             read_eu_update(path, out)
         came_from = picked_id(path)
@@ -1457,15 +1771,128 @@ def add_languages(path, out, read=False):
         return languages_failed(e)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    say("Languages added: choose one in the game's settings (Esc, Language; from the next start).")
+    say("Languages added: choose one in the game's settings (Esc, Game; from the next start).")
     return languages_status(out)
+
+
+# --- what the US release changed (the game's setting "Original scenes and signs"), from the player's Japanese copy -------
+# Most of the originals are still in the US game's own files. These few are not: two textures inside other files (found
+# by their SHA-256, wherever they lie in there) and four whole files. The game's folder "originals" holds only them.
+JP_PRODUCT = "CTR-P-BDLJ"
+JP_FROM = "from.json"  # (the picked_id of the copy they came from)
+ORIGINALS = (  # (name there, the file of the game it is in, SHA-256, whether it is that whole file)
+    ("satan_city_banner.jimg", "adventure/field/stgb/dis_stgb_a_d_e.jmdl",
+     "8a788dd44769c155 46a562e2d398377b a052ab2b574e6404 40c9c2f0fe34f921", False),
+    ("satan_city_signs.jimg", "pac/cap_wkb0p.jarc",
+     "3d368c4fa285f107 c4d5faa234c9af7b 4ad7b2878742597e 58c1c89f0184a21d", False),
+    ("stage_back_stgbb.jtex", "ui/picture/stage_back_stgbb.jtex",
+     "d3f6f94c8bf01d7c bea297599976fd1e a331481c36e984ff 5d06ee812dad5efe", True),
+    ("spc_at_0020.acb", "sound/spc/spc_at_0020.acb",
+     "22a890efc7673434 8c356e512c4a0411 6d9381dd0990bbb3 b1df60732d2b2b0c", True),
+    ("spc_at_0250.acb", "sound/spc/spc_at_0250.acb",
+     "cbb2240aa64dea01 70e75a598e5fe073 6b6c1667b7e14548 0ee0d32c01f9e566", True),
+    ("spc_at_0270.acb", "sound/spc/spc_at_0270.acb",
+     "3606efa724c2dacc 3c499ee94be7e33a 450e78f78126db51 19e3559ab236ab7e", True),
+)
+
+
+def originals_dir(out):
+    return os.path.join(out, "games", GAME, "originals")
+
+
+def originals_there(out):
+    d = originals_dir(out)
+    return all(os.path.isfile(os.path.join(d, n)) and sha256(os.path.join(d, n)) == h.replace(" ", "")
+               for n, _, h, _ in ORIGINALS)
+
+
+def japanese_status(out):
+    """Exit 0 if the files from a Japanese copy are there and whole."""
+    there = originals_there(out)
+    say("Added from your Japanese copy" if there else "Not added")
+    return 0 if there else 1
+
+
+def pull_originals(romfs, dst):
+    """The files above, read out of the Japanese game's RomFS into the folder dst. Nothing else is kept of it."""
+    L = languages_module()
+
+    class Game(L.Cpk):
+        def __init__(self, f):
+            self.f = f
+            at = [o for n, o, _ in L.romfs_files(f) if n == "DOF.cpk"]
+            if not at:
+                raise WrongFile("the Japanese game's files (DOF.cpk) are not in it: choose the game itself, not its update")
+            self.base = at[0]
+            _, _, head = self.table(0, b"CPK ")
+            _, _, self.toc = self.table(head[0]["TocOffset"], b"TOC ")
+            c, t = head[0].get("ContentOffset", 0), head[0]["TocOffset"]
+            self.data_base = min(c, t) if c else t
+
+    with open(romfs, "rb") as f:
+        g = Game(f)
+        rows = {g.path(r): r for r in g.toc}
+        for name, path, want, whole in ORIGINALS:
+            want = want.replace(" ", "")
+            data = L.plain(g, rows[path]) if path in rows else b""
+            if not whole:  # (a texture block: "jIMG", its size)
+                at = data.find(b"jIMG")
+                while at >= 0:
+                    n = int.from_bytes(data[at + 4:at + 8], "little")
+                    if 0x80 < n <= len(data) - at and hashlib.sha256(data[at:at + n]).hexdigest() == want:
+                        data = data[at:at + n]
+                        break
+                    at = data.find(b"jIMG", at + 4)
+                else:
+                    data = b""
+            if hashlib.sha256(data).hexdigest() != want:
+                raise WrongFile(f"{name} in that Japanese copy is not as expected: a changed or damaged dump?")
+            with open(os.path.join(dst, name), "wb") as o:
+                o.write(data)
+
+
+def add_japanese(path, out):
+    """Takes the files above from the player's own Japanese copy (.3ds, .cci or .cia; encrypted ones as the game's own
+    dump). It needs no built game, and what was there before stays until the new files are whole."""
+    work = os.path.join(out, "build", "japanese")
+    try:
+        if not os.path.isfile(path):
+            raise RuntimeError(f"not found: {path}")
+        say("Reading the Japanese copy (about a minute)...")
+        shutil.rmtree(work, ignore_errors=True)
+        extract_dump(os.path.abspath(path), work, "Japanese game")
+        info = read_json(os.path.join(work, "info.json")) or {}
+        product, pid = info.get("product_code", ""), info.get("ncch_program_id", "")
+        if pid.startswith("0004000e"):
+            raise WrongFile("that is an update: choose the Japanese game itself (.3ds, .cci or .cia)")
+        if product != JP_PRODUCT:
+            raise WrongFile("that is not the Japanese release of Dragon Ball Fusions "
+                            f"(its product code is {product or 'unknown'}, the Japanese game's is {JP_PRODUCT})")
+        if not os.path.isfile(os.path.join(work, "romfs.bin")):
+            raise WrongFile("the Japanese copy has no RomFS")
+        new = os.path.join(work, "originals")
+        os.makedirs(new)
+        pull_originals(os.path.join(work, "romfs.bin"), new)
+        write_json(os.path.join(new, JP_FROM), picked_id(path))
+        os.makedirs(os.path.dirname(originals_dir(out)), exist_ok=True)
+        put(new, originals_dir(out))
+    except Exception as e:
+        say(f"The Japanese copy was not added: a file is in use ({e.filename}): close fuseport if it is running"
+            if isinstance(e, PermissionError) else f"The Japanese copy was not added: {e or type(e).__name__}")
+        import traceback
+        log_only("# " + traceback.format_exc().replace("\n", "\n# "))
+        return WRONG if isinstance(e, WrongFile) else 1
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    say("Added from your Japanese copy: the game uses it from its next start (Original scenes and signs, on by default).")
+    return 0
 
 
 # --- the same extras in RecompLauncher's Easy Setup (recomplauncher.json) --------------------------------------------
 # The launcher passes what the player picked in these variables and leaves out what they didn't. It runs this step
 # again after every update, with the same picks: what was added before is left alone then.
-EXTRAS = {"boot9": "FUSEPORT_BOOT9", "aeskeys": "FUSEPORT_AESKEYS", "languages": "FUSEPORT_LANGUAGES",
-          "textures": "FUSEPORT_TEXTURES", "save": "FUSEPORT_SAVE"}  # (input id -> variable)
+EXTRAS = {"boot9": "FUSEPORT_BOOT9", "aeskeys": "FUSEPORT_AESKEYS", "seeddb": "FUSEPORT_SEEDDB", "languages": "FUSEPORT_LANGUAGES",
+          "japanese": "FUSEPORT_JAPANESE", "textures": "FUSEPORT_TEXTURES", "save": "FUSEPORT_SAVE"}  # (input id -> variable)
 
 
 def refuse(name, code):
@@ -1478,7 +1905,7 @@ def refuse(name, code):
 
 
 def save_imported(out):
-    return os.path.join(out, "save", TITLE, "imported.json")  # (what every save brought over is known by)
+    return os.path.join(out, "save", title_now(out), "imported.json")  # (what every save brought over is known by)
 
 
 def import_save_once(src, out):
@@ -1487,12 +1914,12 @@ def import_save_once(src, out):
     on in the emulator nor moving its folder brings it again. (Again on purpose: the builder's own save page.)"""
     marker = save_imported(out)
     done = read_json(marker)
-    have = saves_in(os.path.join(out, "save", TITLE, "savedata"))
+    have = saves_in(os.path.join(out, "save", title_now(out), "savedata"))
     if have and os.path.exists(marker) and not isinstance(done, list):
         say("Which saves were brought over before can't be read: the one here is kept.")
         return 0
     done = done if isinstance(done, list) else []
-    d, files = save_in(src)
+    d, files = save_in(src, title_now(out))
     known = {place_id(src), place_id(d)}
     if files:
         h = hashlib.sha256()
@@ -1516,12 +1943,14 @@ def extra_there(name, out):
         return os.path.isdir(pack_dir(out))
     if name == "languages":
         return os.path.isfile(os.path.join(game_dir, EU_ROMFS))
+    if name == "japanese":
+        return originals_there(out)
     if name == "save":
-        return bool(saves_in(os.path.join(out, "save", TITLE, "savedata")))
+        return bool(saves_in(os.path.join(out, "save", title_now(out), "savedata")))
     return extracted(game_dir) or os.path.isfile(os.path.join(KEYS[0], KEY_FILES[name]))
 
 
-KEY_FILES = {"boot9": "boot9.bin", "aeskeys": "aes_keys.txt"}
+KEY_FILES = {"boot9": "boot9.bin", "aeskeys": "aes_keys.txt", "seeddb": "seeddb.bin"}
 
 
 def extra_before(name, path, out):
@@ -1546,6 +1975,11 @@ def extra_before(name, path, out):
         if r == 0:
             write_json(pack_from(out), pick)
         return r
+    elif name == "japanese":
+        if extra_there(name, out) and read_json(os.path.join(originals_dir(out), JP_FROM)) == picked_id(path):
+            return 0
+        progress(0, "Reading the Japanese copy")
+        return add_japanese(path, out)
     elif name == "languages":
         progress(0, "Reading the European update")
         try:
@@ -1555,16 +1989,19 @@ def extra_before(name, path, out):
     return 0
 
 
-def extras_before(out):
-    """The picks that don't need the built game, and a first look at the European update, so that a wrong file is
-    refused before the long build. Returns (exit code, whether the languages are to be added after the build)."""
+def extras_before(out, names):
+    """The picks of those names that don't need the built game, and a first look at the European update, so that a
+    wrong file is refused before the long build. Returns (exit code, whether the languages are to be added after the build)."""
     new_languages = False
     _slice[0] = (0.10, 0.10)
-    for name, var in EXTRAS.items():
-        path = os.environ.get(var)
+    for name in names:
+        path = os.environ.get(EXTRAS[name])
         if not path:
             continue
         if name == "languages":
+            if title_now(out) == TITLE_EU:
+                say("Your European copy has all five languages in it: the update for more languages is not needed.")
+                continue
             if extra_there(name, out) and (not os.path.exists(path) or picked_id(path) == read_json(
                     os.path.join(out, "games", GAME, EU_FROM))):
                 continue  # (added before; the build makes them again if it has to)
@@ -1589,7 +2026,8 @@ def extras_after(out):
 
 
 def build_stamp():
-    files = [os.path.join(HERE, n) for n in ("builder.py", "languages.py", "dispatched.txt", "profile.txt", "pipelines.bin", "game_module.def",
+    files = [os.path.join(HERE, n) for n in ("builder.py", "languages.py", "dispatched.txt", "profile.txt", os.path.join("eur", "dispatched.txt"),
+                                              os.path.join("eur", "profile.txt"), "pipelines.bin", "game_module.def",
                                               os.path.join("include", "cpu.h"), os.path.join("lib", "libfuseport.dll.a"))]
     files += sorted(set(glob.glob(os.path.join(HERE, "include", "*.h"))) - set(files))  # (every header shipped)
     files += sorted(glob.glob(os.path.join(HERE, "app", "*")))
@@ -1618,10 +2056,14 @@ def log_summary(t0, result):
 
 def main():
     ap = argparse.ArgumentParser(description="Build fuseport from your own Dragon Ball Fusions dump")
-    ap.add_argument("--base", help="the game: a decrypted .3ds / .cci (or .cia)")
-    ap.add_argument("--probe", help="a game file: prints merged, base, encrypted or unknown (whether it has the update)")
+    ap.add_argument("--base", help="the game, the US or the European release: a decrypted .3ds / .cci (or .cia)")
+    ap.add_argument("--probe", help="a game file: prints merged, base, encrypted or unknown (whether it has the update), "
+                    "then US, European, Japanese or other")
+    ap.add_argument("--release", action="store_true", help="say which release the game here is built from: US or European")
     ap.add_argument("--key", action="append", default=[],
-                    help="a key file for an encrypted dump (boot9.bin or aes_keys.txt), kept in <out>\\keys")
+                    help="a key file for an encrypted dump (boot9.bin, aes_keys.txt or seeddb.bin), kept in <out>\\keys")
+    ap.add_argument("--check-files", action="store_true", help="only look at --base and --update: prints "
+                    "\"wrong game|update <why>\" and exits 2 if one of them cannot be used")
     ap.add_argument("--update", help="the 2.2.0 update: a decrypted .cia (left out: a game file with the update in it)")
     ap.add_argument("--check-update", action="store_true", help="only say whether a newer release exists (exit 10 if so)")
     ap.add_argument("--self-update", action="store_true", help="install the newest release over this one")
@@ -1631,6 +2073,9 @@ def main():
     ap.add_argument("--add-languages", metavar="EU_UPDATE",
                     help="add French, German, Italian and Spanish from the European release's 2.2.0 update (.cia)")
     ap.add_argument("--languages", action="store_true", help="say which languages are there (exit 0 if more than English)")
+    ap.add_argument("--add-japanese", metavar="JAPANESE_GAME",
+                    help="add the signs and sword sounds the US release changed, from the Japanese game (.3ds, .cci or .cia)")
+    ap.add_argument("--japanese", action="store_true", help="say whether those are there (exit 0 if so)")
     ap.add_argument("--find-saves", action="store_true", help="list the emulators' saves of the game on this PC")
     ap.add_argument("--import-save", metavar="FOLDER", help="copy a save (a folder of .jprm files) into the game")
     ap.add_argument("--out", default=os.path.join(HOME, "fuseport"), help="where the game goes")
@@ -1649,12 +2094,25 @@ def main():
     if a.self_update:
         return self_update()
     if a.probe:
-        print(probe(a.probe), flush=True)
+        print(probe(a.probe), release_name(identify(a.probe)), flush=True)
+        return 0
+    if a.check_files:  # (FuseportBuilder.exe asks as soon as the files are picked, before the pack is added)
+        try:
+            check_files(a.base, a.update, readable=False)  # (keys are asked for by the build, which can offer them)
+        except WrongFile as e:
+            print(f"wrong {e.which} {e}", flush=True)
+            return WRONG
         return 0
     out = os.path.abspath(a.out)
     KEYS[0] = os.path.join(out, "keys")
+    if a.base:  # (the packs and saves added before the first build go with the game that will be built)
+        t = main_title(identify(a.base)[0])
+        TITLE_NOW[0] = t if t in RELEASES else None
+    if a.release:
+        say(RELEASES[title_now(out)][0])
+        return 0
     if a.find_saves:
-        return find_saves()
+        return find_saves(out)
     if a.pack_status:
         return pack_status(out)
     if a.add_pack:
@@ -1667,6 +2125,12 @@ def main():
         for k in a.key:
             add_key(os.path.abspath(k))
         return add_languages(os.path.abspath(a.add_languages), out)
+    if a.japanese:
+        return japanese_status(out)
+    if a.add_japanese:
+        for k in a.key:
+            add_key(os.path.abspath(k))
+        return add_japanese(os.path.abspath(a.add_japanese), out)
     if a.status:
         return 0 if is_current(out) else 1
     if a.prepare:
@@ -1675,7 +2139,26 @@ def main():
             # (built again without the copy, from what the last build extracted: the launcher leaves out the game's
             # argument then, and the update alone is no use)
             a.update = None
-        r, new_languages = extras_before(out)
+    # before anything is added, unpacked or undone: the key files (the check may need them), then the check
+    try:
+        for k in a.key:
+            add_key(os.path.abspath(k))
+        if a.prepare:
+            r = extras_before(out, KEY_FILES)[0]
+            if r:
+                return r
+        base, update = (p and os.path.abspath(p) for p in (a.base, a.update))
+        # (files already read before are not tried with the keys again: they are not read again either)
+        known = base and extracted(os.path.join(out, "games", GAME)) and same_dump(os.path.join(out, "build"), base, update)
+        check_files(base, update, readable=not known)
+    except Exception as e:
+        if a.prepare:
+            say(str(e) or type(e).__name__)
+            return refuse(getattr(e, "which", None), WRONG if getattr(e, "which", None) else 1)
+        say(f"\nBUILD FAILED: {e}")
+        return 1
+    if a.prepare:
+        r, new_languages = extras_before(out, [n for n in EXTRAS if n not in KEY_FILES])
         if r:
             return r
         if is_current(out) and same_dump(os.path.join(out, "build"), a.base, a.update):
@@ -1686,13 +2169,6 @@ def main():
                 return refuse("languages", 1)
             print("progress 1 Already built", flush=True)
             return 0
-    for p, what in ((a.base, "game"), (a.update, "update")):  # (before anything is undone: a wrong path changes nothing)
-        if p and not os.path.isfile(p):
-            say(f"\nBUILD FAILED: the {what} file is not there: {p}")
-            if a.prepare:
-                shutil.rmtree(eu_update_dir(out), ignore_errors=True)
-                say(f"Setup failed: the {what} file is not there: {p}")
-            return 1
     try:
         os.remove(os.path.join(out, "build", "built.json"))  # (until this build is through)
     except OSError:
@@ -1706,11 +2182,11 @@ def main():
     log_only(f"# {a.jobs} compiles at a time; dump given: {bool(a.base)}")
     try:
         step(1, 5, "Reading your dump")
-        for k in a.key:
-            add_key(os.path.abspath(k))
         if a.update and not a.base:
             raise RuntimeError("give the game (--base) with its update (--update)")
         extract(a.base and os.path.abspath(a.base), a.update and os.path.abspath(a.update), game_dir, work)
+        TITLE_NOW[0] = None  # (from here on, the game that is there says it)
+        log_only(f"# the {RELEASES[title_now(out)][0]} release")
         step(2, 5, "Translating the game's code to C")
         translate(game_dir, os.path.join(work, "gen"))
         step(3, 5, "Compiling it")

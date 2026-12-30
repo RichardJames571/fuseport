@@ -28,14 +28,20 @@ OUT="$W/release/fuseport-$VERSION-windows"
 if [ "$(cut -d' ' -f2 "$W/3dsrecomp.patches" 2>/dev/null)" != "$(cat "$HERE"/patches/3dsrecomp/*.patch | sha256sum | cut -d' ' -f1)" ]; then
   echo "$R does not have the current patches/3dsrecomp: run scripts/build_windows.sh first" >&2; exit 1
 fi
+# (and SDL3.dll and the builder's static SDL3 this repository's patches/sdl)
+SDL_WANT="$(sed -n 's/^SDL_COMMIT=\([0-9a-f]*\).*/\1/p' "$HERE/scripts/build_windows.sh") $(cat "$HERE"/patches/sdl/*.patch | sha256sum | cut -d' ' -f1)"
+if [ "$(cat "$W/win-build/sdl3.patches" 2>/dev/null)" != "$SDL_WANT" ]; then
+  echo "SDL was not built with the current patches/sdl: run scripts/build_windows.sh first" >&2; exit 1
+fi
 
 # the app: runtime only, loading the game's code from dof.dll (exports what that DLL imports; makes its import library)
 EMPTY="$W/release/empty-src"
 rm -rf "$EMPTY" && mkdir -p "$EMPTY"
 # (RECOMP_SOURCE_DIR, the source tree's path, replaced by a path that is on no PC: the release holds no path of the
 # machine it was built on)
+RELAY=$("$HERE/scripts/relay_address.sh")  # (relay/address.txt; given even when empty: CMake remembers an older one)
 cmake -S "$R" -B "$W/release/build" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$TC" -DCMAKE_PREFIX_PATH="$WIN_PREFIX" \
-  -DCMAKE_BUILD_TYPE=Release -DGAMES=dof -DCMAKE_C_COMPILER_LAUNCHER= -DCMAKE_CXX_COMPILER_LAUNCHER= \
+  -DCMAKE_BUILD_TYPE=Release -DGAMES=dof "-DPROJECT_RELAY=$RELAY" -DCMAKE_C_COMPILER_LAUNCHER= -DCMAKE_CXX_COMPILER_LAUNCHER= \
   '-DCMAKE_CXX_FLAGS=-URECOMP_SOURCE_DIR -DRECOMP_SOURCE_DIR=\"/nonexistent/fuseport-source\"'
 ninja -C "$W/release/build" recomp
 
@@ -61,6 +67,10 @@ cp "$HERE/recomplauncher.json" "$OUT/"
 cp "$HERE/builder/launcher_setup.bat" "$HERE/builder/launcher_setup.ps1" "$OUT/builder/"
 cp "$HERE/games/dispatched.txt" "$OUT/builder/dispatched.txt"
 cp "$HERE/profiles/00040000001aa900/profile.txt" "$OUT/builder/profile.txt"
+# (the European release's own two: made from the ones above, checked to be up to date)
+"$HERE/scripts/port_regions.sh" --check
+mkdir -p "$OUT/builder/eur"
+cp "$HERE/profiles/00040000001aaa00/profile.txt" "$HERE/profiles/00040000001aaa00/dispatched.txt" "$OUT/builder/eur/"
 cp "$HERE/profiles/00040000001aa900/pipelines.bin" "$OUT/builder/pipelines.bin"
 # (the committed pictures ship as they are: drawn again with another machine's Pillow/FreeType, their pixels change;
 # REDRAW=1 draws them again first, with tools/make_glyphs.py and tools/make_prompts.py: commit the result)
@@ -127,7 +137,8 @@ cp "$HERE/tools/fonts/Inter-OFL.txt" "$OUT/licenses/Inter-OFL-1.1.txt"
 for f in FuseportBuilder.exe recomplauncher.json builder/launcher_setup.bat builder/launcher_setup.ps1 builder/ui/builder.rml builder/ui/builder.rcss builder/ui/fonts/Inter-Regular.otf \
          builder/builder.py builder/languages.py builder/recomp/tools/extract.py builder/recomp/tools/ctrcrypto.py \
          builder/recomp/tools/__init__.py builder/recomp/tools/recomp/__init__.py builder/recomp/tools/recomp/gen.py \
-         builder/include/cpu.h builder/lib/libfuseport.dll.a builder/game_module.def builder/pipelines.bin version.txt; do
+         builder/include/cpu.h builder/lib/libfuseport.dll.a builder/game_module.def builder/pipelines.bin builder/eur/profile.txt builder/eur/dispatched.txt \
+         version.txt; do
   [ -f "$OUT/$f" ] || { echo "release check failed: $f is missing" >&2; exit 1; }
 done
 if [ -e "$OUT/fuseport" ]; then  # (the game is built there on the player's PC; a release must not ship that folder)

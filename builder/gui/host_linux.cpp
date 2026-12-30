@@ -281,10 +281,10 @@ std::string pick_file(SDL_Window *owner, Pick what, const std::string &initial) 
     static const SDL_DialogFileFilter game[] = {{"3DS game (.3ds, .cci, .cia)", "3ds;cci;cia"}, {"All files", "*"}};
     static const SDL_DialogFileFilter update[] = {{"3DS update (.cia)", "cia"}, {"All files", "*"}};
     static const SDL_DialogFileFilter pack[] = {{"Texture pack (.zip, .rar, .7z)", "zip;rar;7z"}, {"All files", "*"}};
-    static const SDL_DialogFileFilter key[] = {{"3DS key file (boot9.bin, aes_keys.txt)", "bin;txt"}, {"All files", "*"}};
+    static const SDL_DialogFileFilter key[] = {{"3DS key file (boot9.bin, aes_keys.txt, seeddb.bin)", "bin;txt"}, {"All files", "*"}};
     switch (what) {
     case Pick::Game:
-        return ask(owner, SDL_FILEDIALOG_OPENFILE, "Dragon Ball Fusions (USA), decrypted .3ds / .cci", "game", game, 2, initial);
+        return ask(owner, SDL_FILEDIALOG_OPENFILE, "Dragon Ball Fusions (USA or Europe), decrypted .3ds / .cci", "game", game, 2, initial);
     case Pick::Update:
         return ask(owner, SDL_FILEDIALOG_OPENFILE, "Dragon Ball Fusions update 2.2.0, decrypted .cia", "update", update, 2,
                    initial);
@@ -294,8 +294,11 @@ std::string pick_file(SDL_Window *owner, Pick what, const std::string &initial) 
     case Pick::EuUpdate:
         return ask(owner, SDL_FILEDIALOG_OPENFILE, "Dragon Ball Fusions (Europe) update 2.2.0, .cia", "eu update", update, 2,
                    initial);
+    case Pick::JpGame:
+        return ask(owner, SDL_FILEDIALOG_OPENFILE, "Dragon Ball Fusions (Japan), .3ds / .cci / .cia", "japanese game", game, 2,
+                   initial);
     case Pick::Key:
-        return ask(owner, SDL_FILEDIALOG_OPENFILE, "Your own 3DS's boot9.bin (or aes_keys.txt for the update)", "key", key, 2,
+        return ask(owner, SDL_FILEDIALOG_OPENFILE, "Your own 3DS's key file (boot9.bin, aes_keys.txt or seeddb.bin)", "key", key, 2,
                    initial);
     }
     return "";

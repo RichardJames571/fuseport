@@ -26,6 +26,8 @@ mv "$W/base/romfs.bin" "$W/game/romfs.bin"
 mkdir -p generated data
 ln -sfn "$W/game" data/dof
 python3 -m tools.recomp.gen data/dof generated/dof --dispatched "$HERE/games/dispatched.txt"
-cmake -S . -B build-dof -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DGAME=dof
+RELAY=$("$HERE/scripts/relay_address.sh")  # (relay/address.txt; given even when empty: CMake remembers an older one)
+cmake -S . -B build-dof -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DGAME=dof \
+  "-DPROJECT_RELAY=$RELAY"
 ninja -C build-dof
 echo "built: $W/3dsrecomp/build-dof/dof (run it from $W/3dsrecomp)"

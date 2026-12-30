@@ -51,6 +51,12 @@ fetch shaderc/third_party/spirv-tools KhronosGroup/SPIRV-Tools $SPIRV_TOOLS_COMM
 fetch shaderc/third_party/spirv-headers KhronosGroup/SPIRV-Headers $SPIRV_HEADERS_COMMIT
 fetch RmlUi mikke89/RmlUi $RMLUI_COMMIT
 
+# SDL with patches/sdl: both builds of it below are made again when the patches change
+SDL_STAMP=$(sh "$HERE/scripts/patch_sdl.sh" "$SRC/SDL" "$SDL_COMMIT")
+if [ "$(cat "$BLD/sdl3.patches" 2>/dev/null)" != "$SDL_STAMP" ]; then
+  rm -f "$BLD/sdl3.patches" "$BLD/sdl3.done" "$BLD/sdl3-static.done"
+fi
+
 dep vulkan-headers "$SRC/Vulkan-Headers"
 dep sdl3 "$SRC/SDL" -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_SHARED=ON -DSDL_STATIC=OFF
 dep vulkan-loader "$SRC/Vulkan-Loader" -DBUILD_TESTS=OFF -DUPDATE_DEPS=OFF -DUSE_MASM=OFF -DUSE_GAS=OFF \
@@ -67,8 +73,11 @@ dep rmlui "$SRC/RmlUi" -DBUILD_SHARED_LIBS=OFF -DRMLUI_FONT_ENGINE=freetype -DRM
 if [ ! -f "$BLD/sdl3-static.done" ]; then
   cmake -S "$SRC/SDL" -B "$BLD/sdl3-static" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$TC" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX="$W/win-sdl-static" -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_SHARED=OFF -DSDL_STATIC=ON
-  cmake --build "$BLD/sdl3-static" && cmake --install "$BLD/sdl3-static" && touch "$BLD/sdl3-static.done"
+  cmake --build "$BLD/sdl3-static"  # (each on its own line: set -e does not stop at a failure inside an && list)
+  cmake --install "$BLD/sdl3-static"
+  touch "$BLD/sdl3-static.done"
 fi
+if [ -f "$BLD/sdl3.done" ] && [ -f "$BLD/sdl3-static.done" ]; then printf '%s\n' "$SDL_STAMP" > "$BLD/sdl3.patches"; fi
 
 # the runtime, patched for Fusions and for Windows. The pinned commit and a hash of the patches are kept in
 # $W/3dsrecomp.patches: when either changes, the tree goes back to the pinned commit and the patches go on again
@@ -110,8 +119,9 @@ if [ ! -f generated/dof/table.c ] || ! cmp -s "$HERE/games/dispatched.txt" gener
   python3 -m tools.recomp.gen data/dof generated/dof --dispatched "$HERE/games/dispatched.txt"
   cp "$HERE/games/dispatched.txt" generated/dof/dispatched.txt
 fi
+RELAY=$("$HERE/scripts/relay_address.sh")  # (relay/address.txt; given even when empty: CMake remembers an older one)
 cmake -S . -B build-win -G Ninja -DCMAKE_TOOLCHAIN_FILE="$TC" -DCMAKE_PREFIX_PATH="$WIN_PREFIX" \
-  -DCMAKE_BUILD_TYPE=Release -DGAME=dof
+  -DCMAKE_BUILD_TYPE=Release -DGAME=dof "-DPROJECT_RELAY=$RELAY"
 ninja -C build-win
 
 # package: the program, its DLLs and the game files it reads (data/dof)

@@ -1,0 +1,66 @@
+diff --git a/src/render/vulkan/SDL_render_vulkan.c b/src/render/vulkan/SDL_render_vulkan.c
+index 3d5b39e..b294ade 100644
+--- a/src/render/vulkan/SDL_render_vulkan.c
++++ b/src/render/vulkan/SDL_render_vulkan.c
+@@ -309,6 +309,7 @@ typedef struct
+     VkSurfaceCapabilitiesKHR surfaceCapabilities;
+     VkSurfaceFormatKHR *surfaceFormats;
+     bool recreateSwapchain;
++    bool noSwapchainSize; // the window has no size (it is minimized): nothing can be shown
+     int vsync;
+     SDL_PropertiesID create_props;
+ 
+@@ -2117,6 +2118,15 @@ static VkResult VULKAN_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
+         return result;
+     }
+ 
++    // Don't recreate the swapchain if a side of it is 0 (a minimized window), just fail and continue attempting creation. This
++    // is seen before anything is released: textures can still be updated, and that needs the command buffers and upload buffers.
++    if (SDL_clamp((uint32_t)w, rendererData->surfaceCapabilities.minImageExtent.width, rendererData->surfaceCapabilities.maxImageExtent.width) == 0 ||
++        SDL_clamp((uint32_t)h, rendererData->surfaceCapabilities.minImageExtent.height, rendererData->surfaceCapabilities.maxImageExtent.height) == 0) {
++        rendererData->noSwapchainSize = true;
++        return VK_ERROR_OUT_OF_DATE_KHR;
++    }
++    rendererData->noSwapchainSize = false;
++
+     // clean up previous swapchain resources
+     if (rendererData->swapchainImageViews) {
+         for (uint32_t i = 0; i < rendererData->swapchainImageCount; i++) {
+@@ -2262,11 +2272,6 @@ static VkResult VULKAN_CreateSwapChain(SDL_Renderer *renderer, int w, int h)
+         rendererData->swapchainSize.height = tempWidth;
+     }
+ 
+-    if (rendererData->swapchainSize.width == 0 && rendererData->swapchainSize.height == 0) {
+-        // Don't recreate the swapchain if size is (0,0), just fail and continue attempting creation
+-        return VK_ERROR_OUT_OF_DATE_KHR;
+-    }
+-
+     // Choose a present mode. If vsync is requested, then use VK_PRESENT_MODE_FIFO_KHR which is guaranteed to be supported
+     VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR;
+     if (rendererData->vsync <= 0) {
+@@ -4336,6 +4341,11 @@ static SDL_Surface *VULKAN_RenderReadPixels(SDL_Renderer *renderer, const SDL_Re
+     VkFormat vkFormat;
+     SDL_Surface *output;
+ 
++    if (rendererData->noSwapchainSize && !rendererData->textureRenderTarget) {
++        SDL_SetError("The window has no size, there is nothing to read");
++        return NULL;
++    }
++
+     VULKAN_EnsureCommandBuffer(rendererData);
+ 
+     // Stop any outstanding renderpass if open
+@@ -4470,6 +4480,13 @@ static bool VULKAN_RenderPresent(SDL_Renderer *renderer)
+         return SDL_SetError("Device lost and couldn't be recovered");
+     }
+ 
++    if (rendererData->noSwapchainSize) {
++        // No image was acquired: run what was recorded (texture updates) and show nothing
++        VULKAN_IssueBatch(rendererData);
++        rendererData->recreateSwapchain = true; // (it may have been seen in the middle of a recreation that then counted as done)
++        return true;
++    }
++
+     if (rendererData->currentCommandBuffer) {
+         rendererData->currentPipelineState = VK_NULL_HANDLE;
+         rendererData->viewportDirty = true;

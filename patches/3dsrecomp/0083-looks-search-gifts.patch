@@ -1,0 +1,2613 @@
+Any color, body types and poses; the character search and the letter pad; gifts and Edit characters
+
+diff --git a/runtime/gifts.cpp b/runtime/gifts.cpp
+new file mode 100644
+index 0000000..7fac65c
+--- /dev/null
++++ b/runtime/gifts.cpp
+@@ -0,0 +1,410 @@
++// Gifts and the character editor (gifts.h). Everything goes through the game's own functions, on the game's thread,
++// from the field's update (a virtual the game calls every field frame), so that each change is one the game itself
++// makes and keeps in its save the next time it saves. No story flag is written. Addresses: Dragon Ball Fusions 2.2.0.
++//
++// A character: the characters' manager holds one object per character, and the save one 16-byte record each (+0 EXP,
++// +4 three Special Moves, +0xc flags, bit 0: an ally). A change is made as the game saves a character after a battle:
++// the object is read from its record (kLoad), changed, written back (kSave), and read again.
++#include "gifts.h"
++
++#include <algorithm>
++#include <cstring>
++#include <map>
++#include <mutex>
++#include <set>
++
++#include "cpu.h"
++#include "gameaddr.h"
++#include "kernel.h"
++#include "lang.h"
++#include "profile.h"
++
++namespace gifts {
++namespace {
++
++// the game's globals
++GameAddr kSaveMgr{0x6fd854}, kChars{0x6fc1d0}, kLooks{0x6fc140}, kText{0x6fe9b8}, kField{0x6fced8},
++    kBattle{0x6fbcdc}, kEvents{0x6fdc04};
++// its functions
++GameAddr kIndexOfId{0x58fff4},  // (manager, id) -> record number or -1
++    kCharById{0x58ecb8},             // (manager, id, mask) -> the character's object
++    kRowOfIndex{0x5904f0},           // (manager, record number) -> its row in the character data
++    kCharInParty{0x590a70},          // (manager, id, mask) -> the object in use, when another
++    kAddAlly{0x423dc8},              // (manager, id, level; 0: the one it joins with)
++    kLoad{0x422f0c},                 // (manager, object, 0): read from its record
++    kSave{0x4236f0},                 // (manager, object): written to its record
++    kSetLevel{0x408a0c},             // (object, level): level and its EXP
++    kFindLevel{0x4089a8}, kFindValues{0x40d460}, kAddMove{0x40c8b4} /* (object, move, 0) */,
++    kMoveCount{0x588cc4}, kMoveAt{0x588a28}, kMoveByHash{0x590348}, kMoveByCompact{0x58fecc},
++    kLearnList{0x411220} /* (table, object) */, kMayLearn{0x58a3e8} /* (object, learn hash) */, kName{0x587be4},
++    kText16{0x158ee0} /* (texts, hash) */, kFindField{0x12abf0} /* (table, name's crc, 0) */,
++    kClothes{0x58cf8c}, kClothesCount{0x58ec2c} /* (looks, kind) */, kClothesAt{0x58eb68} /* (looks, i, kind) */,
++    kClothesKnown{0x590d30}, kOwnClothes{0x42acdc} /* (owned, item) */;
++// the game's table of what its QR codes and special rewards give: (bit, id) pairs, characters then clothes
++GameAddr kBonusChars{0x5e3c58}, kBonusItems{0x5e3c90};
++constexpr u32 kBonusCharsN = 7, kBonusItemsN = 15;
++constexpr u32 kDragonBalls = 0x14d8;  // in the game's variables: seven words, 1 = held
++constexpr u32 kStorage = 0x792c770e;  // the save's Special Move Storage
++constexpr int kBonusLevel = 30;
++
++u32 field_at;
++std::mutex m_;
++bool wanted[GIFTS];
++struct Edit {
++    int level = 0;
++    bool recruit = false;
++    std::map<int, Move> moves;
++};
++std::map<u32, Edit> edits;
++std::vector<Character> snapshot;
++bool have_snapshot;
++std::string message;
++
++// ---- the game's thread
++u32 mgr() { return r32(kChars); }
++u32 call(CPU *c, u32 fn, u32 a0 = 0, u32 a1 = 0, u32 a2 = 0) { return rt_guest_call(c, fn, a0, a1, a2); }
++bool readable(u32 a, u32 n) { return a && kernel::guest_readable(a, n); }
++
++std::string utf8(u32 a) {
++    std::string s;
++    for (int i = 0; i < 40 && readable(a + 2 * i, 2); i++) {
++        u32 ch = r16(a + 2 * i);
++        if (!ch) break;
++        if (ch >= 0xd800 && ch < 0xe000) ch = '?';
++        if (ch < 0x80) s += (char)ch;
++        else if (ch < 0x800) s += (char)(0xc0 | ch >> 6), s += (char)(0x80 | (ch & 63));
++        else s += (char)(0xe0 | ch >> 12), s += (char)(0x80 | ((ch >> 6) & 63)), s += (char)(0x80 | (ch & 63));
++    }
++    return s;
++}
++
++u32 record(CPU *c, u32 id) {  // its record in the save (0: none)
++    const u32 i = call(c, kIndexOfId, mgr(), id);
++    if (i >= 0x440) return 0;
++    const u32 obj = r32(mgr() + 0xc30);
++    return readable(obj, 4) && r32(obj) ? r32(obj) + 16 * i : 0;
++}
++bool ally(u32 rec) { return rec && (r8(rec + 12) & 1); }
++u32 object(CPU *c, u32 id) { return call(c, kCharById, mgr(), id, 0xffffffffu); }
++void load(CPU *c, u32 id, u32 ch) {
++    call(c, kLoad, mgr(), ch, 0);
++    const u32 other = call(c, kCharInParty, mgr(), id, 0xffffffffu);
++    if (other && other != ch) call(c, kLoad, mgr(), other, 0);
++}
++
++// the ids the game can make an ally (its table of how each joins), once each; not the table's fillers and the giants,
++// which have no name in the character data (+0x4c of their row) and which the game does not keep as allies
++std::vector<u32> joinable(CPU *c) {
++    std::vector<u32> ids;
++    std::set<u32> seen;
++    const u32 t = r32(mgr() + 0xb0), n = r32(mgr() + 0xb4);
++    for (u32 i = 0; i < n && i < 0x1000 && readable(t + 20 * i, 4); i++) {
++        const u32 id = r32(t + 20 * i);
++        if (id < 2 || id >= 0x30000 || !seen.insert(id).second) continue;
++        const u32 row = rt_guest_call(c, kRowOfIndex, mgr(), call(c, kIndexOfId, mgr(), id));
++        if (readable(row, 0x54) && r16(row + 0x4c) != 0xffff) ids.push_back(id);
++    }
++    return ids;
++}
++
++bool recruit_now(CPU *c, u32 id, int level) {
++    const u32 rec = record(c, id);
++    if (!rec || ally(rec) || !object(c, id)) return false;
++    call(c, kAddAlly, mgr(), id, (u32)level);
++    return true;
++}
++
++void level_now(CPU *c, u32 id, int level) {
++    const u32 ch = object(c, id);
++    if (!ch || !ally(record(c, id))) return;
++    load(c, id, ch);
++    const u32 st = r32(ch + 0x18);
++    const int top = std::min<int>(kMaxLevel, (int)r32(st + 4) - 1);  // (its own table of EXP per level)
++    level = std::clamp(level, 1, std::max(1, top));
++    call(c, kSetLevel, ch, (u32)level);
++    call(c, kFindLevel, ch);
++    call(c, kFindValues, ch);
++    call(c, kSave, mgr(), ch);
++    load(c, id, ch);
++}
++
++void move_now(CPU *c, u32 id, int slot, const Move &mv) {
++    const u32 ch = object(c, id);
++    if (!ch || !ally(record(c, id)) || !call(c, kMoveByHash, mgr(), mv.hash)) return;
++    load(c, id, ch);
++    const int n = (int)call(c, kMoveCount, ch, 1);
++    if (slot < n) w16(ch + 0xc2 + 2 * slot, mv.compact);
++    else call(c, kAddMove, ch, mv.hash, 0);
++    call(c, kSave, mgr(), ch);
++    load(c, id, ch);
++}
++
++int clothes_now(CPU *c, bool bonus) {
++    const u32 looks = r32(kLooks);
++    const u32 owned = call(c, kClothes, looks);
++    if (!owned) return 0;
++    std::set<u32> ids;
++    if (bonus) {
++        for (u32 i = 0; i < kBonusItemsN; i++)
++            if (const u32 id = r32(kBonusItems + 8 * i + 4); call(c, kClothesKnown, owned, id) != 0xffffffffu) ids.insert(id);
++    } else {
++        for (u32 kind = 0; kind < 5; kind++) {  // (the five body types' lists, mostly the same items)
++            const u32 n = call(c, kClothesCount, looks, kind);
++            for (u32 i = 0; i < n && i < 0x400; i++)
++                if (const u32 e = call(c, kClothesAt, looks, i, kind)) ids.insert(r32(e));
++        }
++    }
++    for (u32 id : ids) call(c, kOwnClothes, owned, id);
++    return (int)ids.size();
++}
++
++// the long gifts go a few characters a frame: what is left of them
++std::vector<u32> left[2];
++int done_count[2];
++constexpr int kPerFrame[2] = {10, 20};
++
++void finished(const std::string &s) {
++    LOG("[gifts] %s\n", s.c_str());
++    std::lock_guard<std::mutex> g(m_);
++    message = s;
++}
++
++// one step of what is asked for; false: nothing left
++bool work(CPU *c) {
++    Gift g = GIFTS;
++    std::map<u32, Edit> now;
++    {
++        std::lock_guard<std::mutex> l(m_);
++        for (int i = 0; i < GIFTS && g == GIFTS; i++)
++            if (wanted[i]) g = (Gift)i;
++        now.swap(edits);
++    }
++    for (auto &[id, e] : now) {
++        if (e.recruit && recruit_now(c, id, 0)) LOG("[gifts] recruited %x\n", id);
++        if (e.level) level_now(c, id, e.level), LOG("[gifts] %x to level %d\n", id, e.level);
++        for (auto &[slot, mv] : e.moves) move_now(c, id, slot, mv), LOG("[gifts] %x move %d: %s\n", id, slot + 1, mv.name.c_str());
++    }
++    if (!now.empty()) finished(lang::tr("Character changed"));
++    if (g == GIFTS) return !now.empty();
++    bool over = true;
++    if (g == RECRUIT_ALL || g == MAX_LEVEL) {
++        const int k = g == RECRUIT_ALL ? 0 : 1;
++        static bool started[2];
++        if (!started[k]) {
++            started[k] = true, done_count[k] = 0, left[k] = joinable(c);
++            if (k) left[k].push_back(0);  // (the player's own character)
++            std::reverse(left[k].begin(), left[k].end());
++            LOG("[gifts] %s: %zu to go through\n", k ? "max level" : "recruit", left[k].size());
++        }
++        for (int i = 0; i < kPerFrame[k] && !left[k].empty();) {
++            const u32 id = left[k].back();
++            left[k].pop_back();
++            if (k == 0) {
++                if (recruit_now(c, id, 0)) done_count[k]++, i++;
++            } else if (ally(record(c, id))) {
++                level_now(c, id, kMaxLevel), done_count[k]++, i++;
++            }
++        }
++        if (left[k].empty()) {
++            started[k] = false;
++            finished(std::string(lang::tr(k ? "Allies at the highest level: " : "New allies: ")) + std::to_string(done_count[k]));
++        } else {
++            over = false;
++        }
++    } else if (g == CLOTHING) {
++        finished(std::string(lang::tr("Clothes now owned: ")) + std::to_string(clothes_now(c, false)));
++    } else if (g == DRAGON_BALLS) {
++        const u32 ev = r32(r32(kEvents) + 0x5100);
++        for (int i = 0; i < 7; i++) w32(ev + kDragonBalls + 4 * i, 1);
++        finished(lang::tr("You have all seven Dragon Balls"));
++    } else if (g == BONUS) {
++        int n = 0;
++        for (u32 i = 0; i < kBonusCharsN; i++) n += recruit_now(c, r32(kBonusChars + 8 * i + 4), kBonusLevel);
++        const int items = clothes_now(c, true);
++        finished(std::string(lang::tr("New allies: ")) + std::to_string(n) + ". " + lang::tr("Clothes now owned: ") + std::to_string(items));
++    }
++    if (over) {
++        std::lock_guard<std::mutex> l(m_);
++        wanted[g] = false;
++    }
++    return true;
++}
++
++// ---- the editor's list, read again when the save's records have changed
++u64 signature(CPU *c) {
++    const u32 obj = r32(mgr() + 0xc30);
++    const u32 rec = readable(obj, 4) ? r32(obj) : 0;
++    if (!readable(rec, 0x440 * 16)) return 0;
++    u64 h = 1469598103934665603ull ^ profile::cheat_on("Learn any Special Move");
++    for (u32 i = 0; i < 0x440 * 4; i++) h = (h ^ r32(rec + 4 * i)) * 1099511628211ull;
++    return h | 1;
++}
++
++std::map<u32, Move> move_cache;  // by hash
++const Move &move_info(CPU *c, u32 entry) {
++    const u32 hash = r32(entry + 4);
++    Move &mv = move_cache[hash];
++    if (!mv.hash) mv = {r16(entry), hash, utf8(call(c, kText16, r32(kText), r32(entry + 12)))};
++    return mv;
++}
++
++std::vector<u32> storage(CPU *c) {
++    std::vector<u32> v;
++    const u32 save = r32(kSaveMgr);
++    const u32 e = save ? call(c, kFindField, save + 0x594, kStorage, 0) : 0;
++    const u32 data = e ? r32(e + 8) : 0;
++    if (!readable(data, 0x80)) return v;
++    for (u32 i = 0; i < r8(data + 0x40) && i < 30; i++)
++        if (const u32 entry = call(c, kMoveByCompact, mgr(), r16(data + 0x44 + 2 * i))) v.push_back(entry);
++    return v;
++}
++
++// (read a few characters a frame: all at once is a tenth of a second with everyone recruited)
++struct Read {
++    std::vector<u32> ids;
++    size_t next = 0;
++    std::map<u32, u32> by_learn;  // every move by the id a learn list names it by (+8)
++    std::vector<u32> stored;
++    bool any = false;
++    std::vector<Character> list;
++} reading;
++constexpr int kReadPerFrame = 60;
++
++void read_start(CPU *c) {
++    const u32 m = mgr();
++    reading = Read{};
++    reading.ids = joinable(c);
++    reading.ids.insert(reading.ids.begin(), 0u);
++    const u32 table = r32(m + 0xc0), count = r32(m + 0xc4);
++    for (u32 i = 0; i < count && i < 0x4000; i++) reading.by_learn.emplace(r32(table + 60 * i + 8), table + 60 * i);
++    reading.stored = storage(c);
++    reading.any = profile::cheat_on("Learn any Special Move");
++    move_cache.clear();
++}
++
++// the next characters; true once the list is complete (and shown)
++bool read_more(CPU *c) {
++    const u32 m = mgr();
++    auto &list = reading.list;
++    const auto &by_learn = reading.by_learn;
++    for (int done = 0; done < kReadPerFrame && reading.next < reading.ids.size(); done++) {
++        const u32 id = reading.ids[reading.next++];
++        const u32 rec = record(c, id), ch = object(c, id);
++        if (!rec || !ch) continue;
++        Character x;
++        x.id = id;
++        x.ally = id == 0 || ally(rec);
++        x.name = utf8(call(c, kName, ch));
++        if (x.name.empty()) continue;
++        if (x.ally) {
++            x.level = (int)r32(r32(ch + 0x18) + 0x10);
++            const u32 n = call(c, kMoveCount, ch, 1);
++            for (u32 k = 0; k < n && k < 3; k++)
++                if (const u32 e = call(c, kMoveByHash, m, call(c, kMoveAt, ch, k, 1))) x.moves.push_back(move_info(c, e));
++            std::set<std::string> names;
++            auto offer = [&](u32 e) {
++                const Move &mv = move_info(c, e);
++                if (!mv.name.empty() && names.insert(mv.name).second) x.choices.push_back(mv);
++            };
++            const u32 learn = r32(m + 0x304);
++            call(c, kLearnList, learn, ch);
++            std::vector<u32> own;
++            for (u32 k = 0; k < r32(learn + 0x40) && k < 64; k++) own.push_back(r32(learn + 0x44 + 8 * k));
++            for (u32 hash : own)
++                if (auto it = by_learn.find(hash); it != by_learn.end() && call(c, kMayLearn, ch, hash)) offer(it->second);
++            if (id == 0) {  // the player's own character: also what is in the storage
++                for (u32 e : reading.stored) offer(e);
++                if (reading.any)
++                    for (auto &[hash, e] : by_learn)
++                        if (call(c, kMayLearn, ch, hash)) offer(e);
++            }
++            std::sort(x.choices.begin(), x.choices.end(), [](const Move &a, const Move &b) { return a.name < b.name; });
++        }
++        list.push_back(std::move(x));
++    }
++    if (reading.next < reading.ids.size()) return false;
++    std::sort(list.begin(), list.end(), [](const Character &a, const Character &b) {
++        return (a.id == 0) != (b.id == 0) ? a.id == 0 : a.name != b.name ? a.name < b.name : a.id < b.id;
++    });
++    std::lock_guard<std::mutex> l(m_);
++    snapshot = std::move(list);
++    have_snapshot = true;
++    reading.ids.clear();
++    reading.next = 0;
++    return true;
++}
++
++void hook(CPU *c) {
++    static bool inside;
++    static u32 frame;
++    static u64 seen;
++    if (inside || blocked()) return;
++    inside = true;
++    const bool worked = work(c);
++    if (worked || frame++ % 30 == 10) {
++        const u64 s = signature(c);
++        if (s && s != seen) read_start(c), seen = s;  // (again from the start if it changed meanwhile)
++    }
++    if (!reading.ids.empty()) read_more(c);
++    inside = false;
++}
++
++}  // namespace
++
++void install(u32 field_update) {
++    field_at = field_update;
++    rt_add_dispatch_hook(field_update, hook);
++}
++bool configured() { return field_at != 0; }
++
++const char *blocked() {
++    auto word = [](u32 a) { return kernel::guest_readable(a, 4) ? r32(a) : 0u; };
++    if (!word(kChars) || !word(kSaveMgr) || !word(word(kChars) + 0xc30) || !word(kField)) return "Load your game first.";
++    if (word(kBattle)) return "Not in a battle: try again in the field.";
++    return nullptr;
++}
++
++void give(Gift g) {
++    std::lock_guard<std::mutex> l(m_);
++    wanted[g] = true;
++}
++bool pending(Gift g) {
++    std::lock_guard<std::mutex> l(m_);
++    return wanted[g];
++}
++std::string take_message() {
++    std::lock_guard<std::mutex> l(m_);
++    std::string s;
++    s.swap(message);
++    return s;
++}
++bool characters(std::vector<Character> &out) {
++    std::lock_guard<std::mutex> l(m_);
++    if (!have_snapshot) return false;
++    out = snapshot;
++    for (Character &x : out) {
++        const auto it = edits.find(x.id);
++        if (it == edits.end()) continue;
++        if (it->second.recruit) x.ally = true;
++        if (it->second.level) x.level = it->second.level;
++        for (auto &[slot, mv] : it->second.moves) {
++            if (slot < (int)x.moves.size()) x.moves[slot] = mv;
++            else x.moves.push_back(mv);
++        }
++    }
++    return true;
++}
++void set_level(u32 id, int level) {
++    std::lock_guard<std::mutex> l(m_);
++    edits[id].level = std::clamp(level, 1, kMaxLevel);
++}
++void set_move(u32 id, int slot, const Move &mv) {
++    std::lock_guard<std::mutex> l(m_);
++    edits[id].moves[slot] = mv;
++}
++void recruit(u32 id) {
++    std::lock_guard<std::mutex> l(m_);
++    edits[id].recruit = true;
++}
++
++}  // namespace gifts
+diff --git a/runtime/gifts.h b/runtime/gifts.h
+new file mode 100644
+index 0000000..da222c6
+--- /dev/null
++++ b/runtime/gifts.h
+@@ -0,0 +1,44 @@
++// One-time gifts and the character editor of Esc > Cheats, for games whose profile has an "extra gifts <field update>"
++// line (Dragon Ball Fusions 2.2.0, see gifts.cpp). The menu asks on the UI thread while the game is paused; the work
++// is done with the game's own functions on the game's thread, at the next field update.
++#pragma once
++#include <string>
++#include <vector>
++
++#include "rt.h"
++
++namespace gifts {
++
++void install(u32 field_update);
++bool configured();
++// why nothing can be given right now (an English sentence for T()), or nullptr
++const char *blocked();
++
++enum Gift { RECRUIT_ALL, MAX_LEVEL, CLOTHING, DRAGON_BALLS, BONUS, GIFTS };
++void give(Gift g);
++bool pending(Gift g);
++// a message of work done since the last call (already translated; empty: none)
++std::string take_message();
++
++struct Move {
++    u16 compact = 0;  // as a character's record holds it
++    u32 hash = 0;     // the id the game's functions take
++    std::string name;
++};
++struct Character {
++    u32 id = 0;
++    bool ally = false;
++    int level = 1;
++    std::string name;
++    std::vector<Move> moves;    // set (up to 3)
++    std::vector<Move> choices;  // what the game lets this character learn at its level
++};
++// the characters as last read from the game (allies, and the ones that can still be recruited), by name, with changes
++// asked for and not yet made already applied. False: not read yet (the field has not run since the game was loaded).
++bool characters(std::vector<Character> &out);
++constexpr int kMaxLevel = 100;
++void set_level(u32 id, int level);
++void set_move(u32 id, int slot, const Move &m);
++void recruit(u32 id);
++
++}  // namespace gifts
+diff --git a/runtime/letterpad.cpp b/runtime/letterpad.cpp
+new file mode 100644
+index 0000000..54c363e
+--- /dev/null
++++ b/runtime/letterpad.cpp
+@@ -0,0 +1,385 @@
++// The on-screen letters for a gamepad (letterpad.h).
++#include "letterpad.h"
++
++#include <algorithm>
++#include <cmath>
++#include <cstdio>
++#include <cstring>
++#include <fstream>
++#include <map>
++#include <vector>
++
++#include "gpu/texpack.h"
++#include "lang.h"
++#include "loader.h"
++#include "text.h"
++
++SDL_GamepadButton pad_confirm_button();  // frontend.cpp
++SDL_GamepadButton pad_back_button();
++std::string frontend_prompt_kind();  // "keyboard", "xbox", "playstation", "nintendo"
++
++namespace letterpad {
++namespace {
++
++// ---- the keys: rows of ten
++constexpr int kCols = 10;
++const char *const kPages[3][5] = {
++    {"1234567890", "QWERTYUIOP", "ASDFGHJKL'", "ZXCVBNM-.,", nullptr},
++    {"1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm-.,", nullptr},
++    {"àáâäæçèéêë", "ìíîïñòóôöœ", "ùúûüßÀÂÄÇÉ", "ÈÊÎÑÖÜ!?&+", nullptr},
++};
++constexpr int kRows = 4;
++
++int bytes(unsigned char c) { return c < 0x80 ? 1 : c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : 2; }
++std::string key_at(const Pad &p, int row, int col) {
++    const char *s = kPages[p.page][row];
++    while (col-- > 0 && *s) s += bytes((unsigned char)*s);
++    return *s ? std::string(s, bytes((unsigned char)*s)) : "";
++}
++void move(Pad &p, int dx, int dy) {
++    p.col = (p.col + dx + kCols) % kCols;
++    p.row = (p.row + dy + kRows) % kRows;
++}
++void typed(Pad &p) {
++    if (p.shifted && !p.plain && p.page == 0) p.page = 1;
++    p.shifted = false;
++}
++
++Uint64 next_stick, next_held;
++int held_button = -1;
++
++Act press(Pad &p, int b, std::string &out) {
++    if (b == SDL_GAMEPAD_BUTTON_DPAD_UP) return move(p, 0, -1), USED;
++    if (b == SDL_GAMEPAD_BUTTON_DPAD_DOWN) return move(p, 0, 1), USED;
++    if (b == SDL_GAMEPAD_BUTTON_DPAD_LEFT) return move(p, -1, 0), USED;
++    if (b == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) return move(p, 1, 0), USED;
++    if (b == pad_confirm_button()) return out = key_at(p, p.row, p.col), typed(p), TYPE;
++    if (b == pad_back_button()) return CANCEL;
++    if (b == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER) return ERASE;
++    if (b == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) {
++        out = " ";
++        if (!p.plain && p.page == 1) p.page = 0, p.shifted = true;  // (a new word)
++        return TYPE;
++    }
++    if (b == SDL_GAMEPAD_BUTTON_START) return DONE;
++    if (b == SDL_GAMEPAD_BUTTON_NORTH && !p.plain) return p.page = (p.page + 1) % 3, p.shifted = false, USED;
++    return USED;
++}
++
++// ---- the game's letters: letters.png (red: the fill, alpha: fill and outline), as two pictures of opacity, at three
++// sizes (drawn small, a picture four times as large would lose its thin lines)
++struct Glyph { float x, y, w, h, drop; };  // (drop: how far under the line it reaches)
++std::map<uint32_t, Glyph> glyphs;
++constexpr int kLevels = 3;
++SDL_Texture *fill_tex[kLevels], *line_tex[kLevels];
++float cap = 0, margin = 0;  // a capital's height with its outline, and the outline's
++SDL_Renderer *made_for;
++
++std::vector<uint32_t> points(const std::string &s) {
++    std::vector<uint32_t> o;
++    for (size_t i = 0; i < s.size();) {
++        const unsigned char b = s[i];
++        const int n = bytes(b);
++        uint32_t c = n == 1 ? b : b & (0xFF >> (n + 1));
++        for (int k = 1; k < n && i + k < s.size(); k++) c = c << 6 | (s[i + k] & 0x3F);
++        o.push_back(c);
++        i += n;
++    }
++    return o;
++}
++
++void load(SDL_Renderer *r) {
++    if (made_for == r) return;
++    made_for = r;
++    glyphs.clear();
++    const std::string dir = g_game.dir + "/text/";
++    std::vector<u32> px;
++    int w = 0, h = 0;
++    std::ifstream t(dir + "letters.txt");
++    if (!t || !texpack::load_png(dir + "letters.png", px, w, h) || w <= 0 || h <= 0) return;
++    std::string line;
++    while (std::getline(t, line)) {
++        unsigned c, x, y, gw, gh;
++        if (line.empty() || line[0] == '#' || sscanf(line.c_str(), "%u %u %u %u %u", &c, &x, &y, &gw, &gh) != 5) continue;
++        if (x + gw > (unsigned)w || y + gh > (unsigned)h) continue;
++        glyphs[c] = {(float)x, (float)y, (float)gw, (float)gh, 0};
++    }
++    if (!glyphs.count('H') || !glyphs.count('x')) return glyphs.clear();
++    const Glyph cg = glyphs['H'], xg = glyphs['x'];
++    cap = cg.h;
++    margin = 0;
++    for (int yy = 0; yy < (int)cg.h && margin == 0; yy++)
++        for (int xx = 0; xx < (int)cg.w; xx++)
++            if ((px[(size_t)(cg.y + yy) * w + (int)cg.x + xx] & 255) > 128) margin = (float)yy;
++    for (auto &[c, g] : glyphs) {
++        if (c < 0x80 && strchr("gpqy", (int)c)) g.drop = g.h - xg.h;
++        else if (c == 'j' || c == 0xE7 || c == 0xC7 || c == 0xFF) g.drop = cap * 0.26f;
++        else if (c == ',' || c == ';' || c == 'Q') g.drop = cap * 0.2f;
++        else if (c < 0x80 && strchr("()[]{}|_", (int)c)) g.drop = cap * 0.2f;
++        else if (c == '\'' || c == '"' || c == '`' || c == 0x2019 || c == 0xB0) g.drop = g.h - cap;
++        else if (c == '-' || c == '+' || c == '=' || c == '~' || c == '*' || c == 0x2013 || c == 0x30FB) g.drop = (g.h - cap * 0.88f) / 2;
++    }
++    std::vector<u8> a[2];
++    for (int k = 0; k < 2; k++) {
++        a[k].resize((size_t)w * h);
++        for (size_t i = 0; i < a[k].size(); i++) a[k][i] = (u8)(k ? px[i] >> 24 : px[i] & 255);
++    }
++    for (int l = 0; l < kLevels; l++) {
++        const int lw = w >> l, lh = h >> l, s = 1 << l;
++        std::vector<u32> o((size_t)lw * lh);
++        for (int k = 0; k < 2; k++) {
++            for (int y = 0; y < lh; y++)
++                for (int x = 0; x < lw; x++) {
++                    u32 sum = 0;
++                    for (int yy = 0; yy < s; yy++)
++                        for (int xx = 0; xx < s; xx++) sum += a[k][(size_t)(y * s + yy) * w + x * s + xx];
++                    o[(size_t)y * lw + x] = 0xFFFFFFu | (sum / (s * s)) << 24;
++                }
++            SDL_Texture *tex = SDL_CreateTexture(r, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STATIC, lw, lh);
++            if (!tex) return glyphs.clear();
++            SDL_UpdateTexture(tex, nullptr, o.data(), lw * 4);
++            SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
++            SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR);
++            (k ? line_tex : fill_tex)[l] = tex;
++        }
++    }
++}
++
++bool all_drawn(const std::vector<uint32_t> &cs) {
++    if (glyphs.empty()) return false;
++    for (uint32_t c : cs)
++        if (c != ' ' && !glyphs.count(c)) return false;
++    return true;
++}
++
++// (a word the game's letters cannot write)
++struct Sys { SDL_Texture *tex; int w, h; };
++const Sys &system_text(SDL_Renderer *r, const std::string &s, float px, SDL_Color c, bool bold) {
++    static std::map<std::string, Sys> cache;
++    char k[48];
++    snprintf(k, sizeof k, "|%.1f|%02x%02x%02x%02x%d", px, c.r, c.g, c.b, c.a, bold);
++    auto it = cache.find(s + k);
++    if (it != cache.end()) return it->second;
++    if (cache.size() > 300) {
++        for (auto &[n, t] : cache) SDL_DestroyTexture(t.tex);
++        cache.clear();
++    }
++    const text::Texture t = text::render(r, s, px, c, bold);
++    return cache[s + k] = {t.tex, t.w, t.h};
++}
++
++float line_of(SDL_Renderer *r, const std::string &s, float x, float y, float size, SDL_Color fill, SDL_Color outline, bool draw) {
++    load(r);
++    const std::vector<uint32_t> cs = points(s);
++    if (!all_drawn(cs)) {
++        const Sys &t = system_text(r, s, size * 1.4f, {255, 255, 255, 255}, true);
++        if (draw && t.tex) {
++            SDL_SetTextureColorMod(t.tex, (Uint8)(fill.r * fill.a / 255), (Uint8)(fill.g * fill.a / 255), (Uint8)(fill.b * fill.a / 255));
++            SDL_SetTextureAlphaMod(t.tex, fill.a);
++            const SDL_FRect d{x, y + size / 2 - t.h / 2.0f, (float)t.w, (float)t.h};
++            SDL_RenderTexture(r, t.tex, nullptr, &d);
++        }
++        return (float)t.w;
++    }
++    const float k = size / (cap - 2 * margin);  // window pixels per letter picture pixel
++    int level = 0;
++    while (level + 1 < kLevels && k * (1 << (level + 1)) < 1.05f) level++;
++    const float div = (float)(1 << level), base = y + size + margin * k;
++    float end = x;
++    for (int pass = outline.a ? 0 : 1; pass < 2; pass++) {  // (the outlines first)
++        float at = x;
++        SDL_Texture *tex = pass ? fill_tex[level] : line_tex[level];
++        const SDL_Color c = pass ? fill : outline;
++        SDL_SetTextureColorMod(tex, c.r, c.g, c.b);
++        SDL_SetTextureAlphaMod(tex, c.a);
++        for (uint32_t ch : cs) {
++            if (ch == ' ') {
++                at += size * 0.42f;
++                continue;
++            }
++            const Glyph &g = glyphs[ch];
++            if (draw) {
++                const SDL_FRect src{g.x / div, g.y / div, g.w / div, g.h / div};
++                const SDL_FRect d{at - margin * k, base - (g.h - g.drop) * k, g.w * k, g.h * k};
++                SDL_RenderTexture(r, tex, &src, &d);
++            }
++            at += (g.w - 2 * margin) * k + size * 0.15f;
++        }
++        end = at;
++        if (!draw) break;
++    }
++    return std::max(0.0f, end - x - (cs.empty() ? 0 : size * 0.15f));
++}
++
++struct Prompt { const char *name; bool round; SDL_Color c; };
++constexpr SDL_Color kGrey{66, 69, 77, 255};
++Prompt prompt(Button b) {
++    const std::string kind = frontend_prompt_kind();
++    const bool ps = kind == "playstation", nin = kind == "nintendo";
++    const SDL_Color green{24, 140, 44, 255}, red{200, 32, 32, 255}, yellow{214, 160, 16, 255};
++    switch (b) {
++    case CONFIRM: return ps ? Prompt{"\u2715", true, {38, 104, 214, 255}} : Prompt{"A", true, nin ? kGrey : green};
++    case BACK: return ps ? Prompt{"\u25CB", true, {204, 40, 50, 255}} : Prompt{"B", true, nin ? kGrey : red};
++    case SHIFT: return ps ? Prompt{"\u25B3", true, {30, 150, 120, 255}} : nin ? Prompt{"X", true, kGrey} : Prompt{"Y", true, yellow};
++    case STICK: return ps ? Prompt{"L3", true, kGrey} : Prompt{nin ? "L" : "LS", true, kGrey};
++    case LEFT: return ps ? Prompt{"L1", false, kGrey} : Prompt{nin ? "L" : "LB", false, kGrey};
++    case RIGHT: return ps ? Prompt{"R1", false, kGrey} : Prompt{nin ? "R" : "RB", false, kGrey};
++    default: return nin ? Prompt{"+", true, kGrey} : Prompt{"\u2261", true, kGrey};
++    }
++}
++
++float icon(SDL_Renderer *r, const std::string &name, float x, float cy, float h, bool round, SDL_Color in) {
++    const float px = h * (name.size() == 1 ? 0.72f : name.size() == 2 ? 0.5f : 0.66f);
++    const Sys &t = system_text(r, name, px, {255, 255, 255, 255}, true);
++    const float w = round ? h : std::max(h, t.w + h * 0.45f), y = cy - h / 2;
++    const float rad = round ? h / 2 : h * 0.24f, b = h * 0.07f;
++    box(r, x, y, w, h, rad, {24, 25, 30, 255});
++    box(r, x + b, y + b, w - 2 * b, h - 2 * b, rad - b, {255, 255, 255, 255});
++    const float b2 = b * (round ? 2.2f : 2.6f);
++    box(r, x + b2, y + b2, w - 2 * b2, h - 2 * b2, rad - b2 * 0.8f, in);
++    if (t.tex) {
++        SDL_SetTextureColorMod(t.tex, 255, 255, 255);
++        SDL_SetTextureAlphaMod(t.tex, 255);
++        const SDL_FRect d{x + (w - t.w) / 2, cy - t.h / 2.0f, (float)t.w, (float)t.h};
++        SDL_RenderTexture(r, t.tex, nullptr, &d);
++    }
++    return w;
++}
++
++}  // namespace
++
++float label(SDL_Renderer *r, const std::string &s, float x, float y, float size, SDL_Color fill, SDL_Color outline) {
++    return s.empty() ? 0 : line_of(r, s, x, y, size, fill, outline, true);
++}
++float label_width(SDL_Renderer *r, const std::string &s, float size) {
++    return s.empty() ? 0 : line_of(r, s, 0, 0, size, {}, {}, false);
++}
++
++void box(SDL_Renderer *r, float x, float y, float w, float h, float rad, SDL_Color c) {
++    if (w <= 0 || h <= 0) return;
++    rad = std::clamp(rad, 0.0f, std::min(w, h) / 2);
++    const int seg = rad < 1 ? 1 : std::clamp((int)(rad * 0.9f), 4, 16);
++    const SDL_FColor in{c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, c.a / 255.0f}, out{in.r, in.g, in.b, 0};
++    constexpr float kSoft = 0.5f;  // (the edge fades over a pixel)
++    std::vector<SDL_Vertex> v{{{x + w / 2, y + h / 2}, in, {0, 0}}};
++    std::vector<int> ix;
++    const float cx[4] = {x + w - rad, x + rad, x + rad, x + w - rad}, cy[4] = {y + h - rad, y + h - rad, y + rad, y + rad};
++    for (int q = 0; q < 4; q++)
++        for (int i = 0; i <= seg; i++) {
++            const float a = (q + (float)i / seg) * 1.5707963f, ca = std::cos(a), sa = std::sin(a);
++            v.push_back({{cx[q] + ca * (rad - kSoft), cy[q] + sa * (rad - kSoft)}, in, {0, 0}});
++            v.push_back({{cx[q] + ca * (rad + kSoft), cy[q] + sa * (rad + kSoft)}, out, {0, 0}});
++        }
++    const int n = 4 * (seg + 1);
++    for (int i = 0; i < n; i++) {
++        const int a = 1 + 2 * i, b = 1 + 2 * ((i + 1) % n);
++        for (int q : {0, a, b, a, a + 1, b, a + 1, b, b + 1}) ix.push_back(q);
++    }
++    SDL_RenderGeometry(r, nullptr, v.data(), (int)v.size(), ix.data(), (int)ix.size());
++}
++
++float key(SDL_Renderer *r, const std::string &name, float x, float cy, float h, bool round) {
++    return icon(r, name, x, cy, h, round, kGrey);
++}
++float button(SDL_Renderer *r, Button b, float x, float cy, float h) {
++    const Prompt p = prompt(b);
++    return icon(r, p.name, x, cy, h, p.round, p.c);
++}
++bool gamepad_last() { return frontend_prompt_kind() != "keyboard"; }
++
++void open(Pad &p, bool plain, bool text_empty) {
++    p = Pad{};
++    p.plain = plain;
++    p.page = plain || text_empty ? 0 : 1;
++    p.shifted = !plain && text_empty;
++    held_button = -1;
++    next_stick = SDL_GetTicks() + 250;  // (a stick already held as it opens)
++}
++
++Act event(Pad &p, const SDL_Event &ev, std::string &out) {
++    if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
++        if (ev.gbutton.button == held_button) held_button = -1;
++        return USED;
++    }
++    if (ev.type != SDL_EVENT_GAMEPAD_BUTTON_DOWN) return NONE;
++    const int b = ev.gbutton.button;
++    held_button = (b >= SDL_GAMEPAD_BUTTON_DPAD_UP && b <= SDL_GAMEPAD_BUTTON_DPAD_RIGHT) || b == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER ? b : -1;
++    next_held = SDL_GetTicks() + 380;
++    return press(p, b, out);
++}
++
++Act repeat(Pad &p, std::string &out) {
++    const Uint64 now = SDL_GetTicks();
++    if (held_button >= 0 && now >= next_held) {
++        next_held = now + 90;
++        return press(p, held_button, out);
++    }
++    SDL_Gamepad *g = nullptr;
++    int n = 0;
++    SDL_JoystickID *ids = SDL_GetGamepads(&n);
++    for (int i = 0; i < n && !g; i++) g = SDL_GetGamepadFromID(ids[i]);
++    SDL_free(ids);
++    if (!g) return NONE;
++    const int ax = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTX), ay = SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_LEFTY);
++    if (std::abs(ax) < 18000 && std::abs(ay) < 18000) {
++        next_stick = 0;
++        return NONE;
++    }
++    if (now < next_stick) return NONE;
++    next_stick = now + (next_stick ? 110 : 320);
++    if (std::abs(ax) > std::abs(ay)) move(p, ax > 0 ? 1 : -1, 0);
++    else move(p, 0, ay > 0 ? 1 : -1);
++    return USED;
++}
++
++float height(float w, bool) { return w * (0.02f + kRows * 0.092f + 0.095f); }
++
++void draw(SDL_Renderer *r, const Pad &p, float x, float y, float w, const std::string &done, const std::string &cancel) {
++    const float h = height(w, p.plain), in = w * 0.02f, cw = (w - 2 * in) / kCols, ch = w * 0.092f, gap = cw * 0.05f;
++    box(r, x, y, w, h, w * 0.025f, {12, 12, 16, 225});
++    for (int row = 0; row < kRows; row++)
++        for (int col = 0; col < kCols; col++) {
++            const std::string s = key_at(p, row, col);
++            const bool on = row == p.row && col == p.col;
++            const float kx = x + in + col * cw + gap, ky = y + in + row * ch + gap, kw = cw - 2 * gap, kh = ch - 2 * gap;
++            if (on) {  // the chosen one as the game's chosen button: red in a pale yellow frame
++                const float f = cw * 0.06f;
++                box(r, kx - f, ky - f, kw + 2 * f, kh + 2 * f, kh * 0.28f, {255, 226, 120, 255});
++                box(r, kx, ky, kw, kh, kh * 0.24f, {232, 22, 14, 255});
++            } else {
++                box(r, kx, ky, kw, kh, kh * 0.24f, {48, 40, 40, 255});
++            }
++            const float size = ch * 0.4f, tw = label_width(r, s, size);
++            label(r, s, kx + (kw - tw) / 2, ky + (kh - size) / 2, size, on ? SDL_Color{255, 255, 255, 255} : SDL_Color{255, 150, 40, 255});
++        }
++    // the other buttons, along the bottom
++    struct Hint { Button b; std::string words; };
++    std::vector<Hint> hints;
++    if (!p.plain) hints.push_back({SHIFT, p.page == 0 ? "abc" : p.page == 1 ? "àéü" : "ABC"});
++    hints.push_back({LEFT, lang::tr("Delete")});
++    hints.push_back({RIGHT, lang::tr("Space")});
++    if (!cancel.empty()) hints.push_back({BACK, cancel});
++    hints.push_back({START, done});
++    float size = w * 0.026f, total = 0;
++    const float ih = w * 0.056f, cy = y + in + kRows * ch + w * 0.045f;
++    auto wide = [&](const Hint &q) {
++        const std::string n = prompt(q.b).name;
++        return (prompt(q.b).round ? ih : std::max(ih, ih * 1.25f)) + size * 0.6f + label_width(r, q.words, size);
++    };
++    for (int pass = 0; pass < 2; pass++) {
++        total = 0;
++        for (const Hint &q : hints) total += wide(q);
++        const float room = w - 2 * in - (hints.size() - 1) * size;
++        if (total <= room) break;
++        size *= std::max(0.6f, room / total);  // (long words of another language)
++    }
++    const float space = (w - 2 * in - total) / hints.size();
++    float at = x + in + space / 2;
++    for (const Hint &q : hints) {
++        const float iw = button(r, q.b, at, cy, ih);
++        label(r, q.words, at + iw + size * 0.6f, cy - size / 2, size, {255, 255, 255, 255});
++        at += wide(q) + space;
++    }
++}
++
++}  // namespace letterpad
+diff --git a/runtime/letterpad.h b/runtime/letterpad.h
+new file mode 100644
+index 0000000..7d2067f
+--- /dev/null
++++ b/runtime/letterpad.h
+@@ -0,0 +1,37 @@
++// Letters for a gamepad: a small on-screen pad of keys (d-pad or left stick to move, the confirm button types, the left
++// shoulder deletes, the right one makes a space), for a text field of ours: the software keyboard (menu.cpp) and the
++// character search (search.cpp). Drawn as the game's own buttons are, with the game's letters where its text folder has
++// them (tools/make_text.py's letters.png), else in the system font. Window pixels throughout.
++#pragma once
++#include <SDL3/SDL.h>
++
++#include <string>
++
++namespace letterpad {
++
++struct Pad {
++    int page = 0, row = 1, col = 0;  // the key chosen
++    bool plain = false;              // capitals and digits only (a search)
++    bool shifted = false;            // capitals until a letter is typed (a name's first)
++};
++enum Act { NONE, USED, TYPE, ERASE, DONE, CANCEL };  // USED: nothing to do for the field; TYPE: "out" (UTF-8)
++
++void open(Pad &p, bool plain, bool text_empty);
++Act event(Pad &p, const SDL_Event &ev, std::string &out);  // a gamepad's button (NONE: not one it knows)
++Act repeat(Pad &p, std::string &out);  // once a host frame: the left stick, and what is held down
++float height(float w, bool plain);     // how tall draw() makes it (its line of buttons too)
++void draw(SDL_Renderer *r, const Pad &p, float x, float y, float w, const std::string &done, const std::string &cancel);
++
++// ---- what it is drawn with, for the fields beside it
++// a line of text: size the capitals' height, y their top; returns its width. An outline of no opacity: none
++float label(SDL_Renderer *r, const std::string &s, float x, float y, float size, SDL_Color fill, SDL_Color outline = {0, 0, 0, 0});
++float label_width(SDL_Renderer *r, const std::string &s, float size);
++void box(SDL_Renderer *r, float x, float y, float w, float h, float radius, SDL_Color c);  // rounded, smooth edges
++// a key's or a button's picture ("F", "LB": square; round: a gamepad's face button or stick), h tall, centred on cy;
++// returns its width
++float key(SDL_Renderer *r, const std::string &name, float x, float cy, float h, bool round = false);
++enum Button { CONFIRM, BACK, SHIFT, STICK, LEFT, RIGHT, START };
++float button(SDL_Renderer *r, Button b, float x, float cy, float h);  // the same by what it does, for the gamepad in use
++bool gamepad_last();                                                  // a gamepad was used last (else the keyboard)
++
++}  // namespace letterpad
+diff --git a/runtime/look.cpp b/runtime/look.cpp
+new file mode 100644
+index 0000000..174a985
+--- /dev/null
++++ b/runtime/look.cpp
+@@ -0,0 +1,1118 @@
++// Any colour for the player's character (look.h). Dragon Ball Fusions 2.2.0's addresses; the fields were read in its
++// code. Character Creation and the Changing Room are one object, the maker (update 0x401374, looked up by the pages as
++// 0x56db2348). Per kind of colour it keeps a list with room for 200 rows of 0xb0 bytes, of which the game fills the
++// first dozens; a row holds a colour for each part of the character, and what the character wears or saves is read
++// from the rows chosen, as plain colours, never as a number. So the last row, which the game never fills, is ours:
++// it gets the player's colours and is chosen as the game chooses a row, and the game makes the model, asks about
++// unsaved changes and saves by itself. The save holds colours the game can hold, 8 bits a channel, with or without us.
++//   While the sliders move, the character is coloured in place: its meshes keep the number of their part in the
++// vertices' alpha (the maker asks for that), and the game's own function that colours them (0x40f91c) goes over them
++// again. Only what the game paints into the face's picture (the eyes, the eyebrows in the hair's colour) needs the
++// model made again; that is done when the sliders rest.
++//   Body types and poses: the page of parts gets more rows (its table of steps is data), whose lists are the game's own
++// list page, that of the heights. A body is a size (kept in the look) and a build (in the character's row, for how it
++// stands and moves); the game's own characters have 21 of them, its page of heights offers 4. A pose is a number in
++// the character's row too, one for standing and one for the pose struck now and then; both are values the game's own
++// characters have, so any game reads the save. The pose after a won battle has no place in the row: it is kept in a
++// file in the save's folder. The names in the lists are those of the characters who have the body or strike the pose,
++// so they come in the game's language.
++#include "look.h"
++
++#include <filesystem>
++#include <algorithm>
++#include <atomic>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <fstream>
++#include <map>
++#include <mutex>
++#include <string>
++#include <vector>
++
++#include "bind.h"
++#include "cpu.h"
++#include "gameaddr.h"
++#include "kernel.h"
++#include "lang.h"
++#include "letterpad.h"
++#include "mods.h"
++#include "profile.h"
++
++namespace look {
++namespace {
++
++namespace maker {
++constexpr u32 kPreview = 0x88, kBuilt = 0x3801e, kKind = 0x4bc, kNow = 0x444, kPicked = 0x480, kCounts = 0x4dc;
++constexpr u32 kRows = 0x4694, kList = 0x8980, kRow = 0xb0, kOurs = 199, kRowId = 0xa8;
++constexpr u32 kShownType = 0x37f98, kShownNow = 0x37f9c, kSaved = 0x37fdc, kAgain = 0x3801a;
++}  // namespace maker
++namespace preview {
++constexpr u32 kModel = 0x14, kLook = 0x18, kColours = 0x1f0, kFlags = 0x30c, kBusy = 2;
++}
++GameAddr kFind{0x158e28};
++constexpr u32 kPageBlackboard = 0x18, kMakerKey = 0x56db2348, kPageState = 0x2c;
++GameAddr kRoomEnter{0x3697c0};  // the page with the parts comes up (virtual)
++GameAddr kColourEnter{0x36b2a4};  // the page with the swatches (virtual)
++GameAddr kColourButton{0x36b084};  // f(page, button, 1 pressed / 2 chosen) (virtual)
++GameAddr kGoTo{0x3f2b68};  // f(page, the page's name, 1, 0)
++constexpr u32 kPartsPage = 0xbb88a7be;
++GameAddr kChildOf{0x13cc5c}, kFocus{0x3f48cc};
++constexpr u32 kSwatch = 0x16dd9ce5;
++GameAddr kColourMeshes{0x40f91c};  // f(builder, model, 16 colours, keep the parts' numbers)
++GameAddr kLooks{0x41ece8}, kLookOf{0x58d1f0};
++constexpr u32 kHero = 0x1677722f;
++GameAddr kMode{0x6fdd24};  // +1: 2 in the Changing Room
++
++// what a colour page changes: the maker's number for it, its place in the choices (cur / picked), the list, and which
++// of a row's colours it sets (by the character's colour number)
++struct Kind { int field; u32 at; int list; int n; int part[4]; bool face; };
++constexpr Kind kKinds[] = {
++    {0xc, 0x10, 1, 1, {1}, false},          // skin
++    {0xd, 0x18, 0, 2, {3, 4}, true},        // hair
++    {0xa, 0x2c, 3, 3, {5, 6, 2}, false},    // top
++    {0xb, 0x30, 4, 4, {7, 8, 9, 10}, false},  // bottom
++    {0xe, 0x38, 5, 1, {12}, true},          // eyes
++};
++const Kind *kind_of(int page_kind) {  // (0x36ad64's and 0x4011b0's tables: the list each page of the maker shows, and the choice it sets)
++    switch (page_kind) {
++    case 3: return &kKinds[1];
++    case 5: return &kKinds[0];
++    case 9: return &kKinds[2];
++    case 11: return &kKinds[3];
++    case 12: return &kKinds[4];
++    default: return nullptr;
++    }
++}
++
++struct Hsv { float h = 0, s = 0, v = 0; };
++struct Rgb { float c[3]; };
++Rgb rgb_of(const Hsv &x) {
++    Rgb o;
++    for (int i = 0; i < 3; i++) {
++        const float k = std::fmod((i == 0 ? 5 : i == 1 ? 3 : 1) + x.h * 6, 6.0f);
++        const float f = x.v - x.v * x.s * std::clamp(std::min(k, 4 - k), 0.0f, 1.0f);
++        o.c[i] = std::round(f * 255) / 255;  // (as the save keeps it)
++    }
++    return o;
++}
++Hsv hsv_of(const Rgb &c, const Hsv &was = {}) {
++    const float mx = std::max({c.c[0], c.c[1], c.c[2]}), mn = std::min({c.c[0], c.c[1], c.c[2]}), d = mx - mn;
++    Hsv o{was.h, mx > 0 ? d / mx : was.s, mx};
++    if (d > 1e-5f) {
++        o.h = mx == c.c[0] ? std::fmod((c.c[1] - c.c[2]) / d + 6, 6.0f) : mx == c.c[1] ? (c.c[2] - c.c[0]) / d + 2 : (c.c[0] - c.c[1]) / d + 4;
++        o.h /= 6;
++    }
++    return o;
++}
++u32 word_of(const Rgb &c) {
++    return (u32)std::lround(c.c[0] * 255) << 16 | (u32)std::lround(c.c[1] * 255) << 8 | (u32)std::lround(c.c[2] * 255);
++}
++Rgb rgb_of_word(u32 w) { return {{(w >> 16 & 255) / 255.0f, (w >> 8 & 255) / 255.0f, (w & 255) / 255.0f}}; }
++
++enum Row { PARTS, HUE, STRENGTH, LIGHT, LAST, ROWS };
++enum Ask { NOTHING, OPEN, KEEP, LEAVE };
++
++bool on_;
++std::mutex m;  // all below but the atomics (the game's thread, the pad's, the window's)
++std::atomic<u64> seen;        // the VBlank the swatches were last up in
++std::atomic<bool> open_;
++struct Sheet {
++    const Kind *kind = nullptr;
++    Hsv col[4];
++    int part = 0, row = HUE, slot = 0;
++    bool ours = false;      // the character's choice is our row (the bar is ticked)
++    Ask ask = NOTHING;
++    u32 version = 0;        // changes with the colours
++    int dragging = 0;       // the mouse holds this slider (HUE..LIGHT)
++} s;
++std::vector<u32> last;        // the last colours made here, newest first
++bool last_read;
++constexpr size_t kLast = 9;
++
++bool trace() {
++    static const bool t = getenv("RECOMP_LOOK_TRACE") != nullptr;
++    return t;
++}
++float rf(u32 a) { float f; const u32 w = r32(a); memcpy(&f, &w, 4); return f; }
++void wf(u32 a, float f) { u32 w; memcpy(&w, &f, 4); w32(a, w); }
++bool up() { return on_ && seen && g_frame - seen < 6; }
++
++std::string last_path() { return mods::data_root() + "/colours.txt"; }
++void read_last() {  // (m held)
++    if (last_read) return;
++    last_read = true;
++    std::ifstream f(last_path());
++    std::string line;
++    while (std::getline(f, line) && last.size() < kLast)
++        if (line.size() == 7 && line[0] == '#') last.push_back((u32)strtoul(line.c_str() + 1, nullptr, 16));
++}
++void remember(const std::vector<u32> &cols) {  // (m held)
++    for (auto it = cols.rbegin(); it != cols.rend(); ++it) {
++        last.erase(std::remove(last.begin(), last.end(), *it), last.end());
++        last.insert(last.begin(), *it);
++    }
++    if (last.size() > kLast) last.resize(kLast);
++    std::ofstream f(last_path());
++    for (u32 c : last) {
++        char b[16];
++        snprintf(b, sizeof b, "#%06X\n", c);
++        f << b;
++    }
++}
++
++// ---- the game's thread
++u32 row_at(u32 mk, const Kind &k, u32 row) { return mk + maker::kRows + maker::kList * k.list + maker::kRow * row; }
++u32 now_at(u32 mk, const Kind &k) { return mk + maker::kNow + k.at; }
++u32 picked_at(u32 mk, const Kind &k) { return mk + maker::kPicked + k.at; }
++void make_again(u32 mk) {  // (the maker compares its choices with those shown: made to differ)
++    w32(mk + maker::kShownType, 0xffffffff);
++    w8(mk + maker::kAgain, 1);
++    if (trace()) LOG("[look] made again (%d)\n", r8(mk + maker::kAgain + 3));
++}
++
++u32 page_, builder_;
++u32 colour_vtable;
++u8 ours_was[maker::kRow];  // the row of the player's own colour as it was then (the sliders work in it)
++u32 before_;           // the choice shown when the sliders opened
++u32 drawn_, made_;     // the colours' version on the model, and in the model's pictures
++u64 changed_at;
++
++void write_row(u32 mk, const Kind &k) {  // the sheet's colours into our row
++    const u32 r = row_at(mk, k, maker::kOurs);
++    for (int i = 0; i < k.n; i++) {
++        const Rgb c = rgb_of(s.col[i]);
++        for (int j = 0; j < 3; j++) wf(r + 12 * k.part[i] + 4 * j, c.c[j]);
++    }
++}
++
++// the colours on the model that is up; false: there is none yet
++bool colour_model(CPU *c, u32 mk, const Kind &k) {
++    const u32 p = mk + maker::kPreview, model = r32(p + preview::kModel);
++    if (!model || (r8(p + preview::kFlags) & preview::kBusy)) return false;
++    const u32 r = row_at(mk, k, maker::kOurs);
++    for (int i = 0; i < k.n; i++)
++        for (int j = 0; j < 3; j++) w32(p + preview::kColours + 16 * k.part[i] + 4 + 4 * j, r32(r + 12 * k.part[i] + 4 * j));
++    if (!builder_) {  // (the function reads two fields of its builder: the body too, and whether to stop)
++        builder_ = mem::hle_alloc(0x1000);
++        memset(gptr(builder_), 0, 0x1000);
++        w8(builder_ + 6, 1);
++    }
++    rt_guest_call(c, kColourMeshes, builder_, model, p + preview::kColours, 1);
++    return true;
++}
++
++void work(CPU *c, u32 mk) {
++    const Kind *k = kind_of((s8)r8(mk + maker::kKind));
++    const bool shown = page_ && k && r32(page_) == colour_vtable && r8(page_ + kPageState) == 2;
++    if (trace()) {
++        static u32 was = ~0u, key;
++        key = r8(mk + maker::kKind) << 8 | (page_ ? r8(page_ + kPageState) : 0xff);
++        if (key != was) LOG("[look] maker %08x page kind %d, colour page %08x state %x\n", mk, (s8)(key >> 8), page_, key & 255), was = key;
++    }
++    std::unique_lock<std::mutex> l(m);  // (let go around the game's functions: they may hand over to another thread, that of the pad too)
++    if (!shown) {
++        if (s.kind && open_) {  // (the page went away without an answer: as if left)
++            open_ = false;
++            if (r8(mk + maker::kBuilt)) memcpy(gptr(row_at(mk, *s.kind, maker::kOurs)), ours_was, maker::kRow), w32(now_at(mk, *s.kind), before_);
++        }
++        s.kind = nullptr;
++        s.ask = NOTHING;
++        return;
++    }
++    seen = g_frame;
++    if (s.kind != k) {
++        s = Sheet{};
++        s.kind = k;
++        open_ = false;
++    }
++    s.ours = r32(picked_at(mk, *k)) == maker::kOurs;
++    const Ask ask = s.ask;
++    s.ask = NOTHING;
++    if (ask == OPEN && !open_) {
++        read_last();
++        before_ = r32(now_at(mk, *k));
++        const u32 from = row_at(mk, *k, std::min(before_, maker::kOurs)), ours = row_at(mk, *k, maker::kOurs);
++        memcpy(ours_was, gptr(ours), maker::kRow);
++        if (from != ours) memcpy(gptr(ours), gptr(from), maker::kRow);
++        w32(ours + maker::kRowId, maker::kOurs);
++        w32(now_at(mk, *k), maker::kOurs);  // (the same colours: nothing to make again)
++        for (int i = 0; i < k->n; i++) {
++            Rgb x;
++            for (int j = 0; j < 3; j++) x.c[j] = std::clamp(rf(ours + 12 * k->part[i] + 4 * j), 0.0f, 1.0f);
++            s.col[i] = hsv_of(x);
++        }
++        s.part = 0, s.row = HUE, s.slot = 0;
++        drawn_ = made_ = s.version;
++        open_ = true;
++        if (trace()) LOG("[look] open from row %u of %u\n", before_, r32(mk + maker::kCounts + 4 * k->list));
++    }
++    if (!open_) return;
++    if (ask == LEAVE) {
++        w32(now_at(mk, *k), before_);
++        memcpy(gptr(row_at(mk, *k, maker::kOurs)), ours_was, maker::kRow);  // (a colour of the player's own from before)
++        if (s.version) make_again(mk);
++        s.version = drawn_ = made_ = 0;
++        open_ = false;
++        return;
++    }
++    if (drawn_ != s.version) {
++        write_row(mk, *k);
++        const u32 version = s.version;
++        l.unlock();
++        const bool done = colour_model(c, mk, *k);
++        l.lock();
++        if (done) drawn_ = version, changed_at = g_frame;
++    }
++    const bool rest = g_frame - changed_at > 24 && !s.dragging;
++    if (k->face && made_ != s.version && drawn_ == s.version && (rest || ask == KEEP)) made_ = s.version, make_again(mk);
++    if (ask == KEEP) {
++        std::vector<u32> cols;
++        for (int i = 0; i < k->n; i++) cols.push_back(word_of(rgb_of(s.col[i])));
++        remember(cols);
++        w32(picked_at(mk, *k), maker::kOurs);
++        w32(mk + maker::kSaved + k->at, 0xffffffff);  // (so that it counts as a change, also from one of ours to another)
++        s.version = drawn_ = made_ = 0;
++        open_ = false;
++        if (trace()) LOG("[look] kept %06x\n", cols[0]);
++        l.unlock();
++        rt_guest_call(c, kGoTo, page_, kPartsPage, 1, 0);
++    }
++}
++
++void show_pose(CPU *c, u32 mk);
++void maker_hook(CPU *c) {
++    static bool inside;
++    if (inside || !c->r[0]) return;
++    inside = true;
++    show_pose(c, c->r[0]);
++    work(c, c->r[0]);
++    inside = false;
++}
++
++// the Changing Room opens with the character's colours: one the lists do not have is our row's
++void adopt(CPU *c, u32 mk) {
++    const u32 look = rt_guest_call(c, kLookOf, rt_guest_call(c, kLooks), kHero);
++    if (!look || !kernel::guest_readable(look, 0x120)) return;
++    for (const Kind &k : kKinds) {
++        const u32 row = r32(picked_at(mk, k));
++        bool same = true;
++        auto theirs = [&](int part) { return look + (part == 12 ? 0xd4 : 0x14 + 12 * part); };
++        for (int i = 0; i < k.n; i++)
++            for (int j = 0; j < 3; j++)
++                if (row >= maker::kOurs || std::fabs(rf(row_at(mk, k, row) + 12 * k.part[i] + 4 * j) - rf(theirs(k.part[i]) + 4 * j)) > 1.01f / 510) same = false;
++        if (trace())
++            for (int i = 0; i < k.n; i++) {
++                const u32 a = theirs(k.part[i]), b = row_at(mk, k, std::min(row, maker::kOurs)) + 12 * k.part[i];
++                LOG("[look] list %d of %u, row %u, colour %d: %.3f %.3f %.3f, the row's %.3f %.3f %.3f\n", k.list, r32(mk + maker::kCounts + 4 * k.list), row, k.part[i],
++                    rf(a), rf(a + 4), rf(a + 8), rf(b), rf(b + 4), rf(b + 8));
++            }
++        if (same) continue;
++        const u32 ours = row_at(mk, k, maker::kOurs);
++        memcpy(gptr(ours), gptr(row_at(mk, k, 0)), maker::kRow);
++        for (int i = 0; i < k.n; i++) memcpy(gptr(ours + 12 * k.part[i]), gptr(theirs(k.part[i])), 12);
++        w32(ours + maker::kRowId, maker::kOurs);
++        w32(now_at(mk, k), maker::kOurs);
++        w32(picked_at(mk, k), maker::kOurs);
++        w32(mk + maker::kSaved + k.at, maker::kOurs);
++    }
++}
++
++u32 maker_of(CPU *c, u32 page) { return rt_guest_call(c, kFind, r32(page + kPageBlackboard), kMakerKey); }
++
++// ---- body types and poses (the game's thread)
++GameAddr kSteps{0x6fdd2c};  // the parts page's rows: 13 kinds for Character Creation, 13 for the Changing Room
++constexpr u32 kStepsMax = 13;
++GameAddr kLists{0x3fff30};  // f(maker): what is chosen as the pages open, once the lists are filled
++GameAddr kPartButton{0x368fdc};  // f(page, button, event)
++GameAddr kPartAnswer{0x369c3c};  // f(page, question) (virtual)
++GameAddr kListEnter{0x36a05c};  // f(page): a list page's rows
++GameAddr kSave{0x3ff6c0};  // f(maker): the look and the character into the game's data
++GameAddr kRowText{0x3eac74}, kRowWords{0x3eaba4};  // f(row, text id / words, chosen, not to be had, 0)
++GameAddr kSetWords{0x156410};  // f(text node, words, two of its flags, 1, 0)
++GameAddr kPick{0x3fdd18};  // f(maker, choice, index)
++GameAddr kPlay{0x42ea28};  // f(model, 0, motion, 2, 0, 0, 1)
++GameAddr kClipOf{0x409fbc};  // f({.. +0x20 model}, ?, motion, backwards): the clip of a motion for this character
++GameAddr kFighter{0x409ef8};  // f(model, row): a character comes into a battle
++GameAddr kDb{0x6fc1d0}, kRowOf{0x5904f0}, kSaveRow{0x591064};  // f(db, index), f(save, 0 / 1)
++GameAddr kText16{0x158ee0}, kTexts{0x6fe9b8};  // f(the texts, id): UTF-16
++GameAddr kHeightEntries{0x5e3490};  // the game's own four entries of the list of heights
++GameAddr kNthOf{0x13c9dc}, kButtonOf{0x54cd88};
++constexpr u32 kListOf = 0x6cf2c041, kWords = 0x91862ab7, kHeading = 0xde5ba3c7;
++constexpr u32 kRowsList0 = 0x4f4, kCount0 = 0x4c0, kHeight = 8;  // (list 0, and its place in the choices)
++constexpr u32 kOurText = 0x7ec00000;  // text ids of ours: no text of the game has one
++enum { STAND, SECOND, VICTORY, POSES };
++constexpr u8 kPoseKind = 13;          // rows' kinds from 13 on (the game has 0..12)
++constexpr u32 kMotion[POSES] = {0, 0x27, 0x15};
++constexpr u32 kRowBuild = 9, kRowStand = 0xa, kRowSecond = 0xb, kRowId = 0x10, kRowName = 0x18;
++
++struct Body { u8 size, build; u16 like; };  // like: the character (its number in the game's table) whose name it has
++constexpr Body kBodies[] = {
++    {0, 0, 0}, {1, 0, 0}, {2, 0, 0}, {3, 0, 0},  // (the game's four: Small, Normal, Large, Huge)
++    {15, 0, 22}, {6, 0, 52}, {5, 0, 111}, {16, 0, 48}, {10, 0, 60}, {8, 1, 65}, {8, 0, 143}, {4, 0, 240}, {4, 1, 85}, {7, 0, 323},
++    {7, 1, 63}, {11, 0, 76}, {14, 1, 96}, {9, 0, 58}, {17, 1, 102}, {18, 0, 101}, {3, 2, 106},
++};
++constexpr int kBodyCount = sizeof kBodies / sizeof kBodies[0];
++// the poses in the order shown: number, and who strikes it (n: the same character's n-th)
++struct PoseName { u8 pose, n; u16 like; };
++constexpr PoseName kPoses[] = {
++    {21, 0, 4}, {22, 2, 4}, {3, 3, 4}, {2, 4, 4}, {23, 0, 19}, {20, 0, 22}, {35, 0, 24}, {13, 2, 24}, {8, 0, 73}, {4, 0, 32}, {11, 0, 42},
++    {24, 0, 43}, {30, 0, 45}, {31, 0, 46}, {34, 0, 49}, {26, 0, 50}, {15, 0, 53}, {27, 0, 52}, {28, 0, 40}, {29, 0, 35}, {12, 0, 39},
++    {32, 0, 21}, {33, 0, 51}, {9, 0, 56}, {36, 0, 58}, {37, 0, 64}, {38, 0, 65}, {39, 0, 66}, {40, 0, 67}, {41, 0, 68}, {42, 0, 71},
++    {1, 0, 76}, {5, 0, 78}, {43, 0, 85}, {44, 0, 86}, {10, 0, 93}, {47, 0, 94}, {14, 0, 96}, {46, 0, 95}, {7, 0, 106}, {48, 0, 109}, {45, 0, 111},
++    {6, 0, 174}, {25, 0, 187}, {18, 0, 182}, {19, 0, 197}, {17, 0, 226}, {16, 0, 267},
++};
++constexpr int kPoseCount = sizeof kPoses / sizeof kPoses[0];
++constexpr int kMostRows = 64;
++
++struct {
++    int page = -1;         // the pose whose list is up (its rows in the place of the bodies')
++    int body = 0;          // the body, while they are
++    int at = 0;            // the row it opened on
++    int pose[POSES]{};     // the places in the lists
++    bool changed[POSES]{}, body_changed = false;
++    u32 model = 0;
++    int build = 0, stand = 0, second = 0, playing = 0;  // as on the model
++} p_;
++u32 mk_;
++u64 mk_seen;
++u32 entries_;              // guest: rows' entries {size, text id}, the bodies', then the poses'
++std::map<u32, u32> words_;  // our text ids: the words in the game's memory
++int victory_ = 0;          // the place in the victory poses' list, as kept with the save
++bool victory_read, victory_new;
++u32 hero_model_;           // the player's character in this battle
++
++u32 guest_words(const std::string &utf8) {
++    static std::map<std::string, u32> all;
++    u32 &a = all[utf8];
++    if (a) return a;
++    std::vector<u16> w;
++    for (size_t i = 0; i < utf8.size();) {
++        const u8 b = (u8)utf8[i];
++        u32 cp = b;
++        int n = 1;
++        if (b >= 0xe0) cp = b & 15, n = 3;
++        else if (b >= 0xc0) cp = b & 31, n = 2;
++        for (int j = 1; j < n && i + j < utf8.size(); j++) cp = cp << 6 | ((u8)utf8[i + j] & 63);
++        w.push_back((u16)cp);
++        i += n;
++    }
++    w.push_back(0);
++    a = mem::hle_alloc((u32)w.size() * 2 + 2);
++    for (size_t i = 0; i < w.size(); i++) w16(a + 2 * (u32)i, w[i]);
++    return a;
++}
++// a call with words on the stack too
++u32 call_with(CPU *c, u32 fn, u32 a0, u32 a1, u32 a2, u32 a3, std::initializer_list<u32> more) {
++    const u32 sp = c->r[13];
++    c->r[13] = sp - 0x20;
++    u32 at = c->r[13];
++    for (u32 v : more) w32(at, v), at += 4;
++    const u32 r = rt_guest_call(c, fn, a0, a1, a2, a3);
++    c->r[13] = sp;
++    return r;
++}
++u32 child(CPU *c, u32 node, u32 name) { return node ? rt_guest_call(c, kChildOf, node, name, r32(node + 0x64)) : 0; }
++void say(CPU *c, u32 node, const std::string &words) {
++    if (!node) return;
++    const u8 f = r8(node + 0x7b4);
++    call_with(c, kSetWords, node, guest_words(words), f >> 1 & 1, f >> 2 & 1, {1, 0});
++}
++
++const char *pose_title(int which) { return which == STAND ? "Pose" : which == SECOND ? "Second Pose" : "Victory Pose"; }
++
++u32 name_of(CPU *c, int like) { return r32(rt_guest_call(c, kRowOf, r32(kDb), like) + kRowName); }
++
++void entries(CPU *c) {
++    if (!entries_) entries_ = mem::hle_alloc(8 * kMostRows * 2);
++    for (int i = 4; i < kBodyCount; i++) w32(entries_ + 8 * i, kBodies[i].size), w32(entries_ + 8 * i + 4, name_of(c, kBodies[i].like));
++}
++void bodies_in(CPU *c, u32 mk) {  // the bodies after the game's four heights
++    entries(c);
++    for (int i = 4; i < kBodyCount; i++) {
++        const u32 r = mk + kRowsList0 + 12 * i;
++        w32(r, entries_ + 8 * i), w32(r + 4, i), w8(r + 8, 1);
++    }
++    w32(mk + kCount0, kBodyCount);
++}
++u32 text_of(CPU *c, u32 id);
++void poses_in(CPU *c, u32 mk, int which, u32 size) {  // the poses in their place: rows that all have the size chosen
++    const u32 e = entries_ + 8 * kMostRows;
++    int n = 0;
++    auto add = [&](u32 id) {
++        w32(e + 8 * n, size), w32(e + 8 * n + 4, id);
++        const u32 r = mk + kRowsList0 + 12 * n;
++        w32(r, e + 8 * n), w32(r + 4, n), w8(r + 8, 1);
++        n++;
++    };
++    auto ours = [&](u32 k, const std::string &words) {
++        words_[kOurText + k] = guest_words(words);
++        add(kOurText + k);
++    };
++    ours(0, lang::tr("Normal pose"));
++    if (which == VICTORY) ours(1, std::string(lang::tr("Normal pose")) + " 2");
++    for (const PoseName &p : kPoses) {
++        const u32 id = name_of(c, p.like);
++        if (!p.n) { add(id); continue; }
++        const u32 at = 8 + p.pose, words = text_of(c, id), l = 64;
++        u32 &g = words_[kOurText + at];
++        if (!g) g = mem::hle_alloc(2 * l);
++        int i = 0;
++        for (; words && i < (int)l - 4 && r16(words + 2 * i); i++) w16(g + 2 * i, r16(words + 2 * i));
++        w16(g + 2 * i, ' '), w16(g + 2 * i + 2, (u16)('0' + p.n)), w16(g + 2 * i + 4, 0);
++        add(kOurText + at);
++    }
++    w32(mk + kCount0, n);
++}
++u32 text_of(CPU *c, u32 id) { return rt_guest_call(c, kText16, r32(kTexts), id); }
++
++int first_pose(int which) { return which == VICTORY ? 2 : 1; }
++int pose_of(int which, int at) {  // the game's number for a place in the list
++    const int i = at - first_pose(which);
++    return i >= 0 && i < kPoseCount ? kPoses[i].pose : 0;
++}
++int place_of(int which, int pose) {
++    for (int i = 0; i < kPoseCount; i++)
++        if (kPoses[i].pose == pose) return i + first_pose(which);
++    return 0;
++}
++
++std::string victory_path() { return mods::data_root() + "/savedata/recomp_look.txt"; }
++void read_victory() {
++    if (victory_read) return;
++    victory_read = true;
++    std::ifstream f(victory_path());
++    std::string key;
++    int v;
++    while (f >> key >> v)
++        if (key == "victory") victory_ = v < 0 ? 0 : v <= 1 ? v : place_of(VICTORY, v - 1);  // (0, 1: the game's two; then a pose's number + 1)
++}
++
++u32 hero_row() {  // the player's character in the game's data
++    const u32 r = r32(kDb) + 0x350;
++    return r32(r + kRowId) == kHero ? r : 0;
++}
++
++void choose(u32 mk, u32 at, int i) { w32(mk + maker::kNow + at, i), w32(mk + maker::kPicked + at, i); }
++
++void lists_hook(CPU *c) {
++    static bool inside;
++    const u32 mk = c->r[0], ret = c->r[14];
++    if (inside || !mk) return;
++    inside = true;
++    const bool built = r8(mk + maker::kBuilt), room = r8(kMode + 1) == 2;
++    if (!built) p_ = {};
++    if (p_.page < 0 && r32(mk + kCount0) == 4) bodies_in(c, mk);
++    rt_guest_call(c, kLists, mk);
++    if (!built) {
++        read_victory();
++        const u32 row = room ? hero_row() : 0;
++        if (row) {
++            const u32 at = r32(mk + maker::kPicked + kHeight);
++            const int build = r8(row + kRowBuild), size = at < kBodyCount ? kBodies[at].size : -1;
++            for (int i = 0; i < kBodyCount; i++)
++                if (kBodies[i].size == size && kBodies[i].build == build && i != (int)at) {
++                    choose(mk, kHeight, i);
++                    w32(mk + maker::kSaved + kHeight, i);
++                }
++        }
++        const u32 as = r32(kDb) + 0x350;  // (the player's character, or what a new one starts from)
++        p_.pose[STAND] = place_of(STAND, r8(as + kRowStand));
++        p_.pose[SECOND] = place_of(SECOND, r8(as + kRowSecond));
++        p_.pose[VICTORY] = room ? victory_ : 0;  // (a new character has none yet; the save's own stays until it is saved over)
++        p_.body = r32(mk + maker::kPicked + kHeight);
++        if (trace()) LOG("[look] body %d, poses %d %d %d\n", p_.body, p_.pose[0], p_.pose[1], p_.pose[2]);
++    }
++    c->pc = ret;
++    inside = false;
++}
++
++// as the parts' page comes up: from one of our lists, what was chosen there
++void back_to_parts(CPU *c, u32 mk) {
++    if (p_.page < 0) return;
++    const int i = (int)r32(mk + maker::kPicked + kHeight);
++    if (i != p_.at) p_.pose[p_.page] = i, p_.changed[p_.page] = true;
++    if (trace()) LOG("[look] %s: %d -> %d\n", pose_title(p_.page), p_.at, i);
++    const u32 four = kHeightEntries;
++    for (int k = 0; k < 4; k++) {
++        const u32 r = mk + kRowsList0 + 12 * k;
++        w32(r, four + 8 * k), w32(r + 4, k), w8(r + 8, 1);
++    }
++    bodies_in(c, mk);
++    choose(mk, kHeight, p_.body);
++    w32(mk + maker::kShownNow + kHeight, p_.body);
++    if (p_.changed[p_.page]) w32(mk + maker::kSaved + kHeight, 0xffffffff);  // (so that leaving asks)
++    w8(mk + maker::kKind, kPoseKind + p_.page);  // (the row the cursor comes back to)
++    p_.page = -1;
++}
++
++u32 parts_, parts_vtable, parts_list;  // the page with the parts, its list
++std::atomic<int> more_up, more_down;   // rows of it out of sight, above and below (for the window: 0 while it is not up)
++std::atomic<u64> parts_seen;
++constexpr u32 kListTop = 0x4b8, kRowsShown = 5;
++void more_rows() {
++    if (!parts_list || r32(parts_) != parts_vtable || r8(parts_ + kPageState) != 2) return;
++    int n = 0;
++    while (n < (int)kStepsMax && (s8)r8(kSteps + (r8(kMode + 1) == 2 ? kStepsMax : 0) + n) >= 0) n++;
++    const int top = (int)r32(parts_list + kListTop);
++    more_up = top, more_down = std::max(0, (n + 1) / 2 - (int)kRowsShown - top), parts_seen = g_frame;
++}
++
++void write_steps() {  // the parts page's rows; ours after the game's. In the Changing Room also those of Character Creation
++    static const s8 make[] = {0, 1, 2, 3, 4, 5, 12, 9, 11, 13, 14, 15, -1}, room[] = {8, 9, 10, 11, 2, 3, 4, 12, 5, 0, 13, 14, 15};
++    static_assert(sizeof make == kStepsMax && sizeof room == kStepsMax);
++    for (u32 i = 0; i < kStepsMax; i++) w8(kSteps + i, (u8)make[i]), w8(kSteps + kStepsMax + i, (u8)room[i]);
++}
++
++void name_parts(CPU *c, u32 page) {  // the rows' names, where they are ours
++    const u32 parts = r32(page + 0x450c), list = parts ? child(c, r32(parts + 8), kListOf) : 0;
++    parts_ = page, parts_vtable = r32(page), parts_list = list;
++    if (!list) return;
++    for (u32 i = 0; i < kStepsMax; i++) {
++        const s8 kind = (s8)r8(kSteps + (r8(kMode + 1) == 2 ? kStepsMax : 0) + i);
++        if (kind < 0) break;
++        if (kind != 0 && kind < kPoseKind) continue;
++        const u32 row = rt_guest_call(c, kNthOf, list, i);
++        if (!row) continue;
++        say(c, rt_guest_call(c, kChildOf, row, kWords, i), lang::tr(kind ? pose_title(kind - kPoseKind) : "Body Type"));
++        const u32 button = kind ? rt_guest_call(c, kButtonOf, row, 1, r32(row + 0x64)) : 0;
++        if (button) w8(button + 0x214, r8(button + 0x214) | 1);  // (it can be chosen: the page greys the kinds it does not know)
++    }
++}
++
++// "Auto Set" draws from every row of the page and every body: while it may, it sees the game's own rows and heights only
++u32 as_the_games(CPU *c, u32 fn, u32 mk) {
++    const u32 a[4] = {c->r[0], c->r[1], c->r[2], c->r[3]};
++    const bool make = r8(kMode + 1) != 2 && mk && p_.page < 0;
++    u32 end = 0;
++    while (end < kStepsMax && r8(kSteps + end) < kPoseKind) end++;
++    const u8 was = r8(kSteps + end);
++    const u32 n = mk ? r32(mk + kCount0) : 0;
++    if (make) w8(kSteps + end, 0xff), w32(mk + kCount0, std::min(n, 4u));
++    const u32 r = rt_guest_call(c, fn, a[0], a[1], a[2], a[3]);
++    if (make) {
++        w8(kSteps + end, was);
++        if (r32(mk + kCount0) == std::min(n, 4u)) w32(mk + kCount0, n);
++    }
++    return r;
++}
++void answer_hook(CPU *c) {  // the parts page's questions answered ("Auto Set" asks when something was chosen)
++    static bool inside;
++    if (inside) return;
++    inside = true;
++    const u32 ret = c->r[14];
++    c->r[0] = as_the_games(c, kPartAnswer, maker_of(c, c->r[0]));
++    c->pc = ret;
++    inside = false;
++}
++
++void part_button_hook(CPU *c) {
++    static bool inside;
++    if (inside || c->r[2] != 1) return;
++    const u32 page = c->r[0], button = c->r[1], ret = c->r[14], i = r32(button + 0x64);
++    const u32 step = kSteps + (r8(kMode + 1) == 2 ? kStepsMax : 0) + i;
++    const bool row = !strncmp((const char *)gptr(button + 0x1b0), "part_vari", 10);
++    if (row && (i >= kStepsMax || (s8)r8(step) < kPoseKind)) return;
++    inside = true;
++    const u32 mk = maker_of(c, page);
++    if (!row) {
++        c->r[0] = as_the_games(c, kPartButton, mk);
++        c->pc = ret;
++        inside = false;
++        return;
++    }
++    const int which = r8(step) - kPoseKind;
++    w8(step, 0);  // (the page opens the heights' list)
++    const u32 r = rt_guest_call(c, kPartButton, page, button, 1);
++    w8(step, (u8)(kPoseKind + which));
++    p_.page = which;
++    p_.body = (int)r32(mk + maker::kPicked + kHeight);
++    p_.at = p_.pose[which];
++    poses_in(c, mk, which, kBodies[std::clamp(p_.body, 0, kBodyCount - 1)].size);
++    choose(mk, kHeight, p_.at);
++    w32(mk + maker::kShownNow + kHeight, p_.at);
++    c->r[0] = r;
++    c->pc = ret;
++    inside = false;
++}
++
++void list_hook(CPU *c) {  // a list page: its heading, where it is ours
++    static bool inside;
++    if (inside) return;
++    const u32 page = c->r[0], ret = c->r[14], mk = maker_of(c, page);
++    if (!mk || r8(mk + maker::kKind) != 0) return;
++    inside = true;
++    rt_guest_call(c, kListEnter, page);
++    const u32 head = r32(page + 0x94);
++    say(c, head ? child(c, r32(head + 8), kHeading) : 0, lang::tr(p_.page < 0 ? "Choose your body type!" : "Choose a pose!"));
++    c->pc = ret;
++    inside = false;
++}
++void row_text_hook(CPU *c) {
++    if ((c->r[1] & 0xffff0000) != kOurText) return;
++    const auto it = words_.find(c->r[1]);
++    if (it == words_.end()) return;
++    c->r[1] = it->second;
++    c->pc = kRowWords;
++}
++
++// how the model stands: the game asks which clip a motion has for this character by the numbers on the model, so the
++// maker's model gets the ones chosen before each answer, and the motion is started again when they change
++void stand(u32 model) {
++    const int body = p_.page < 0 ? (int)r32(mk_ + maker::kNow + kHeight) : p_.body, now = (int)r32(mk_ + maker::kNow + kHeight);
++    auto pose = [&](int which) { return pose_of(which, p_.page == which ? now : p_.pose[which]); };
++    if (body >= 0 && body < kBodyCount) p_.build = kBodies[body].build;
++    p_.stand = pose(STAND), p_.second = pose(SECOND);
++    w32(model + 0x184, p_.build), w32(model + 0x170, p_.stand), w32(model + 0x174, p_.second);
++}
++bool maker_model(u32 model) { return mk_ && g_frame - mk_seen < 6 && model == r32(mk_ + maker::kPreview + preview::kModel); }
++// a pose's clip, from the rows for the second pose, which has them all
++u32 clip_of(u32 model, int pose) {
++    const u32 t = r32(model + 0x164), n = r32(model + 0x168);
++    for (u32 i = 0; i < n; i++)
++        if (r32(t + 16 * i) == kMotion[SECOND] && r8(t + 16 * i + 7) == pose) return r32(t + 16 * i + 12);
++    return 0;
++}
++u32 other_victory(u32 model) {  // that of the other gender
++    const u32 t = r32(model + 0x164), n = r32(model + 0x168), g = r32(model + 0x16c);
++    for (u32 i = 0; i < n; i++)
++        if (r32(t + 16 * i) == kMotion[VICTORY] && r8(t + 16 * i + 5) != g) return r32(t + 16 * i + 12);
++    return 0;
++}
++void clip_hook(CPU *c) {
++    const u32 model = r32(c->r[0] + 0x20);
++    if (!model) return;
++    const bool ours = maker_model(model);
++    if (ours) stand(model);
++    if (c->r[2] != kMotion[VICTORY] || c->r[3] || !(ours || model == hero_model_) || !r8(model + 0x161)) return;
++    const int at = !ours ? victory_ : p_.page == VICTORY ? (int)r32(mk_ + maker::kNow + kHeight) : p_.pose[VICTORY];
++    const u32 clip = at == 1 ? other_victory(model) : at ? clip_of(model, pose_of(VICTORY, at)) : 0;
++    if (!clip) return;
++    if (trace()) LOG("[look] victory: clip %x\n", clip);
++    c->r[0] = clip;
++    c->pc = c->r[14];
++}
++void fighter_hook(CPU *c) {
++    if (r32(c->r[1] + kRowId) != kHero) {
++        if (hero_model_ == c->r[0]) hero_model_ = 0;
++        return;
++    }
++    read_victory();
++    hero_model_ = c->r[0];
++    if (trace()) LOG("[look] the player's character %08x in a battle, victory pose %d\n", hero_model_, victory_);
++}
++
++void show_pose(CPU *c, u32 mk) {  // every frame of the maker
++    if (mk != mk_) p_.model = 0;
++    mk_ = mk, mk_seen = g_frame;
++    more_rows();
++    const u32 p = mk + maker::kPreview, model = r32(p + preview::kModel);
++    if (p_.page >= 0) w32(mk + maker::kShownNow + kHeight, r32(mk + maker::kNow + kHeight));  // (a pose is no other look: the model stays)
++    if (!model || (r8(p + preview::kFlags) & preview::kBusy) || !r32(model + 0x13c) || !r8(mk + maker::kBuilt)) return;
++    const int now = (int)r32(mk + maker::kNow + kHeight), was[] = {p_.build, p_.stand, p_.second, p_.playing};
++    stand(model);
++    p_.playing = p_.page < 0 ? STAND : p_.page * 1000 + now;
++    if (p_.model == model && was[0] == p_.build && was[1] == p_.stand && was[2] == p_.second && was[3] == p_.playing) return;
++    const bool fresh = p_.model != model;
++    p_.model = model;
++    if (fresh && p_.playing == STAND) return;  // (it came up standing as it should)
++    if (trace()) LOG("[look] build %d, stands %d, second %d, plays %d\n", p_.build, p_.stand, p_.second, p_.playing);
++    call_with(c, kPlay, model, 0, kMotion[p_.page < 0 ? 0 : p_.page], 2, {0, 0, 1});
++}
++
++void save_hook(CPU *c) {
++    static bool inside;
++    if (inside) return;
++    inside = true;
++    const u32 mk = c->r[0], ret = c->r[14];
++    const int body = (int)r32(mk + maker::kPicked + kHeight);
++    const u32 r = rt_guest_call(c, kSave, mk);
++    const u32 save = r32(r32(kDb) + 0xc2c);
++    const u32 rows[] = {hero_row(), rt_guest_call(c, kSaveRow, save, 0), rt_guest_call(c, kSaveRow, save, 1)};
++    for (u32 row : rows) {
++        if (!row || r32(row + kRowId) != kHero) continue;
++        if (body >= 0 && body < kBodyCount) w8(row + kRowBuild, kBodies[body].build);
++        if (p_.changed[STAND]) w8(row + kRowStand, (u8)pose_of(STAND, p_.pose[STAND]));
++        if (p_.changed[SECOND]) w8(row + kRowSecond, (u8)pose_of(SECOND, p_.pose[SECOND]));
++        if (trace()) LOG("[look] row %08x: build %d, poses %d %d\n", row, r8(row + kRowBuild), r8(row + kRowStand), r8(row + kRowSecond));
++    }
++    if (victory_ != p_.pose[VICTORY] || r8(kMode + 1) != 2) {
++        std::lock_guard<std::mutex> l(m);
++        victory_ = p_.pose[VICTORY], victory_new = true;
++    }
++    c->r[0] = r;
++    c->pc = ret;
++    inside = false;
++}
++
++void room_hook(CPU *c) {
++    static bool inside;
++    if (inside) return;
++    inside = true;
++    const u32 page = c->r[0], ret = c->r[14], mk = maker_of(c, page);
++    const bool built = !mk || r8(mk + maker::kBuilt);
++    write_steps();
++    if (mk) back_to_parts(c, mk);
++    rt_guest_call(c, kRoomEnter, page);
++    name_parts(c, page);
++    if (!built && r8(kMode + 1) == 2) adopt(c, mk);
++    c->pc = ret;
++    inside = false;
++}
++
++bool swallow_;  // the page chooses a swatch by itself as it opens: not the player's
++void colour_hook(CPU *c) {
++    static bool inside;
++    if (inside) return;
++    inside = true;
++    const u32 page = c->r[0], ret = c->r[14], mk = maker_of(c, page);
++    page_ = page, colour_vtable = r32(page);
++    const Kind *k = mk ? kind_of((s8)r8(mk + maker::kKind)) : nullptr;
++    const bool ours = k && r32(picked_at(mk, *k)) == maker::kOurs;
++    swallow_ = ours;
++    rt_guest_call(c, kColourEnter, page);
++    if (ours) {  // (no swatch is ticked; the cursor needs one to start from)
++        const u32 list = r32(page + 0x98), node = list ? rt_guest_call(c, kChildOf, r32(list + 8), kSwatch, 0) : 0;
++        if (node) rt_guest_call(c, kFocus, page, node, 1, 0);
++    }
++    c->pc = ret;
++    inside = false;
++}
++void button_hook(CPU *c) {
++    if (trace()) LOG("[look] button %08x event %u, number %d\n", c->r[1], c->r[2], r32(c->r[1] + 0x64));
++    if (c->r[2] == 2 && swallow_) {
++        swallow_ = false;
++        c->r[0] = 1;
++        c->pc = c->r[14];
++    }
++}
++
++// ---- the sheet's rows (m held)
++void lively(Hsv &x, int row) {  // black, white and grey have no hue to change: moving it gives them one
++    if (row != HUE) return;
++    if (x.v < 0.12f) x.v = 0.8f;
++    if (x.s < 0.08f) x.s = 0.8f;
++}
++void change(int row, float by) {
++    Hsv &x = s.col[s.part];
++    float &f = row == HUE ? x.h : row == STRENGTH ? x.s : x.v;
++    f = row == HUE ? std::fmod(f + by + 1, 1.0f) : std::clamp(f + by, 0.0f, 1.0f);
++    lively(x, row);
++    s.version++;
++}
++bool row_there(int r) { return r == PARTS ? s.kind && s.kind->n > 1 : r != LAST || !last.empty(); }
++void go(int d) {
++    int r = s.row;
++    do r += d;
++    while (r >= 0 && r < ROWS && !row_there(r));
++    if (r >= 0 && r < ROWS) s.row = r;
++}
++void side(int d) {
++    if (s.row == PARTS) s.part = std::clamp(s.part + d, 0, s.kind->n - 1);
++    if (s.row == LAST) s.slot = std::clamp(s.slot + d, 0, (int)last.size() - 1);
++}
++void take(int slot) {
++    if (slot < 0 || slot >= (int)last.size()) return;
++    s.col[s.part] = hsv_of(rgb_of_word(last[slot]), s.col[s.part]);
++    s.version++;
++}
++
++struct Hit { SDL_FRect r; int row, n; };  // row: a Row, or one of these
++enum { BAR = 100, DONE, BACK };
++std::vector<Hit> hits;  // where the last picture has them, window pixels (m)
++
++}  // namespace
++
++bool open() { return open_ && up(); }
++
++void install(u32 maker_update) {
++    if (on_) return;
++    on_ = true;
++    rt_add_dispatch_hook(maker_update, maker_hook);
++    rt_add_dispatch_hook(kRoomEnter, room_hook);
++    rt_add_dispatch_hook(kColourEnter, colour_hook);
++    rt_add_dispatch_hook(kColourButton, button_hook);
++    rt_add_dispatch_hook(kLists, lists_hook);
++    rt_add_dispatch_hook(kPartButton, part_button_hook);
++    rt_add_dispatch_hook(kPartAnswer, answer_hook);
++    rt_add_dispatch_hook(kListEnter, list_hook);
++    rt_add_dispatch_hook(kRowText, row_text_hook);
++    rt_add_dispatch_hook(kSave, save_hook);
++    rt_add_dispatch_hook(kClipOf, clip_hook);
++    rt_add_dispatch_hook(kFighter, fighter_hook);
++}
++
++void save_written(const std::string &path) {
++    if (!on_ || path.find("recomp_look") != std::string::npos) return;
++    std::lock_guard<std::mutex> l(m);
++    if (!victory_new) return;
++    victory_new = false;
++    const std::string f = victory_path(), tmp = f + ".tmp";
++    {
++        std::ofstream o(tmp);
++        o << "victory " << (victory_ <= 1 ? victory_ : pose_of(VICTORY, victory_) + 1) << '\n';
++    }
++    std::error_code ec;
++    std::filesystem::rename(std::u8string(tmp.begin(), tmp.end()), std::u8string(f.begin(), f.end()), ec);  // (over the old one, on Windows too)
++    if (ec) victory_new = true;
++}
++
++u32 input(u32 b, s16 &cx, s16 &cy) {
++    constexpr u32 kA = 1u << 0, kB = 1u << 1, kRight = 1u << 4, kLeft = 1u << 5, kUp = 1u << 6, kDown = 1u << 7, kR = 1u << 8, kL = 1u << 9,
++                  kX = 1u << 10;
++    constexpr int kRate = 234, kWait = kRate * 3 / 10;  // (pad refreshes a second)
++    static u32 was, eat;
++    static int held;
++    if (!on_ || !up()) {
++        was = b, eat &= b;
++        return b & ~eat;
++    }
++    std::lock_guard<std::mutex> l(m);
++    if (cx > 41) b |= kRight;
++    if (cx < -41) b |= kLeft;
++    if (cy > 41) b |= kUp;
++    if (cy < -41) b |= kDown;
++    const u32 pressed = b & ~was;
++    was = b;
++    eat &= b;
++    if (!open_) {
++        if ((pressed & kX) && s.kind) s.ask = OPEN, eat |= kX;
++        return b & ~eat;
++    }
++    eat |= b & ~(kL | kR);  // (these still turn the character)
++    cx = cy = 0;
++    const u32 dir = b & (kRight | kLeft | kUp | kDown);
++    held = dir && !(pressed & dir) ? held + 1 : 0;
++    const bool again = held > kWait && (held - kWait) % (kRate / 9) == 0;
++    const u32 p = pressed | (again ? dir : 0);
++    if (p & kUp) go(-1);
++    if (p & kDown) go(1);
++    const int d = (b & kRight ? 1 : 0) - (b & kLeft ? 1 : 0);
++    if (s.row >= HUE && s.row <= LIGHT) {
++        if (d && (pressed & (kLeft | kRight))) change(s.row, d * (s.row == HUE ? 1 / 90.0f : 0.02f));
++        else if (d && held > kWait && held % 4 == 0) change(s.row, d * (s.row == HUE ? 0.33f : 0.55f) * 4 / kRate);
++    } else if (p & (kLeft | kRight)) {
++        side(d);
++    }
++    if (pressed & kA) {
++        if (s.row == LAST) take(s.slot), s.row = HUE;
++        else s.ask = KEEP;
++    }
++    if (pressed & kX) s.ask = KEEP;
++    if (pressed & kB) s.ask = LEAVE;
++    return b & ~eat;
++}
++
++bool event(const SDL_Event &ev) {
++    if (!on_ || !up()) return false;
++    const bool down = ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN && ev.button.button == SDL_BUTTON_LEFT;
++    const bool move = ev.type == SDL_EVENT_MOUSE_MOTION, release = ev.type == SDL_EVENT_MOUSE_BUTTON_UP;
++    if (!down && !move && !release) return false;
++    std::lock_guard<std::mutex> l(m);
++    if (release) {
++        const bool had = s.dragging;
++        s.dragging = 0;
++        return had;
++    }
++    SDL_Window *w = SDL_GetWindowFromEvent(&ev);
++    const float d = w ? SDL_GetWindowPixelDensity(w) : 1;
++    const SDL_FPoint p{(down ? ev.button.x : ev.motion.x) * d, (down ? ev.button.y : ev.motion.y) * d};
++    auto slide = [&](const SDL_FRect &r, int row) {
++        Hsv &x = s.col[s.part];
++        (row == HUE ? x.h : row == STRENGTH ? x.s : x.v) = std::clamp((p.x - r.x) / r.w, 0.0f, row == HUE ? 0.999f : 1.0f);
++        lively(x, row);
++        s.version++;
++    };
++    if (move) {
++        if (!s.dragging) return false;
++        for (const Hit &h : hits)
++            if (h.row == s.dragging) slide(h.r, h.row);
++        return true;
++    }
++    for (const Hit &h : hits) {
++        if (!SDL_PointInRectFloat(&p, &h.r)) continue;
++        if (h.row == BAR) s.ask = OPEN;
++        else if (h.row == DONE) s.ask = KEEP;
++        else if (h.row == BACK) s.ask = LEAVE;
++        else if (h.row == PARTS) s.row = PARTS, s.part = h.n;
++        else if (h.row == LAST) s.slot = h.n, take(h.n);
++        else s.row = s.dragging = h.row, slide(h.r, h.row);
++        return true;
++    }
++    return open_;  // (beside them: not a touch on the swatches behind)
++}
++
++// the parts' list has more rows than it shows: a small arrow at the end that has them
++static void draw_more(SDL_Renderer *r, const SDL_FRect &top) {
++    if (top.w <= 0) return;
++    const float k = top.w / 400, x = top.x + (320 + profile::wide_shift(240, 400)) * k;
++    const float move = 0.8f * std::sin(SDL_GetTicks() / 160.0f);
++    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
++    auto arrow = [&](float y, float d) {  // d: 1 down, -1 up
++        y = top.y + (y + d * move) * k;
++        for (int i = 0; i < 2; i++) {
++            const SDL_FColor c = i ? SDL_FColor{1, 0.82f, 0.24f, 1} : SDL_FColor{0.04f, 0.03f, 0.03f, 1};
++            const float w = (i ? 5.0f : 7.6f) * k, up = (i ? 2.2f : 3.4f) * k * d, dn = (i ? 3.0f : 4.8f) * k * d;
++            const SDL_Vertex v[3] = {{{x - w, y - up}, c, {0, 0}}, {{x + w, y - up}, c, {0, 0}}, {{x, y + dn}, c, {0, 0}}};
++            SDL_RenderGeometry(r, nullptr, v, 3, nullptr, 0);
++        }
++    };
++    if (more_up > 0) arrow(38.5f, -1);
++    if (more_down > 0) arrow(144, 1);
++}
++
++void draw(SDL_Renderer *r, const SDL_FRect &top) {
++    if (!on_) return;
++    static float in = 0, wide = 0;  // the bar comes in; the sliders open out of it
++    static Uint64 before;
++    const Uint64 now = SDL_GetTicks();
++    const float step = std::min(1.0f, (now - before) / 120.0f);
++    before = now;
++    if (!up() && parts_seen && g_frame - parts_seen < 6) draw_more(r, top);
++    const bool is_up = up(), is_open = open();
++    in = std::clamp(in + (is_up ? step : -step), 0.0f, 1.0f);
++    wide = std::clamp(wide + (is_open ? step : -step), 0.0f, 1.0f);
++    if (in <= 0 || top.w <= 0) return;
++    std::lock_guard<std::mutex> l(m);
++    static Sheet kept;  // (while it fades out)
++    if (s.kind) kept = s;
++    const Sheet &q = kept;
++    if (!q.kind) return;
++    SDL_Window *w = SDL_GetRenderWindow(r);
++    const float dens = SDL_GetWindowPixelDensity(w);
++    float x0, y0, x1, y1;
++    SDL_RenderCoordinatesToWindow(r, top.x, top.y, &x0, &y0);
++    SDL_RenderCoordinatesToWindow(r, top.x + top.w, top.y + top.h, &x1, &y1);
++    int lw, lh;
++    SDL_RendererLogicalPresentation mode;
++    SDL_GetRenderLogicalPresentation(r, &lw, &lh, &mode);
++    SDL_SetRenderLogicalPresentation(r, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);
++    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
++    const float k = (x1 - x0) * dens / 400;
++    const float ox = (x0 * dens) + profile::wide_shift(240, 400) * k, oy = y0 * dens;
++    auto X = [&](float x) { return ox + x * k; };
++    auto Y = [&](float y) { return oy + y * k; };
++    hits.clear();
++    const Uint8 a = (Uint8)(255 * in);
++    auto alpha = [&](SDL_Color c) { c.a = (Uint8)(c.a * a / 255); return c; };
++    const SDL_Color white = alpha({255, 255, 255, 255}), black = alpha({10, 8, 8, 255}), red = alpha({214, 16, 24, 255}), orange = alpha({255, 140, 20, 255}),
++                    gold = alpha({255, 210, 60, 255});
++    // a bar in the look of the game's own rows: black, red at the right and the bottom; chosen: red in a gold frame
++    auto bar = [&](float x, float y, float bw, float bh, bool on) {
++        const float rad = std::min(4.0f, bh * 0.3f) * k;
++        if (on) letterpad::box(r, X(x - 1.8f), Y(y - 1.8f), (bw + 4.6f) * k, (bh + 4.6f) * k, rad + 2 * k, gold);
++        letterpad::box(r, X(x + 1), Y(y + 1), bw * k, bh * k, rad, red);
++        letterpad::box(r, X(x), Y(y), bw * k, bh * k, rad, on ? red : black);
++    };
++    const bool pad = letterpad::gamepad_last();
++    auto prompt = [&](letterpad::Button b, bind::Action act, float x, float cy, float h) {
++        return pad ? letterpad::button(r, b, x, cy, h) : letterpad::key(r, bind::name(act, bind::KEY), x, cy, h);
++    };
++
++    if (!is_open) {  // the bar under the swatches
++        const float bx = 251, by = 138, bw = 134, bh = 13, size = 6.2f * k;
++        bar(bx, by, bw, bh, false);
++        hits.push_back({{X(bx), Y(by), bw * k, bh * k}, BAR, 0});
++        float x = X(bx + 4) + prompt(letterpad::SHIFT, bind::X, X(bx + 4), Y(by + bh / 2), 10 * k) + 4 * k;
++        const std::string words = lang::tr("Any color");
++        letterpad::label(r, words, x, Y(by + bh / 2) - size / 2, size, orange);
++        // the colours it has now, or a rainbow
++        const float ry = Y(by + 3), rh = 7 * k, rx = X(bx + bw - 44), rw = 38 * k;
++        for (int i = 0; i < 19; i++) {
++            const Rgb c = rgb_of({i / 19.0f, 0.85f, 1});
++            const SDL_FRect f{rx + rw * i / 19, ry, rw / 19 + 1, rh};
++            SDL_SetRenderDrawColor(r, (Uint8)(c.c[0] * 255), (Uint8)(c.c[1] * 255), (Uint8)(c.c[2] * 255), a);
++            SDL_RenderFillRect(r, &f);
++        }
++        if (q.ours) {  // the tick, as on a swatch
++            letterpad::box(r, X(bx + bw - 7), Y(by - 4), 11 * k, 9 * k, 3 * k, gold);
++            SDL_FColor c{0.55f, 0.05f, 0.02f, a / 255.0f};
++            const float tx = X(bx + bw - 1.5f), ty = Y(by + 0.6f), u = 1.1f * k;
++            const SDL_FPoint p[6] = {{tx - 3 * u, ty - 0.2f * u}, {tx - 1.8f * u, ty - 1.4f * u}, {tx - 0.6f * u, ty + 0.4f * u}, {tx - 0.6f * u, ty + 2.6f * u}, {tx + 2.4f * u, ty - 2.6f * u}, {tx + 3.6f * u, ty - 1.4f * u}};
++            SDL_Vertex v[6];
++            for (int i = 0; i < 6; i++) v[i] = {p[i], c, {0, 0}};
++            const int ix[12] = {0, 1, 3, 1, 2, 3, 2, 4, 5, 2, 5, 3};
++            SDL_RenderGeometry(r, nullptr, v, 6, ix, 12);
++        }
++    } else {
++        const float px = 250, pw = 136;
++        const bool parts = q.kind->n > 1;
++        float y = parts ? 45 : 50;
++        auto swatch = [&](float x, float yy, float sw, float sh, const Rgb &c, bool on) {  // as the game's: white rim, red shade
++            const SDL_Color in{(Uint8)std::lround(c.c[0] * 255), (Uint8)std::lround(c.c[1] * 255), (Uint8)std::lround(c.c[2] * 255), a};
++            if (on) letterpad::box(r, X(x - 2.4f), Y(yy - 2.4f), (sw + 5.2f) * k, (sh + 5.2f) * k, 4 * k, gold);
++            letterpad::box(r, X(x + 1), Y(yy + 1), sw * k, sh * k, 2.4f * k, red);
++            letterpad::box(r, X(x), Y(yy), sw * k, sh * k, 2.4f * k, white);
++            letterpad::box(r, X(x + 1.2f), Y(yy + 1.2f), (sw - 2.4f) * k, (sh - 2.4f) * k, 1.6f * k, in);
++        };
++        if (parts) {  // the colours of this kind, the one being changed framed
++            const float gap = 6, sw = (pw - gap * (q.kind->n - 1)) / q.kind->n;
++            for (int i = 0; i < q.kind->n; i++) {
++                const float x = px + i * (sw + gap);
++                swatch(x, y, sw, 14, rgb_of(q.col[i]), i == q.part);
++                if (i == q.part && q.row == PARTS) {
++                    const float cx = X(x + sw / 2), cy = Y(y + 7);
++                    letterpad::box(r, cx - 3.4f * k, cy - 3.4f * k, 6.8f * k, 6.8f * k, 3.4f * k, white);
++                    letterpad::box(r, cx - 2.4f * k, cy - 2.4f * k, 4.8f * k, 4.8f * k, 2.4f * k, red);
++                }
++                hits.push_back({{X(x), Y(y), sw * k, 14 * k}, PARTS, i});
++            }
++            y += 22;
++        }
++        const Hsv &c = q.col[q.part];
++        const char *const names[] = {"", "Hue", "Strength", "Brightness"};
++        for (int row = HUE; row <= LIGHT; row++) {
++            const bool on = q.row == row;
++            const float size = 5.2f * k, th = 7;
++            bar(px, y, pw, 18, on);
++            letterpad::label(r, lang::tr(names[row]), X(px + 5), Y(y + 2.2f), size, on ? white : orange);
++            const float tx = px + 5, tw = pw - 10, ty = y + 9;
++            constexpr int kSteps = 48;
++            SDL_Vertex v[2 * (kSteps + 1)];
++            int ix[6 * kSteps];
++            for (int i = 0; i <= kSteps; i++) {  // what each place of it would make of the colour
++                const float f = (float)i / kSteps;
++                Hsv z = c;
++                if (row == HUE) z = {std::min(f, 0.9999f), 1, 1};
++                if (row == STRENGTH) z.s = f, z.v = std::max(z.v, 0.35f);
++                if (row == LIGHT) z.v = f;
++                const Rgb g = rgb_of(z);
++                const SDL_FColor fc{g.c[0], g.c[1], g.c[2], a / 255.0f};
++                v[2 * i] = {{X(tx + tw * f), Y(ty)}, fc, {0, 0}};
++                v[2 * i + 1] = {{X(tx + tw * f), Y(ty + th - 1)}, fc, {0, 0}};
++                if (i < kSteps) {
++                    const int b = 2 * i, t[6] = {b, b + 1, b + 2, b + 1, b + 2, b + 3};
++                    std::copy(t, t + 6, ix + 6 * i);
++                }
++            }
++            SDL_RenderGeometry(r, nullptr, v, 2 * (kSteps + 1), ix, 6 * kSteps);
++            const float at = tx + tw * (row == HUE ? c.h : row == STRENGTH ? c.s : c.v);
++            const Rgb g = row == HUE ? rgb_of({c.h, 1, 1}) : rgb_of(c);
++            letterpad::box(r, X(at - 3), Y(ty - 2), 6 * k, (th + 3) * k, 2 * k, black);
++            letterpad::box(r, X(at - 2.2f), Y(ty - 1.2f), 4.4f * k, (th + 1.4f) * k, 1.4f * k, white);
++            letterpad::box(r, X(at - 1.2f), Y(ty - 0.2f), 2.4f * k, (th - 0.6f) * k, 0.8f * k, {(Uint8)(g.c[0] * 255), (Uint8)(g.c[1] * 255), (Uint8)(g.c[2] * 255), a});
++            hits.push_back({{X(tx), Y(y), tw * k, 18 * k}, row, 0});
++            y += 22;
++        }
++        if (!last.empty()) {  // the last colours made
++            const float gap = 3.4f, sw = (pw - gap * (kLast - 1)) / kLast;
++            for (size_t i = 0; i < last.size(); i++) {
++                const float x = px + i * (sw + gap);
++                swatch(x, y, sw, 10, rgb_of_word(last[i]), q.row == LAST && (int)i == q.slot);
++                hits.push_back({{X(x), Y(y), sw * k, 10 * k}, LAST, (int)i});
++            }
++        }
++        // what the buttons do, where the game has its own page's "Back" and "OK"
++        const float ih = 10 * k, size = 6 * k, by = 224;
++        const std::string ok = lang::tr("Done");
++        const float x = X(356) - letterpad::label_width(r, ok, size) / 2;
++        const float iw = prompt(letterpad::CONFIRM, bind::A, x - ih - 3 * k, Y(by), ih);
++        letterpad::label(r, ok, x - ih - 3 * k + iw + 3 * k, Y(by) - size / 2, size, white, {0, 0, 0, a});
++        hits.push_back({{X(312), Y(by - 9), 86 * k, 18 * k}, DONE, 0});
++        hits.push_back({{X(0) - profile::wide_shift(240, 400) * k + profile::wide_shift(0, 80) * k, Y(by - 12), 80 * k, 24 * k}, BACK, 0});
++    }
++    SDL_SetRenderLogicalPresentation(r, lw, lh, mode);
++}
++
++}  // namespace look
+diff --git a/runtime/look.h b/runtime/look.h
+new file mode 100644
+index 0000000..4c90163
+--- /dev/null
++++ b/runtime/look.h
+@@ -0,0 +1,25 @@
++// Any colour in the game's own colour pages (Dragon Ball Fusions; a profile's "extra look" line): Character Creation
++// and the Changing Room get a bar under their swatches that opens sliders in the swatches' place, with the character
++// changing as they move; more body types than the four heights, and poses (standing, second, after a victory), in the
++// game's own lists. See look.cpp.
++#pragma once
++#include <SDL3/SDL.h>
++
++#include <string>
++
++#include "rt.h"
++
++namespace look {
++
++void install(u32 maker_update);  // the update of the object behind both screens (look.cpp)
++
++// the host's side (menu.cpp, frontend.cpp, services/hid.cpp)
++bool event(const SDL_Event &ev);          // the mouse on the bar and the sliders; true: used
++void draw(SDL_Renderer *r, const SDL_FRect &top);  // the top screen as shown, render units
++u32 input(u32 buttons, s16 &cx, s16 &cy);  // every pad refresh, the buttons on their way to the game
++bool open();                              // the sliders are up (the profile's "runtime look": the swatches stand aside)
++
++// the game wrote this file of its save (services/fs.cpp): the pose after a victory goes beside it
++void save_written(const std::string &path);
++
++}  // namespace look
+diff --git a/runtime/search.cpp b/runtime/search.cpp
+new file mode 100644
+index 0000000..39a60c0
+--- /dev/null
++++ b/runtime/search.cpp
+@@ -0,0 +1,522 @@
++// The character search (search.h). Dragon Ball Fusions 2.2.0's addresses; the fields were read in its code.
++// Every list of characters is one kind of object (made at 0x382cc4, filled at 0x381398): all 0x440 characters in the
++// chosen order, the Sort window's filters, then a callback of the page f(indices, its argument), then the gaps (-1) are
++// closed. The update of the pages with such a list gets a hook, which lends the list a callback of ours at a made-up
++// address (hooked too, so nothing is ever run there) and, as the text changes, asks for the list again as the Sort
++// window does when it closes. (The strip of faces in Special Move Storage is one too, but nothing is chosen in it.) Ours calls the page's own first, then takes out what does not fit the text. So the
++// order, the filters, the cursor, the scroll bar and "There are no characters to sort." all stay the game's.
++//   Every word has to fit: a part of the name (accents, case and signs aside), the number on the card, or a part of
++// the name of one of the characters it is a fusion of. A character still shown dark is found by its number only.
++#include "search.h"
++#include "bind.h"
++
++#include <algorithm>
++#include <atomic>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <map>
++#include <mutex>
++#include <string>
++#include <unordered_map>
++#include <vector>
++
++#include "cpu.h"
++#include "gameaddr.h"
++#include "kernel.h"
++#include "modchars.h"
++#include "lang.h"
++#include "letterpad.h"
++#include "profile.h"
++
++namespace search {
++namespace {
++
++constexpr u32 kFilter = 0x0ff5ea60;  // (no code there: the lent callback, hooked)
++
++namespace list {
++constexpr u32 kManager = 0x14, kCall = 0x70c;
++}
++namespace page {
++constexpr u32 kState = 0x2c, kShown = 2, kList = 0x6d4, kAgain = 0xe14;
++}
++GameAddr kCharacterList{0x6dc6f0};  // that page's kind (its functions' table)
++constexpr u32 kAll = 0x440, kSystem = 0x44c;  // the list's characters; from there on the hero's (index)
++// the character manager's tables
++GameAddr kSeenOf{0x58eee0};  // f(manager, index): not shown dark
++GameAddr kIdOf{0x58fe18}, kRecordOf{0x5904f0};  // f(manager, index)
++constexpr u32 kRecordKey = 0x18, kRecordNumber = 0x4c;
++GameAddr kHeroMade{0x590e88}, kHeroName{0x42b1e4};  // (as 0x587d30 asks for it)
++constexpr u32 kHero = 0xc2c, kHeroSkip = 0xf20;
++constexpr u32 kPairsEx = 0x2fc, kPairsExSize = 0x4c, kPairs = 0x2f0, kPairsSize = 0x8c;
++GameAddr kText{0x170598}, kTexts{0x6fe9b8};  // f(the texts, id): UTF-16
++
++bool on_;
++std::mutex m;  // (what is typed: the window's thread; read by the game's)
++std::string text;                  // as typed, UTF-8
++std::atomic<u32> version{1};       // changes with the text
++std::atomic<bool> filled;          // there is a text
++std::atomic<u64> seen;             // the VBlank a list was last updated in
++std::atomic<int> found{-1};        // characters the last list held (-1: not known)
++std::atomic<bool> typing_, pad_, clear_;
++std::atomic<bool> beside_;         // the page's heading leaves room beside Sort (the Character List)
++letterpad::Pad pad;
++Uint64 began;                      // (the F that opened the field is not its first letter)
++SDL_FRect tab;                     // where it was drawn, window pixels
++bool trace() {
++    static const bool t = getenv("RECOMP_SEARCH_TRACE") != nullptr;
++    return t;
++}
++
++bool up() { return on_ && seen && g_frame - seen < (typing_ ? 90u : 10u); }  // (making the list again can take a moment)
++
++// ---- letters: small, without accents; UTF-8 in and out for the rest (Japanese)
++void fold(std::string &o, u32 c) {
++    static const char *const latin =  // U+00C0..U+00FF
++        "aaaaaa\1ceeeeiiiidnooooo\2ouuuuyt\3aaaaaa\1ceeeeiiiidnooooo\2ouuuuyty";
++    if (c >= 'A' && c <= 'Z') o += (char)(c + 32);
++    else if (c < 0x80) o += (char)c;
++    else if (c >= 0xC0 && c < 0x100) {
++        const char k = latin[c - 0xC0];
++        if (k == 1) o += "ae";
++        else if (k == 2) {}
++        else if (k == 3) o += "ss";
++        else o += k;
++    } else if (c == 0x152 || c == 0x153) o += "oe";
++    else if (c == 0x2019 || c == 0x2018) o += '\'';
++    else if (c < 0x800) o += (char)(0xC0 | c >> 6), o += (char)(0x80 | (c & 0x3F));
++    else o += (char)(0xE0 | c >> 12), o += (char)(0x80 | (c >> 6 & 0x3F)), o += (char)(0x80 | (c & 0x3F));
++}
++std::string folded(const std::string &s) {
++    std::string o;
++    for (size_t i = 0; i < s.size();) {
++        const u8 b = (u8)s[i];
++        const int n = b < 0x80 ? 1 : b >= 0xF0 ? 4 : b >= 0xE0 ? 3 : 2;
++        u32 c = n == 1 ? b : b & (0xFF >> (n + 1));
++        for (int k = 1; k < n && i + k < s.size(); k++) c = c << 6 | ((u8)s[i + k] & 0x3F);
++        fold(o, c);
++        i += n;
++    }
++    return o;
++}
++// (letters and digits only: "kid buu" for "Kid-Buu", "ss2" for "S.S. 2")
++std::string bare(const std::string &s) {
++    std::string o;
++    for (char c : s)
++        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (c & 0x80)) o += c;
++    return o;
++}
++std::string guest_text(u32 at) {
++    std::string o;
++    if (!at || !kernel::guest_readable(at, 2)) return o;
++    for (int i = 0; i < 64; i++, at += 2) {
++        const u32 c = r8(at) | r8(at + 1) << 8;
++        if (!c) break;
++        if (c >= 0x20) fold(o, c);
++    }
++    return o;
++}
++
++struct Word { std::string s, b, digits; };
++std::vector<Word> words_of(const std::string &typed) {
++    std::vector<Word> out;
++    const std::string f = folded(typed);
++    for (size_t i = 0; i < f.size();) {
++        const size_t e = std::min(f.find(' ', i), f.size());
++        std::string w = f.substr(i, e - i);
++        i = e + 1;
++        if (w.empty()) continue;
++        std::string d = w;  // a number: 5, 005, #5, no.5
++        for (const char *p : {"no.", "no", "#"})
++            if (d.rfind(p, 0) == 0 && d.size() > strlen(p) && isdigit((u8)d[strlen(p)])) { d = d.substr(strlen(p)); break; }
++        Word o{w, bare(w), ""};
++        if (d.size() <= 5 && std::all_of(d.begin(), d.end(), [](char c) { return c >= '0' && c <= '9'; })) o.digits = d;
++        else if (o.b.empty()) continue;  // (only signs: nothing to ask for yet)
++        if (d != w && !o.digits.empty()) o.s.clear(), o.b.clear();  // (asked for as a number)
++        out.push_back(o);
++    }
++    return out;
++}
++
++// ---- the characters (the game's thread)
++struct Who { std::string name, b; int number = -1; u32 id = 0; std::vector<u32> parts; };
++std::unordered_map<u32, Who> who;           // by index
++std::unordered_map<u32, u32> index_of;      // by id
++std::unordered_map<u32, std::vector<std::pair<u32, u32>>> pairs;  // a fusion's id: what it is made of
++
++u32 crc_on(u32 crc, const char *s) {  // a CRC-32 gone on with
++    crc = ~crc;
++    for (; *s; s++) {
++        crc ^= (u8)*s;
++        for (int k = 0; k < 8; k++) crc = crc >> 1 ^ (crc & 1 ? 0xEDB88320u : 0);
++    }
++    return ~crc;
++}
++
++void read_all(CPU *c, u32 mgr) {
++    if (!who.empty()) return;
++    auto add = [&](u32 i) {
++        const u32 rec = rt_guest_call(c, kRecordOf, mgr, i);
++        if (!rec || !kernel::guest_readable(rec, 0x54)) return;
++        Who w;
++        w.id = rt_guest_call(c, kIdOf, mgr, i) & 0xffffff;
++        w.number = r16(rec + kRecordNumber);
++        if (const u32 key = r32(rec + kRecordKey))
++            w.name = guest_text(rt_guest_call(c, kText, r32(kTexts), crc_on(key, "_forEX")));
++        w.b = bare(w.name);
++        if (w.number == 0xffff) w.number = -1;
++        index_of.emplace(w.id, i);
++        who[i] = w;
++    };
++    for (u32 i = 0; i < kAll; i++) add(i);
++    auto table = [&](u32 at, u32 size, bool ex) {
++        const u32 obj = ex ? r32(mgr + at) : 0, rows = ex ? r32(obj + 4) : r32(mgr + at), n = ex ? r32(obj + 8) : r32(mgr + at + 4);
++        if (!rows || n > 0x4000 || !kernel::guest_readable(rows, n * size)) return;
++        for (u32 k = 0; k < n; k++) {
++            const u32 e = rows + k * size;
++            const u32 a = r32(e + (ex ? 4 : 0)), b = r32(e + (ex ? 8 : 4));
++            for (u32 q = 0; q < (ex ? 1u : 2u); q++) pairs[r32(e + (ex ? 0 : 8 + 4 * q)) & 0xffffff].push_back({a & 0xffffff, b & 0xffffff});
++        }
++    };
++    table(kPairsEx, kPairsExSize, true);
++    table(kPairs, kPairsSize, false);
++    LOG("[search] %zu characters, %zu fusions\n", who.size(), pairs.size());
++    if (trace())
++        for (u32 i = 0; i < 12; i++)
++            LOG("[search] %x id %x no %d %s, %zu pairs\n", i, who[i].id, who[i].number, who[i].name.c_str(), pairs.count(who[i].id) ? pairs[who[i].id].size() : 0);
++}
++
++bool has(const Who &w, const Word &q) {
++    return (!q.s.empty() && w.name.find(q.s) != std::string::npos) || (!q.b.empty() && w.b.find(q.b) != std::string::npos);
++}
++bool known(CPU *c, u32 mgr, u32 i) { return rt_guest_call(c, kSeenOf, mgr, i) != 0 || modchars::shown(rt_guest_call(c, kIdOf, mgr, i)); }
++
++bool fits(CPU *c, u32 mgr, u32 i, const std::vector<Word> &q) {
++    Who hero;
++    const Who *w = nullptr;
++    if (i >= kAll) {
++        const u32 h = i == kSystem ? r32(mgr + kHero) : 0;
++        if (h && rt_guest_call(c, kHeroMade, h)) {
++            w32(h + kHeroSkip, 0);
++            hero.name = guest_text(rt_guest_call(c, kHeroName, h));
++            w32(h + kHeroSkip, 0);
++            hero.b = bare(hero.name);
++        }
++        if (i == kSystem) hero.number = 0;
++        w = &hero;
++    } else if (const auto it = who.find(i); it != who.end()) {
++        w = &it->second;
++    } else {
++        return false;
++    }
++    int dark = i >= kAll ? 0 : -1;  // (asked only when it matters)
++    for (const Word &x : q) {
++        if (!x.digits.empty() && w->number >= 0) {  // (from its front: 24 finds 24 and 240 to 249, 024 only 24)
++            char n[2][12];
++            snprintf(n[0], sizeof n[0], "%d", w->number), snprintf(n[1], sizeof n[1], "%03d", w->number);
++            if (!strncmp(n[0], x.digits.c_str(), x.digits.size()) || !strncmp(n[1], x.digits.c_str(), x.digits.size())) continue;
++        }
++        if (dark < 0) dark = !known(c, mgr, i);
++        if (dark) return false;
++        if (has(*w, x)) continue;
++        bool part = false;
++        if (const auto p = pairs.find(w->id); w->id && p != pairs.end())
++            for (const auto &[a, b] : p->second)
++                for (u32 id : {a, b}) {
++                    const auto k = index_of.find(id);
++                    if (!part && k != index_of.end() && has(who[k->second], x) && known(c, mgr, k->second)) part = true;
++                }
++        if (!part) return false;
++    }
++    return true;
++}
++
++struct Lent { u32 own = 0, done = 0; u64 at = 0; };  // the page's own callback, the text's version it shows, last updated
++std::map<u32, Lent> lent;
++
++void filter(CPU *c) {
++    const u32 l = c->r[4], at = c->r[0], arg = c->r[1], ret = c->r[14];  // (r4: the list, all through the game's builder)
++    const auto it = lent.find(l);
++    if (it != lent.end() && it->second.own) rt_guest_call(c, it->second.own, at, arg);
++    std::vector<Word> q;
++    {
++        std::lock_guard<std::mutex> lk(m);
++        q = words_of(text);
++        if (it != lent.end()) it->second.done = version;
++    }
++    const u32 mgr = it != lent.end() ? r32(l + list::kManager) : 0;
++    if (!q.empty() && mgr) {
++        read_all(c, mgr);
++        int n = 0;
++        for (u32 i = 0; i < kAll; i++) {
++            const u32 k = r32(at + 4 * i);
++            if (k == 0xffffffffu) continue;
++            if (fits(c, mgr, k, q)) n++;
++            else w32(at + 4 * i, 0xffffffffu);
++        }
++        found = n;
++        if (trace()) LOG("[search] list %08x (%08x): %d fit\n", l, it->second.own, n);
++    } else {
++        found = -1;
++    }
++    c->pc = ret;
++}
++
++void changed() {  // (m held, or the text only just made)
++    filled = !text.empty();
++    version++;
++}
++
++// a list's update: true when it has to be made again
++bool tend(u32 l) {
++    Lent &e = lent[l];
++    const u32 call = r32(l + list::kCall);
++    if (call != kFilter) {
++        // (a list just made has none, or its page's: the search starts empty in it)
++        if (!(e.own == call && g_frame - e.at < 60)) {
++            std::lock_guard<std::mutex> lk(m);
++            if (!text.empty()) text.clear(), changed();
++            e.done = version;
++            typing_ = false;
++            found = -1;
++        }
++        e.own = call;
++        w32(l + list::kCall, kFilter);
++    }
++    e.at = seen = g_frame;
++    if (lent.size() > 24)
++        for (auto it = lent.begin(); it != lent.end();) it = g_frame - it->second.at > 3600 ? lent.erase(it) : std::next(it);
++    return e.done != version;
++}
++void page_hook(CPU *c) {
++    const u32 p = c->r[0];
++    static u32 was;
++    if (trace() && p && was != r32(p + page::kState)) was = r32(p + page::kState), LOG("[search] page %08x (%08x) state %x flags %x name %x\n", p, r32(p), was, r32(p + 0xe10), r32(p + 0xe04));
++    if (!p || r8(p + page::kState) != page::kShown) return;
++    beside_ = r32(p) == kCharacterList;
++    if (tend(p + page::kList) && !r32(p + page::kAgain)) w32(p + page::kAgain, 1);
++}
++
++void set(const std::string &s) {
++    std::lock_guard<std::mutex> lk(m);
++    if (text == s) return;
++    text = s;
++    changed();
++}
++std::string typed() {
++    std::lock_guard<std::mutex> lk(m);
++    return text;
++}
++void add(const std::string &s) {
++    std::string t = typed();
++    if (t.size() + s.size() > 40 || (t.empty() && s == " ")) return;
++    set(t + s);
++}
++void erase() {
++    std::string t = typed();
++    while (!t.empty() && (t.back() & 0xC0) == 0x80) t.pop_back();
++    if (!t.empty()) t.pop_back();
++    set(t);
++}
++SDL_Window *window_;
++void begin(bool with_pad, SDL_Window *w) {
++    window_ = w;
++    pad_ = with_pad;
++    typing_ = true;
++    began = SDL_GetTicks();
++    if (with_pad) letterpad::open(pad, true, true);
++    else if (w) SDL_StartTextInput(w);
++}
++void end(bool keep) {
++    if (typing_ && window_ && !pad_) SDL_StopTextInput(window_);
++    typing_ = false;
++    if (!keep) set("");
++}
++void act(letterpad::Act a, const std::string &s) {
++    if (a == letterpad::TYPE) add(s);
++    if (a == letterpad::ERASE) erase();
++    if (a == letterpad::DONE) end(true);
++    if (a == letterpad::CANCEL) end(false);
++}
++
++}  // namespace
++
++bool configured() { return on_; }
++bool typing() { return typing_; }
++// the tab's key and button: not where the player gave them to a control of the game (the tab can still be clicked)
++static bool free_for_tab(bind::Device d, int code) {
++    for (int i = bind::NONE + 1; i <= bind::MRIGHT; i++)  // (the game's own)
++        if (bind::code((bind::Action)i, d) == code) return false;
++    return true;
++}
++bool letters() { return typing_ && pad_; }
++
++void install(u32 page_update) {
++    if (on_) return;
++    on_ = true;
++    rt_add_dispatch_hook(page_update, page_hook);
++    rt_add_dispatch_hook(kFilter, filter);
++}
++
++bool event(const SDL_Event &ev) {
++    if (!on_ || (!typing_ && !up())) return false;
++    const bool down = ev.type == SDL_EVENT_KEY_DOWN;
++    SDL_Window *w = SDL_GetWindowFromEvent(&ev);
++    if (!w) w = SDL_GetKeyboardFocus();
++    if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN && ev.button.button == SDL_BUTTON_LEFT && ev.button.which != SDL_TOUCH_MOUSEID) {
++        const float d = w ? SDL_GetWindowPixelDensity(w) : 1;
++        const SDL_FPoint p{ev.button.x * d, ev.button.y * d};
++        if (SDL_PointInRectFloat(&p, &tab)) {
++            if (!typing_) begin(letterpad::gamepad_last(), w);
++            return true;
++        }
++        if (typing_) return end(true), true;
++        return false;
++    }
++    if (!typing_) {
++        if (down && ev.key.scancode == SDL_SCANCODE_F && !ev.key.repeat && free_for_tab(bind::KEY, SDL_SCANCODE_F)) return begin(false, w), true;
++        if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && ev.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_STICK && free_for_tab(bind::PAD, SDL_GAMEPAD_BUTTON_LEFT_STICK))
++            return begin(true, w), true;
++        if (down && ev.key.scancode == SDL_SCANCODE_ESCAPE && filled) return end(false), true;
++        return false;
++    }
++    std::string out;
++    if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || ev.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
++        if (ev.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) return end(true), false;  // (the menu)
++        if (!pad_) {  // typed on the keyboard until now
++            if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_UP) return true;
++            if (window_) SDL_StopTextInput(window_);
++            pad_ = true;
++            letterpad::open(pad, true, true);
++            return true;
++        }
++        if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && ev.gbutton.button == SDL_GAMEPAD_BUTTON_LEFT_STICK) return end(true), true;
++        act(letterpad::event(pad, ev, out), out);
++        return true;
++    }
++    if (ev.type == SDL_EVENT_TEXT_INPUT) {
++        if (SDL_GetTicks() - began < 60 && (!strcmp(ev.text.text, "f") || !strcmp(ev.text.text, "F")) && !filled) return true;
++        for (const char *p = ev.text.text; *p; p++)
++            if ((u8)*p >= 0x20) out += *p;
++        add(out);
++        return true;
++    }
++    if (down) {
++        const SDL_Scancode k = ev.key.scancode;
++        if (k >= SDL_SCANCODE_F1 && k <= SDL_SCANCODE_F12) return false;
++        if (k == SDL_SCANCODE_ESCAPE) return end(false), true;
++        if (k == SDL_SCANCODE_RETURN || k == SDL_SCANCODE_KP_ENTER || k == SDL_SCANCODE_TAB) return end(true), true;
++        if (pad_) pad_ = false, SDL_StartTextInput(w ? w : window_), window_ = w ? w : window_;  // a key: the keyboard from now on
++        if (k == SDL_SCANCODE_BACKSPACE) ev.key.mod & (SDL_KMOD_CTRL | SDL_KMOD_GUI) ? set("") : erase();
++        return true;
++    }
++    return ev.type == SDL_EVENT_KEY_UP || ev.type == SDL_EVENT_TEXT_EDITING;
++}
++
++void update() {
++    if (!on_) return;
++    if (clear_.exchange(false)) set("");
++    static bool was;
++    if (was && !typing_ && !pad_ && window_) SDL_StopTextInput(window_);  // (ended by the game: another list)
++    was = typing_;
++    if (!typing_) return;
++    if (!up()) return end(true);  // (left halfway; the next list starts empty)
++    if (!pad_) return;
++    std::string out;
++    act(letterpad::repeat(pad, out), out);
++}
++
++u32 input(u32 buttons) {
++    constexpr u32 kB = 1u << 1;
++    static bool was, eat;
++    if (!on_) return buttons;
++    const bool b = buttons & kB;
++    if (b && !was && filled && !typing_ && up()) eat = true, clear_ = true;
++    if (!b) eat = false;
++    was = b;
++    return eat ? buttons & ~kB : buttons;
++}
++
++void draw(SDL_Renderer *r, const SDL_FRect &top, const SDL_FRect &bottom) {
++    if (!on_) return;
++    static float in = 0;  // (it slides in from above, and out)
++    static Uint64 last;
++    const Uint64 now = SDL_GetTicks();
++    const float step = std::min(1.0f, (now - last) / 110.0f);
++    last = now;
++    in = std::clamp(in + (up() ? step : -step), 0.0f, 1.0f);
++    if (in <= 0 || top.w <= 0) return;
++    (void)bottom;
++    // render units to window pixels, and those until the end
++    SDL_Window *w = SDL_GetRenderWindow(r);
++    const float d = SDL_GetWindowPixelDensity(w);
++    float x0, y0, x1, y1;
++    SDL_RenderCoordinatesToWindow(r, top.x, top.y, &x0, &y0);
++    SDL_RenderCoordinatesToWindow(r, top.x + top.w, top.y + top.h, &x1, &y1);
++    int lw, lh;
++    SDL_RendererLogicalPresentation mode;
++    SDL_GetRenderLogicalPresentation(r, &lw, &lh, &mode);
++    SDL_SetRenderLogicalPresentation(r, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);
++    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
++    const float k = (x1 - x0) * d / 400;  // window pixels a pixel of the game's
++    const float ox = x0 * d, oy = y0 * d;
++
++    // the tab, in the look of the game's own Sort: on the Character List left of it (x 312-400), hanging from the top;
++    // on the other pages, whose headings reach that far, standing on the bar with the name (x 0-260, y 46-72)
++    const bool beside = beside_;
++    const std::string s = typed();
++    const SDL_Rect clip{(int)ox, (int)oy, (int)((x1 - x0) * d), (int)((y1 - y0) * d)};
++    const float kLeast = beside ? 70 : 56, kMost = beside ? 129 : 150, th = (beside ? 24.5f : 15) * k;
++    const float size = (beside ? 8.2f : 6.8f) * k, ih = (beside ? 15 : 11.5f) * k, gap = (beside ? 5 : 3.5f) * k;
++    static float wide = 0;  // (as wide as the text has to have it)
++    const float want = s.empty() ? kLeast : std::clamp(letterpad::label_width(r, s, size) / k + (beside ? 58 : 46), kLeast, kMost);
++    wide = std::clamp(wide + std::clamp(want - wide, -step * 60, step * 60), kLeast, kMost);
++    const float tw = wide * k, tx = ox + (beside ? 306 + profile::wide_shift(312, 400) : 254 + profile::wide_shift(0, 200)) * k - tw;
++    const float ty = beside ? oy - (1 - in) * (th + 4 * k) : oy + 46 * k - in * th;
++    const bool on = typing_;
++    const SDL_Color edge = on ? SDL_Color{255, 214, 40, 255} : SDL_Color{4, 250, 12, 255};
++    const SDL_Color face = on ? SDL_Color{28, 84, 60, 255} : SDL_Color{52, 120, 86, 255};
++    if (beside) {
++        SDL_SetRenderClipRect(r, &clip);
++        letterpad::box(r, tx + 1.8f * k, ty - 8 * k, tw, th + 10.2f * k, 5 * k, edge);
++        letterpad::box(r, tx, ty - 8 * k, tw, th + 8 * k, 5 * k, face);
++    } else {
++        const SDL_Rect above{clip.x, clip.y, clip.w, (int)(46 * k + oy) - clip.y};
++        SDL_SetRenderClipRect(r, &above);
++        letterpad::box(r, tx - 1.4f * k, ty - 1.4f * k, tw + 2.8f * k, th + 12 * k, 5 * k, edge);
++        letterpad::box(r, tx, ty, tw, th + 12 * k, 4 * k, face);
++    }
++    tab = {tx, ty, tw, th};
++    const SDL_Color white{255, 255, 255, 255}, soft{222, 238, 230, 255};
++    const float cy = ty + th * 0.5f;
++    float x = tx + gap;
++    if (letterpad::gamepad_last()) x += letterpad::button(r, letterpad::STICK, x, cy, ih);
++    else x += letterpad::key(r, "F", x, cy, ih);
++    x += gap;
++    float right = tx + tw - gap * 1.4f;
++    if (!s.empty()) {  // how many are left
++        const int n = found;
++        const std::string num = n < 0 ? "" : std::to_string(n);
++        const float nw = letterpad::label_width(r, num, size * 0.86f);
++        letterpad::label(r, num, right - nw, cy - size * 0.43f, size * 0.86f, n ? SDL_Color{255, 226, 90, 255} : SDL_Color{255, 120, 100, 255});
++        right -= std::max(nw, size * 1.5f) + gap;
++    }
++    if (s.empty() && !on) {
++        letterpad::label(r, lang::tr("Search"), x, cy - size / 2, size, soft);
++    } else {  // the text, its end in sight
++        const float sw = letterpad::label_width(r, s, size), room = right - x - 3 * k;
++        const SDL_Rect field{(int)x - 1, clip.y, (int)(right - x) + 2, clip.h};
++        SDL_SetRenderClipRect(r, &field);
++        const float at = x - std::max(0.0f, sw - room);
++        letterpad::label(r, s, at, cy - size / 2, size, white);
++        if (on && now / 530 % 2 == 0) letterpad::box(r, at + sw + (s.empty() ? 0 : 1.6f * k), cy - size * 0.75f, 1.4f * k, size * 1.5f, 0, white);
++    }
++    SDL_SetRenderClipRect(r, nullptr);
++    if (letters()) {  // over the card on the left (x 0-190): beside the character and the list, which narrows meanwhile
++        const float pw = 190 * k, ph = letterpad::height(pw, true);
++        letterpad::draw(r, pad, ox + 5 * k, oy + 199 * k - ph, pw, lang::tr("Done"), lang::tr("Clear"));
++    }
++    SDL_SetRenderLogicalPresentation(r, lw, lh, mode);
++}
++
++}  // namespace search
+diff --git a/runtime/search.h b/runtime/search.h
+new file mode 100644
+index 0000000..0cf1c1c
+--- /dev/null
++++ b/runtime/search.h
+@@ -0,0 +1,22 @@
++// A search for the game's lists of characters (Dragon Ball Fusions; a profile's "extra search" line): a tab beside the
++// game's own Sort, F or the left stick pressed in, and the list narrows with every letter typed. See search.cpp.
++#pragma once
++#include <SDL3/SDL.h>
++
++#include "rt.h"
++
++namespace search {
++
++void install(u32 page_update);  // the update of the game's pages with such a list (search.cpp)
++bool configured();
++
++// the host's side (menu.cpp, frontend.cpp)
++bool event(const SDL_Event &ev);  // true: used (the game and the runtime's shortcuts do not see it)
++bool typing();                    // letters are being typed: the game gets no buttons (the arrows still move its cursor)
++bool letters();                   // (the on-screen letters are up: the arrows, stick and d-pad are theirs)
++void update();                    // once a host frame
++void draw(SDL_Renderer *r, const SDL_FRect &top, const SDL_FRect &bottom);  // the screens as shown, render units
++// every pad refresh, the buttons on their way to the game: Back empties a kept search first
++u32 input(u32 buttons);
++
++}  // namespace search

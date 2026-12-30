@@ -1,0 +1,690 @@
+Battle camera, Super Saiyan 2 and 3, hold to skip, fast forward without drawing every step
+
+diff --git a/runtime/battlecam.cpp b/runtime/battlecam.cpp
+new file mode 100644
+index 0000000..5f1088a
+--- /dev/null
++++ b/runtime/battlecam.cpp
+@@ -0,0 +1,180 @@
++#include "battlecam.h"
++
++#include <cmath>
++#include <cstdlib>
++#include <cstring>
++
++#include "cpu.h"
++#include "kernel.h"
++#include "speedup.h"
++
++namespace battlecam {
++namespace {
++bool trace() {
++    static const bool t = getenv("RECOMP_BATTLECAM_TRACE") != nullptr;
++    return t;
++}
++u32 shown_;
++u32 cam_;         // the battle's camera, and when it last ran
++u64 cam_seen_;
++float rf(u32 a) {
++    const u32 v = r32(a);
++    float f;
++    memcpy(&f, &v, 4);
++    return f;
++}
++void wf(u32 a, float f) {
++    u32 v;
++    memcpy(&v, &f, 4);
++    w32(a, v);
++}
++struct V3 {
++    float x, y, z;
++};
++V3 rv(u32 a) { return {rf(a), rf(a + 4), rf(a + 8)}; }
++void wv(u32 a, V3 v) { wf(a, v.x), wf(a + 4, v.y), wf(a + 8, v.z); }
++V3 operator-(V3 a, V3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
++V3 operator+(V3 a, V3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
++V3 operator*(V3 a, float f) { return {a.x * f, a.y * f, a.z * f}; }
++float dot(V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
++float len(V3 a) { return std::sqrt(dot(a, a)); }
++
++// ---- the battle's camera (r0 of its step): the views in a table (commands, targets, the order of turns), and the
++// glides from one to the next: a place (12 floats' worth: now, from, to, gone, frames) for the eye and for what it
++// looks at, plain numbers beside them
++constexpr u32 kMode = 0xa99, kTable = 3, kView = 0xe24, kViewBefore = 0xe25, kViews = 0xdf0, kViewSize = 100,
++              kLook = 0xb50, kEye = 0xb80, kFrom = 0xc, kTo = 0x18, kGone = 0x24, kFrames = 0x28, kGlide = 0xe28,
++              kFollow = 0xe2c, kRowFollow = 0x60, kBlendEnd = 0xa9c, kBlend = 0xaa0;
++constexpr float kStep = 4;  // what a glide gains each step, whatever the frame rate (its step runs twice)
++constexpr float kLonger = 2;  // a swoop takes this many times the glide's time (0.3 s for 0.15: it turns by half a circle)
++
++// A glide moves the eye and what it looks at each along a straight line. Where the new view looks the other way (from
++// above the arena to the front of the fighter whose turn it is) the two lines cross: the camera flew through the
++// fighter and turned right round between two pictures. Such a glide goes round the fighter instead, at the same time
++// and to the same place.
++struct Swoop {
++    u32 cam = 0;
++    V3 eye0, eye1, look0, look1;
++    float gone, frames, r0, r1, yaw0, turn, h0, h1;
++} sw;
++
++bool begin_swoop(u32 b) {
++    const float ge = rf(b + kEye + kGone), fe = rf(b + kEye + kFrames), fl = rf(b + kLook + kFrames);
++    if (ge > kStep / 2 || rf(b + kLook + kGone) != ge || fe != fl || !(fe > kStep)) return false;  // (just asked for)
++    Swoop n;
++    n.eye0 = rv(b + kEye + kFrom), n.eye1 = rv(b + kEye + kTo), n.look0 = rv(b + kLook + kFrom), n.look1 = rv(b + kLook + kTo);
++    const V3 d0 = n.look0 - n.eye0, d1 = n.look1 - n.eye1, a = n.eye0 - n.look1, z = n.eye1 - n.look1;
++    n.r0 = len(a), n.r1 = len(z);
++    if (n.r0 < 0.1f || n.r1 < 0.1f || dot(d0, d1) >= 0) return false;
++    n.yaw0 = std::atan2(a.x, a.z);
++    n.turn = std::remainder(std::atan2(z.x, z.z) - n.yaw0, 2 * 3.14159265f);
++    n.h0 = std::asin(a.y / n.r0), n.h1 = std::asin(z.y / n.r1);
++    n.cam = b, n.gone = 0, n.frames = fe;
++    sw = n;
++    return true;
++}
++// (the game works out this step's place from the glide's: given ours as its start, with nothing of it gone yet)
++void swoop(u32 b, float by) {
++    sw.gone += by;
++    const float t = sw.gone / (sw.frames * kLonger);
++    if (t >= 1) {
++        sw.cam = 0;
++        for (const u32 g : {kEye, kLook}) w32(b + g + kGone, r32(b + g + kFrames));
++        return;
++    }
++    const float s = t * t * (3 - 2 * t);
++    const float r = sw.r0 * std::pow(sw.r1 / sw.r0, s), yaw = sw.yaw0 + sw.turn * s, h = sw.h0 + (sw.h1 - sw.h0) * s;
++    const float left = std::fabs(sw.r0 - sw.r1) > 0.01f ? (r - sw.r1) / (sw.r0 - sw.r1) : 1 - s;
++    const V3 out{std::sin(yaw) * std::cos(h), std::sin(h), std::cos(yaw) * std::cos(h)};
++    wv(b + kEye + kFrom, sw.look1 + out * r);
++    wv(b + kLook + kFrom, sw.look1 + (sw.look0 - sw.look1) * left);
++    for (const u32 g : {kEye, kLook}) wf(b + g + kGone, 0);
++}
++
++// With 60 updates a second the glides, which gain the same each update, took half their time: given twice the frames.
++u32 rate_;
++struct {
++    u32 cam = 0, set = 0, was = 0;
++} asked;
++void keep_time(u32 b) {
++    if (asked.cam == b && asked.set && r32(b + kGlide) == asked.set) w32(b + kGlide, asked.was);  // (used: put back)
++    asked.set = 0;
++    const bool fast = r32(rate_) == 60;
++    const u32 view = r8(b + kView), rows = r32(b + kViews);
++    if (view != r8(b + kViewBefore)) {
++        if (const u32 n = r32(b + kGlide); fast && n && n < 1000) asked = {b, (n + (n & 1)) * 2, n}, w32(b + kGlide, asked.set);  // (the game makes it even)
++    } else if (view < 39 && rows) {
++        const u32 row = r32(rows + view * kViewSize + kRowFollow), now = r32(b + kFollow);
++        if (row && row < 1000 && (now == row || now == row * 2)) w32(b + kFollow, fast ? row * 2 : row);
++    }
++    if (const float gone = rf(b + kBlend), end = rf(b + kBlendEnd); fast && gone > 0 && gone < end) wf(b + kBlend, gone - kStep / 4);
++}
++
++void step(CPU *c) {
++    const u32 b = c->r[0];
++    cam_ = b, cam_seen_ = g_frame;
++    if (r8(b + kMode) == kTable) {
++        keep_time(b);
++        const bool same = r8(b + kView) == r8(b + kViewBefore);
++        if (sw.cam && (sw.cam != b || !same || rf(b + kEye + kFrames) != sw.frames)) sw.cam = 0;
++        if (same && (sw.cam || begin_swoop(b))) swoop(b, kStep);
++    } else sw.cam = 0;
++    if (trace()) {
++        const u32 s = r32(shown_);
++        LOG("[cam] step %08x mode %u/%u view %u/%u eye %.1f %.1f %.1f look %.1f %.1f %.1f glide %g/%g from %.1f %.1f %.1f to %.1f %.1f %.1f lookto %.1f %.1f %.1f | shown %08x eye %.1f %.1f %.1f\n", b, r8(b + 0xa99), r8(b + 0xa98), r8(b + 0xe24),
++            r8(b + 0xe25), rf(b + 0x368), rf(b + 0x36c), rf(b + 0x370), rf(b + 0x374), rf(b + 0x378), rf(b + 0x37c), rf(b + 0xb80 + 0x24),
++            rf(b + 0xb80 + 0x28), rf(b + 0xb8c), rf(b + 0xb90), rf(b + 0xb94), rf(b + 0xb98), rf(b + 0xb9c), rf(b + 0xba0), rf(b + 0xb68), rf(b + 0xb6c), rf(b + 0xb70), s,
++            s ? rf(s + 0x204) : 0, s ? rf(s + 0x208) : 0, s ? rf(s + 0x20c) : 0);
++    }
++}
++// ---- an animation taken away (r0): its things are gone at once, but the top screen got its last camera earlier in the
++// same update, so one picture showed the arena from wherever that had been. The battle's own camera goes in its place.
++constexpr u32 kState = 0x1f0, kLoaded = 0x10, kCameras = 0x10c, kCount = 0x1e0, kCameraSize = 0x16c, kCamera = 0x14c;
++constexpr u32 kOwn = 0x164, kEyeAt = 0x204, kSize = 0x2b4;  // (a camera: the battle's own is in its camera object)
++bool same_eye(u32 a, u32 b) { return !memcmp(gptr(a + kEyeAt), gptr(b + kEyeAt), 12); }
++
++void end_scene(CPU *c) {
++    const u32 s = c->r[0], shown = r32(shown_);
++    if (trace()) LOG("[cam] animation %08x taken away, state %04x\n", s, r16(s + kState));
++    if (!cam_ || !shown || g_frame - cam_seen_ > 8 || !(r16(s + kState) & kLoaded)) return;
++    const u32 list = r32(s + kCameras), n = r8(s + kCount);
++    for (u32 i = 0; list && i < n && i < 32; i++) {
++        const u32 k = r32(list + i * kCameraSize + kCamera);
++        if (!kernel::guest_readable(k, kSize) || !same_eye(k, shown)) continue;
++        for (u32 o = 0; o < kSize; o += 4) w32(shown + o, r32(cam_ + kOwn + o));
++        if (trace()) LOG("[cam] the battle's camera is back\n");
++        return;
++    }
++}
++// ---- a fighter's new look (a transformation, a fusion): the animation ends in full light, then the arena was there
++// with the old look for one picture, with an empty place for some more while the new model loads, and then with the new
++// one. The animation's last picture stays instead until the new look is there.
++constexpr u32 kStage = 0x20, kEnds = 2, kDone = 6;  // the step's stages: 2 the animation runs, 3 to 5 the change
++u32 change_, playing_, finished_;                      // the animations' player (a pointer), its "all played"
++u64 change_seen_;
++void change_step(CPU *c) {
++    change_ = c->r[0], change_seen_ = g_frame;
++    if (trace()) LOG("[cam] new look step %08x stage %u\n", change_, r32(change_ + kStage));
++}
++bool changing(CPU *c) {
++    if (!change_ || g_frame - change_seen_ > 8) return false;
++    const u32 stage = r32(change_ + kStage);
++    if (stage == kEnds) return r32(playing_) && rt_guest_call(c, finished_, r32(playing_)) != 0;
++    return stage > kEnds && stage < kDone;
++}
++void draw(CPU *c) {
++    const u32 s = r32(shown_);
++    if (trace()) LOG("[cam] draw %08x eye %.1f %.1f %.1f\n", s, s ? rf(s + 0x204) : 0, s ? rf(s + 0x208) : 0, s ? rf(s + 0x20c) : 0);
++    if (changing(c)) c->pc = c->r[14];  // (made in the update that ended the animation: the old look; dark instead)
++}
++}  // namespace
++void install(u32 st, u32 es, u32 cs, u32 dr, u32 sh, u32 rate, u32 playing, u32 finished, u32 sleep) {
++    if (shown_) return;
++    shown_ = sh, rate_ = rate, playing_ = playing, finished_ = finished;
++    rt_add_dispatch_hook(st, step);
++    rt_add_dispatch_hook(es, end_scene);
++    rt_add_dispatch_hook(cs, change_step);
++    rt_add_dispatch_hook(dr, draw);
++    speedup::hold(changing, sleep, rate);
++}
++}  // namespace battlecam
+diff --git a/runtime/battlecam.h b/runtime/battlecam.h
+new file mode 100644
+index 0000000..ba9f04f
+--- /dev/null
++++ b/runtime/battlecam.h
+@@ -0,0 +1,7 @@
++// Battle camera fixes (Dragon Ball Fusions 2.2.0), turned on by the profile's "extra battlecam" line. See battlecam.cpp.
++#pragma once
++#include "rt.h"
++
++namespace battlecam {
++void install(u32 step, u32 end_scene, u32 change_step, u32 draw, u32 shown, u32 rate, u32 playing, u32 finished, u32 sleep);
++}
+diff --git a/runtime/battleforms.cpp b/runtime/battleforms.cpp
+new file mode 100644
+index 0000000..63c5bc0
+--- /dev/null
++++ b/runtime/battleforms.cpp
+@@ -0,0 +1,57 @@
++// The game has Super Saiyan 2 and 3 complete (move, name, texts, ki, boost, turns, the label over the head), but no
++// character ever learns them. While the cheat entry is on, each of the player's fighters who has Super Saiyan in a
++// battle gets them too, with the two calls the game itself makes to give a fighter the "Fusion" move for one battle.
++// Only the battle's own copy of the character changes, so nothing of it is saved.
++#include "battleforms.h"
++
++#include <algorithm>
++
++#include "cpu.h"
++#include "kernel.h"
++#include "profile.h"
++
++namespace battleforms {
++namespace {
++constexpr const char *kCheat = "Super Saiyan 2 and 3";
++constexpr u32 kCount = 0x2c, kFirst = 4, kMostFighters = 10;  // the list
++constexpr u32 kSide = 0x2568, kHp = 0x256c, kCharacter = 0x3bd4, kMoves = 0x2664, kMoveSize = 0x158, kMoveCount = 0x2fe8,
++              kMostMoves = 7;                    // a fighter
++constexpr u32 kId = 0xa0, kKi = 0xcc, kEffect = 0x104;  // a move
++u32 fighters_, moves_, learn_, give_, row_, first_, forms_[2];
++
++void hook(CPU *c) {
++    const u32 list = r32(fighters_);
++    if (!list || !profile::cheat_on(kCheat) || !kernel::guest_readable(list, 0x30)) return;
++    const u32 n = r32(list + kCount);
++    for (u32 i = 0; n <= kMostFighters && i < n; i++) {
++        const u32 f = r32(list + kFirst + 4 * i);
++        if (!f || !kernel::guest_readable(f, kCharacter + 4) || r32(f + kSide) || !r32(f + kHp) || !r32(f + kCharacter)) continue;
++        const u32 had = r32(f + kMoveCount);
++        bool super = false, has[2] = {};
++        u32 ki = 0;
++        for (u32 k = 0; had <= kMostMoves && k < had; k++) {
++            const u32 m = f + kMoves + k * kMoveSize, id = r32(m + kId);
++            if (r32(m + kEffect) == first_) super = true, ki = r32(m + kKi);
++            for (int j = 0; j < 2; j++) has[j] |= id == forms_[j];
++        }
++        for (int j = 0; super && j < 2; j++) {
++            if (has[j] || r32(f + kMoveCount) >= kMostMoves || !r32(moves_)) continue;
++            if (!rt_guest_call(c, row_, r32(moves_), forms_[j])) continue;  // (another version of the game's data)
++            rt_guest_call(c, learn_, r32(f + kCharacter), forms_[j], 1);
++            rt_guest_call(c, give_, f, forms_[j], 0);
++            // (the unused moves cost 1 ki; here each costs one more than the form before it)
++            const u32 now = r32(f + kMoveCount), m = f + kMoves + (now - 1) * kMoveSize;
++            if (now && now <= kMostMoves && r32(m + kId) == forms_[j]) w32(m + kKi, std::min(ki + 1 + j, 10u));
++            LOG("[forms] fighter %u has Super Saiyan %d (%u moves)\n", i, j + 2, r32(f + kMoveCount));
++        }
++    }
++}
++}  // namespace
++
++void install(u32 fighters, u32 update, u32 moves, u32 learn, u32 give, u32 row, u32 first, u32 second, u32 third) {
++    if (fighters_) return;
++    fighters_ = fighters, moves_ = moves, learn_ = learn, give_ = give, row_ = row, first_ = first;
++    forms_[0] = second, forms_[1] = third;
++    rt_add_dispatch_hook(update, hook);
++}
++}  // namespace battleforms
+diff --git a/runtime/battleforms.h b/runtime/battleforms.h
+new file mode 100644
+index 0000000..2f0869f
+--- /dev/null
++++ b/runtime/battleforms.h
+@@ -0,0 +1,11 @@
++// Super Saiyan 2 and 3 in battle (Dragon Ball Fusions 2.2.0), turned on by the profile's "extra battleforms" line and
++// a cheat entry. See battleforms.cpp.
++#pragma once
++#include "rt.h"
++
++namespace battleforms {
++// fighters: the battle's list (a pointer to it), update: a function called through a pointer in each update, moves: the
++// game's moves (a pointer), learn / give: a character learns a move / a fighter gets it, row: a move's row by its id,
++// first: the effect Super Saiyan gives, second / third: the moves of Super Saiyan 2 and 3
++void install(u32 fighters, u32 update, u32 moves, u32 learn, u32 give, u32 row, u32 first, u32 second, u32 third);
++}
+diff --git a/runtime/skip.cpp b/runtime/skip.cpp
+new file mode 100644
+index 0000000..d9523b3
+--- /dev/null
++++ b/runtime/skip.cpp
+@@ -0,0 +1,200 @@
++// Hold to skip (skip.h). Two of the game's updates run once a game frame while something is told, and one while the
++// title scene's pages are up; each gets a hook in front of it (Dragon Ball Fusions 2.2.0's addresses, from the
++// profile; the fields below were read in its code):
++//   talk (r0 the dialogue): every conversation. A line's side effects (flags, items) are done when its event is read,
++//     not as the line is shown, so its line number can be moved on without losing any. Lines that fade the screen,
++//     the question before choices, and all lines of a caller that is told of each line are still played.
++//   scene (r0 the special scene manager): story animations, and battle attacks too (left alone: the game has its own
++//     skip for those). Ended as that skip (0x499130) ends an attack: the time set to the length, the events done, the
++//     last entry's exit fade.
++//   menu (r0 the title scene's pages): the update's notices and gifts before the title screen on a new save. Their
++//     pages do things as they go (allies join, counters rise), so nothing is cut: A is tapped for the player and the
++//     game runs fast until they are over.
++#include "skip.h"
++
++#include <SDL3/SDL.h>
++
++#include <algorithm>
++#include <atomic>
++#include <cstdlib>
++#include <cstring>
++
++#include "cpu.h"
++#include "gameaddr.h"
++#include "kernel.h"
++#include "settings.h"
++
++namespace skip {
++namespace {
++
++constexpr u32 kA = 1u << 0, kStart = 1u << 3;
++constexpr int kRate = 234;                    // pad refreshes a second (frontend.cpp's hid thread)
++constexpr int kHold = kRate * 7 / 10;         // held this long: skip
++constexpr int kShow = kRate * 12 / 100;       // held this long: the ring shows (a tap shows nothing)
++constexpr int kSeen = kRate * 3 / 10;         // a part counts as on this long after its last update
++constexpr int kTapEvery = kRate / 5;          // A's taps through the notices
++
++enum { TALK = 1, SCENE = 2, NOTICES = 4 };
++
++bool on_;
++// (written by the game's threads and the pad's, read by the picture's)
++std::atomic<int> after_notices;  // refreshes left in which the picture still counts as theirs
++std::atomic<int> seen[3];      // refreshes left in which the talk / the scene / the notices count as on
++std::atomic<int> skipping;     // what is being skipped (bits): that part to its end, more only while Start stays held
++std::atomic<int> held;         // refreshes Start has been held with something to skip
++std::atomic<bool> eat;         // a skip began in this press: the game does not see Start until it is let go
++bool trace() {
++    static const bool t = getenv("RECOMP_SKIP_TRACE") != nullptr;
++    return t;
++}
++
++bool enabled() { return on_ && g_settings.hold_skip; }
++
++namespace talk {
++constexpr u32 kParams = 0x24, kLineCallback = 0x20, kCount = 0x100, kLines = 0x104, kLineSize = 0x60, kCommand = 0x3c,
++              kChoices = 0x1918, kWindow = 0x273c, kRequest = 0x273e, kLine = 0x6df4, kState = 0x6df8;
++constexpr u32 kPlay = 3, kWait = 4;  // kState: a line starts, the player is waited for
++
++// the first line from "line" on that has to be played (the line count: none)
++u32 needed(u32 d, u32 line, u32 count) {
++    const u32 params = r32(d + kParams);
++    if (params && r32(params + kLineCallback)) return line;
++    for (; line < count; line++) {
++        const u16 cmd = r16(d + kLines + line * kLineSize + kCommand);
++        if (cmd >= 4 && cmd <= 10) break;                       // (a fade: a screen faded out has to come back)
++        if (line + 1 == count && r8(d + kChoices)) break;       // (the question)
++    }
++    return line;
++}
++void hook(CPU *c) {
++    const u32 d = c->r[0];
++    if (!d) return;
++    const u32 state = r8(d + kState);
++    if (!state || state > kWait) return;
++    const u32 line = r32(d + kLine), count = r32(d + kCount);
++    const bool waits = state == kWait;
++    if (waits && line >= count) {  // the choices are up: the answer is the player's
++        seen[0] = 0;
++        skipping &= ~TALK;
++        return;
++    }
++    seen[0] = kSeen;
++    if (!(skipping & TALK) || !enabled()) return;
++    // (a bubble on its way in or out, or none yet: the game goes first)
++    if (r8(d + kWindow) != 1 || r8(d + kRequest)) return;
++    if (!waits && !(state == kPlay && line < count)) return;
++    const u32 to = needed(d, waits ? line + 1 : line, count);
++    if (trace()) LOG("[skip] talk %08x: line %u -> %u of %u\n", d, line, to, count);
++    w32(d + kLine, to);
++    w8(d + kState, (u8)kPlay);
++}
++}  // namespace talk
++
++namespace scene {
++constexpr u32 kEnded = 0x2c0, kEnded2 = 0x2c1, kLength = 0x2c4, kTime = 0x2c8, kPhase = 0x2d4, kStopped = 0x3b1,
++              kFade = 0x3b8, kFadeTime = 0x3bc, kDone = 0x4468, kFile = 0x4474, kEntry = 0x228, kEntries = 0x80d8,
++              kLastFade = 0x442c, kLastFadeTime = 0x4430, kEvent = 0x81c8, kEvents = 0x81cc, kRunning = 0x9501;
++GameAddr kStoryDone{0x481eb0};  // what story scenes (and battle attacks) have called at their end
++
++// a story scene, by what it calls at its end or its file's name (the ones shown inside a conversation)
++bool story(u32 m) {
++    const bool done = r32(m + kDone) == kStoryDone;  // (battle attacks call it too: told by their names)
++    const u32 f = r32(m + kFile);
++    if (!kernel::guest_readable(f, 64)) return done;
++    char s[65] = {};
++    for (int i = 0; i < 64 && (s[i] = (char)r8(f + i)); i++) {}
++    const char *n = strrchr(s, '/');
++    n = n ? n + 1 : s;
++    for (const char *p : {"btl_", "spc_"})  // a battle's own animations: left alone
++        if (!strncmp(n, p, 4)) return false;
++    for (const char *p : {"snr_", "evn_", "get_", "oth_"})
++        if (!strncmp(n, p, 4)) return true;
++    return done;
++}
++void hook(CPU *c) {
++    const u32 m = c->r[0];
++    if (!m || !r8(m + kRunning) || r8(m + kEnded) || !story(m)) return;
++    seen[1] = kSeen;
++    if (!(skipping & SCENE) || !enabled()) return;
++    const u32 last = m + r32(m + kEntries) * kEntry, phase = r32(m + kPhase);
++    const u8 fade = r8(last + kLastFade);
++    // (phase 3: playing. In 2, before the first fade is over, an exit fade would never start: wait)
++    if (phase != 3 && !(phase == 2 && !fade)) return;
++    w32(m + kTime, r32(m + kLength));
++    w8(m + kEnded, 1);
++    w8(m + kStopped, 1);
++    w8(m + kEnded2, 1);
++    w32(m + kEvent, r32(m + kEvents));
++    w8(m + kFade, fade);
++    w32(m + kFadeTime, r32(last + kLastFadeTime));
++    if (trace()) LOG("[skip] scene ended in phase %u, exit fade %u\n", phase, fade);
++}
++}  // namespace scene
++
++namespace notices {
++GameAddr kStartPage{0x6dc6a8};
++constexpr u32 kDepth = 0x508, kPages = 0x448, kStep = 0x8c;
++void hook(CPU *c) {
++    const u32 m = c->r[0], depth = m ? r32(m + kDepth) : 0;
++    if (!depth || depth > 8) return;
++    const u32 first = r32(m + kPages);
++    if (!first || r32(first) != kStartPage) return;
++    const u32 step = r8(first + kStep);  // (2 and 3: its two runs of notices; 0: on to the title)
++    if (step == 2 || step == 3) seen[2] = kSeen, after_notices = kRate * 2;  // (on to the title: a backdrop for a moment)
++    else seen[2] = 0;
++}
++}  // namespace notices
++
++}  // namespace
++
++bool configured() { return on_; }
++bool on_notices() { return after_notices > 0; }
++
++void install(u32 talk, u32 scene, u32 menu) {
++    if (on_) return;
++    on_ = true;
++    rt_add_dispatch_hook(talk, talk::hook);
++    rt_add_dispatch_hook(scene, scene::hook);
++    rt_add_dispatch_hook(menu, notices::hook);
++}
++
++u32 input(u32 buttons) {
++    int on = 0;
++    for (int i = 0; i < 3; i++)
++        if (seen[i] > 0) seen[i]--, on |= 1 << i;
++    if (after_notices > 0) after_notices--;
++    if (!enabled()) {
++        skipping = 0, held = 0, eat = false;
++        return buttons;
++    }
++    const bool down = buttons & kStart;
++    if (!down) held = 0, eat = false;
++    else if (eat) skipping |= on;  // (still held: what comes next too)
++    else if (!on) held = 0;        // (held from before, or over nothing: the game's own)
++    else if (++held >= kHold) {
++        eat = true;
++        skipping = on;
++        if (trace()) LOG("[skip] asked: %s%s%s\n", on & TALK ? "talk " : "", on & SCENE ? "scene " : "", on & NOTICES ? "notices" : "");
++    }
++    skipping &= on | (eat ? 7 : 0);  // a part that is over is no longer skipped
++    if (eat) buttons &= ~kStart;
++    static int tap;
++    if ((skipping & NOTICES) && (on & NOTICES)) {
++        tap = (tap + 1) % kTapEvery;
++        buttons = tap < kTapEvery / 2 ? buttons | kA : buttons & ~kA;
++    }
++    return buttons;
++}
++
++int prompt(float &progress) {
++    if (!enabled()) return 0;
++    if (skipping && (seen[0] > 0 || seen[1] > 0 || seen[2] > 0)) return 2;
++    const int h = held;
++    if (eat || h < kShow) return 0;
++    progress = std::min(1.0f, (float)(h - kShow) / (kHold - kShow));
++    return 1;
++}
++
++bool hurry() { return (skipping & NOTICES) && seen[2] > 0; }
++
++}  // namespace skip
+diff --git a/runtime/skip.h b/runtime/skip.h
+new file mode 100644
+index 0000000..bb06b6e
+--- /dev/null
++++ b/runtime/skip.h
+@@ -0,0 +1,23 @@
++// Hold Start (Return on the keyboard) to skip what is playing, for games whose profile has an "extra skip" line: a
++// conversation, a story scene, or the notices a new save starts with. No question and no pause: a small ring fills
++// while the button is held, and it goes on skipping what comes next for as long as it stays held. Choices are never
++// answered for the player. The game ends each part itself (its own fades, callbacks, items and flags), see skip.cpp.
++#pragma once
++#include "rt.h"
++
++namespace skip {
++
++void install(u32 talk, u32 scene, u32 menu);  // the game's updates (skip.cpp); from the profile's "extra skip" line
++bool configured();
++
++// every pad refresh, with the buttons the player holds: what the game gets instead (Start left out once a skip began
++// until it is let go, so that it does nothing where the skip ends; A tapped through the new save's notices)
++u32 input(u32 buttons);
++
++// what the picture shows (frontend): 0 nothing, 1 the ring at "progress" (0..1), 2 skipping
++int prompt(float &progress);
++
++bool on_notices();  // a new save's notices are up (the profile's "runtime notices")
++bool hurry();  // the notices are being skipped: the game runs as fast as it can meanwhile
++
++}  // namespace skip
+diff --git a/runtime/speedup.cpp b/runtime/speedup.cpp
+new file mode 100644
+index 0000000..91d948e
+--- /dev/null
++++ b/runtime/speedup.cpp
+@@ -0,0 +1,132 @@
++// Fast forward without drawing every step (speedup.h).
++//
++// The game's main loop (0x103fb4) calls two functions in turn: one updates everything once (0x104774: the pad, the
++// sound, the scene, the menus) and one draws both screens and waits for the console's VBlanks (0x1044f0). The first is
++//     head: six calls (what is due this frame, the pad's reading, its buttons, the network's, the sound's, the menus')
++//     the scene machine's update, a virtual function, so the runtime sees each call
++//     tail: one call
++// Extra updates are run in front of the scene machine's own: update, tail and the next head, as often as wanted; the
++// game then does its own as if the steps before it had been drawn. So nothing of an update is left out or changed, only
++// the pictures between are not made.
++//
++// Not everywhere: while the game changes scenes or loads files it counts on a picture between two updates (a new
++// story's first field, run four updates at a time, freed a file's request that was still on the loader's list and hung).
++// So an update that starts a load or changes the scenes is the last one before the next picture, and the first pictures
++// of a scene get one update each. Longer loading makes "updates" say 1: fast forward then speeds up the clock instead.
++#include "speedup.h"
++
++#include <algorithm>
++#include <atomic>
++#include <chrono>
++
++#include "cpu.h"
++#include "kernel.h"
++
++namespace speedup {
++namespace {
++
++constexpr int kMost = 8;
++constexpr u32 kDepth = 0x508, kStack = 0x430, kEntry = 0x18, kScene = 0x10;  // the scene machine's stack of scenes
++constexpr u32 kLists[] = {0x110, 0x118, 0x120};  // the loader's lists: asked for, done, given up (head_arg[4])
++constexpr int kSettle = 4;                      // a new scene's pictures with one update each
++constexpr s64 kLoadingMs = 400;                 // loading for longer: the clock is sped up
++constexpr u32 kOpeningMovie = 0x22;  // (its film keeps its own time, by the clock)
++
++Game g_;
++bool on_;
++std::atomic<int> updates_{1}, forced_{0};
++std::atomic<s64> last_{0};       // when the main loop last updated (host clock, ms)
++std::atomic<bool> ahead_{false};  // the scene may be run ahead
++
++s64 now_ms() {
++    using namespace std::chrono;
++    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
++}
++u32 scene(u32 m) {
++    const u32 depth = r32(m + kDepth);
++    const u32 s = depth && depth < 9 ? r32(m + depth * kEntry + kStack) : 0;
++    return s ? r32(s + kScene) : 0;
++}
++bool may() {
++    if (r8(g_.network) && r8(g_.network + 3)) return false;
++    const u32 m = r32(g_.scenes);
++    return m && scene(m) != kOpeningMovie;
++}
++
++bool loading() {
++    const u32 l = g_.head_arg[4] ? r32(g_.head_arg[4]) : 0;
++    for (const u32 o : kLists)
++        if (l && r32(l + o)) return true;
++    return false;
++}
++int settle_;  // pictures to go until a new scene may be run ahead
++s64 calm_;    // when it last might
++bool same_scenes() {  // since the last call
++    static u32 was[1 + 2 * 9];
++    const u32 m = r32(g_.scenes), n = m ? std::min(r32(m + kDepth), 9u) : 0;
++    u32 now[1 + 2 * 9] = {n};
++    for (u32 i = 0; i < n; i++) {
++        const u32 s = r32(m + (i + 1) * kEntry + kStack);
++        now[1 + 2 * i] = s, now[2 + 2 * i] = s ? r32(s + kScene) : 0;
++    }
++    const bool same = std::equal(now, now + 19, was);
++    std::copy(now, now + 19, was);
++    return same;
++}
++
++bool (*wanted_)(CPU *) = nullptr;
++u32 sleep_, rate_;
++
++// One update more in front of the game's own.
++void ahead(CPU *c, u32 m) {
++    rt_guest_call(c, g_.update, m);
++}
++void between(CPU *c) {
++    rt_guest_call(c, g_.tail);
++    for (int k = 0; k < 6; k++)
++        if (g_.head[k]) rt_guest_call(c, g_.head[k], g_.head_arg[k] ? r32(g_.head_arg[k]) : 0);
++}
++// (that one was the last: the game's own is left out, its tail is still to come)
++void last(CPU *c) { c->pc = c->r[14]; }
++
++void hook(CPU *c) {
++    const u32 m = c->r[0];
++    if (m != r32(g_.scenes)) return;  // (another machine of the same kind)
++    last_ = now_ms();
++    if (!same_scenes()) settle_ = kSettle;
++    else if (settle_) settle_--;
++    if (!settle_ && !loading()) calm_ = last_;
++    ahead_ = may() && last_ - calm_ < kLoadingMs;
++    const int f = forced_, n = std::min(f ? f : updates_.load(), kMost);
++    for (int i = 1; i < n && !settle_ && !loading() && may(); i++) {
++        ahead(c, m);
++        if (!same_scenes()) settle_ = kSettle;
++        if (settle_ || loading() || !may()) return last(c);
++        between(c);
++    }
++    const u32 rate = wanted_ ? r32(rate_) == 60 ? 60 : 30 : 0;
++    for (u32 i = 0; i < rate && may() && wanted_(c); i++) {
++        ahead(c, m);
++        if (!may()) return last(c);
++        between(c);
++        rt_guest_call(c, sleep_, 1000000000u / rate / u32(std::max(n, 1)), 0);
++    }
++}
++
++}  // namespace
++
++void install(const Game &g) {
++    if (on_) return;
++    g_ = g;
++    on_ = true;
++    rt_add_dispatch_hook(g.update, hook);
++}
++int updates(int want) {
++    if (!on_ || !ahead_ || now_ms() - last_ > 300) return 1;
++    return std::clamp(want, 1, kMost);
++}
++void set(int n) { updates_ = n; }
++void force(int n) { forced_ = n; }
++void hold(bool (*wanted)(CPU *), u32 sleep, u32 rate) { sleep_ = sleep, rate_ = rate, wanted_ = wanted; }
++
++}  // namespace speedup
+diff --git a/runtime/speedup.h b/runtime/speedup.h
+new file mode 100644
+index 0000000..436accc
+--- /dev/null
++++ b/runtime/speedup.h
+@@ -0,0 +1,30 @@
++// Fast forward without drawing every step, for games whose profile has an "extra speedup" line: the game's main loop
++// updates once and draws once; while fast forward is on it updates several times for each picture it draws. The
++// console's own clock, its VBlanks and its sound then stay at their normal speed, and a slow computer has to draw no
++// more pictures than in normal play. See speedup.cpp.
++#pragma once
++#include "rt.h"
++
++namespace speedup {
++
++struct Game {              // Dragon Ball Fusions 2.2.0's, from the profile (speedup.cpp says what each is)
++    u32 scenes;            // the scene machine (a pointer to it)
++    u32 update;            // its update
++    u32 tail;              // what the main loop's update does after it
++    u32 head[6];           // and before it
++    u32 head_arg[6];       // (pointers to their first arguments, 0: none)
++    u32 network;           // a multiplayer game is on: its bytes 0 and 3 are both set
++};
++void install(const Game &g);
++
++// how many times the game can update for each picture just now, up to "want": 1 where its main loop is not running or
++// must not be run ahead (multiplayer, the opening movie)
++int updates(int want);
++void set(int updates);     // from now on (1: as the game has it)
++void force(int updates);   // tests: whatever fast forward says; 0: back to it
++
++// Leaves the last picture on the screens while "wanted" says so (asked before each update): the game goes on at its
++// own speed, a second at most. "sleep": the game's function for svcSleepThread, "rate": its updates a second.
++void hold(bool (*wanted)(CPU *), u32 sleep, u32 rate);
++
++}  // namespace speedup

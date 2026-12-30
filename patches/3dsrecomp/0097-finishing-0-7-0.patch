@@ -1,0 +1,2817 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 202f76e..07ca0e7 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -145,6 +145,10 @@ else()
+   target_compile_definitions(${APP} PRIVATE RECOMP_GAME="${GAME}")
+ endif()
+ target_include_directories(${APP} PRIVATE runtime)
++set(PROJECT_RELAY "" CACHE STRING "the relay players use over the internet, wss://... (default: none; runtime/together.cpp)")
++if(PROJECT_RELAY)
++  set_source_files_properties(${CMAKE_SOURCE_DIR}/runtime/together.cpp PROPERTIES COMPILE_DEFINITIONS "PROJECT_RELAY=\"${PROJECT_RELAY}\"")
++endif()
+ target_compile_options(${APP} PRIVATE -O2 -g -Wall -Wno-unused-function -Wno-unused-variable)
+ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+   # iPhone and iPad (cmake -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos or iphonesimulator): SDL3 built as
+@@ -174,6 +178,11 @@ elseif(WIN32)
+   target_include_directories(${APP} BEFORE PRIVATE runtime/win32)
+   target_compile_options(${APP} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/win32/compat.h)
+   target_compile_definitions(${APP} PRIVATE _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
++  # the manifest (UTF-8 for the 8-bit system calls), in a target of its own: the options above are not the resource compiler's
++  enable_language(RC)
++  add_library(win_manifest OBJECT runtime/win32/app.rc)
++  target_include_directories(win_manifest PRIVATE runtime/win32)
++  target_sources(${APP} PRIVATE $<TARGET_OBJECTS:win_manifest>)
+   target_link_options(${APP} PRIVATE -mwindows)  # (a window only, no console: the log is in the save folder's log.txt)
+ else()
+   # Linux: the executable's symbols are exported (-rdynamic) for game modules, lazily recompiled code and the
+diff --git a/runtime/core.cpp b/runtime/core.cpp
+index 159cdd3..b4d94a4 100644
+--- a/runtime/core.cpp
++++ b/runtime/core.cpp
+@@ -304,7 +304,7 @@ static void trace(CPU *c, const char *why) {
+     }
+ }
+ 
+-constexpr int kHooks = 96;
++constexpr int kHooks = 160;
+ static struct {
+     u32 addr;
+     void (*fn)(CPU *);
+@@ -340,6 +340,11 @@ bool rt_try_add_dispatch_hook(u32 addr, void (*hook)(CPU *c)) {
+     return add_hook(addr, hook);
+ }
+ 
++int rt_dispatch_hooks(int *room) {
++    if (room) *room = kHooks;
++    return hook_count;
++}
++
+ u32 rt_guest_call(CPU *c, u32 fn, u32 a0, u32 a1, u32 a2, u32 a3) {
+     const CPU saved = *c;
+     c->r[0] = a0, c->r[1] = a1, c->r[2] = a2, c->r[3] = a3;
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index b9db03e..65ff6d0 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -1735,7 +1735,12 @@ static void write_window_shot(SDL_Renderer *r, const char *prefix) {
+     const bool asked = r == renderer && g_winshot_request.exchange(0);
+     if (!asked && (!winshot || (std::string(",") + winshot + ",").find("," + std::to_string(frame_count + 1) + ",") == std::string::npos))
+         return;
++    int lw = 0, lh = 0;
++    SDL_RendererLogicalPresentation mode = SDL_LOGICAL_PRESENTATION_DISABLED;
++    SDL_GetRenderLogicalPresentation(r, &lw, &lh, &mode);
++    if (asked) SDL_SetRenderLogicalPresentation(r, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);  // (all of the window, also what is beside or above the game's picture)
+     SDL_Surface *s = SDL_RenderReadPixels(r, nullptr);
++    if (asked) SDL_SetRenderLogicalPresentation(r, lw, lh, mode);
+     if (!s) return;
+     SDL_Surface *c = SDL_ConvertSurface(s, SDL_PIXELFORMAT_ABGR8888);
+     char name[64];
+@@ -2176,6 +2181,62 @@ static bool top_at(float wx, float wy, float &x, float &y) {
+     return true;
+ }
+ 
++// The field's round map: its picture under a dark band along the rim, in a thin gold ring with a soft shadow (as the
++// game's menus are gold and black). Drawn from map_kept while it fades out: its last picture as the map (the bottom
++// screen shows another page by then, or the game's own fade to black).
++struct MapDisc { float cx = 0, cy = 0, rad = 0, alpha = 0; };
++static MapDisc map_disc;  // as it was last drawn
++static bool map_disc_drawn;
++static SDL_Texture *map_kept;
++static profile::MapArea map_kept_area;
++static void draw_map_disc(SDL_Renderer *r, SDL_Texture *t, const MapDisc &m, const profile::MapArea &mm) {
++    constexpr int kSeg = 96;
++    static std::vector<SDL_Vertex> v;
++    static std::vector<int> idx;
++    struct Stop { float r; SDL_FColor c; };  // colours along the radius, blended between
++    auto rings = [&](SDL_Texture *tex, float cy, std::initializer_list<Stop> stops) {
++        v.clear();
++        idx.clear();
++        const int n = (int)stops.size();
++        for (int i = 0; i <= kSeg; i++) {
++            const float a = 2 * (float)M_PI * i / kSeg, ux = std::cos(a), uy = std::sin(a);
++            for (const Stop &s : stops) {
++                SDL_FColor c = s.c;
++                c.a *= m.alpha;
++                const float q = s.r / m.rad;
++                v.push_back({{m.cx + ux * s.r, cy + uy * s.r}, c, {(mm.x + ux * mm.w * q) / 320.0f, (mm.y + uy * mm.w * q) / 240.0f}});
++            }
++            if (i)
++                for (int j = 0; j + 1 < n; j++) {
++                    const int p = n * (i - 1) + j, q = n * i + j;
++                    idx.insert(idx.end(), {p, p + 1, q, q, p + 1, q + 1});
++                }
++        }
++        SDL_RenderGeometry(r, tex, v.data(), (int)v.size(), idx.data(), (int)idx.size());
++    };
++    const float rad = m.rad, g = std::max(1.5f, rad * 0.032f), e = std::max(0.4f, rad * 0.006f);  // (e: the edges' softness)
++    SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);
++    rings(nullptr, m.cy + rad * 0.035f, {{rad * 0.9f, {0, 0, 0, 0.5f}}, {rad + g, {0, 0, 0, 0.42f}}, {rad * 1.12f, {0, 0, 0, 0}}});
++    if (t) {
++        SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
++        rings(t, m.cy, {{0, {1, 1, 1, 0.94f}}, {rad, {1, 1, 1, 0.94f}}});
++        SDL_SetTextureBlendMode(t, SDL_BLENDMODE_NONE);
++    }
++    rings(nullptr, m.cy, {{rad * 0.78f, {0.04f, 0.03f, 0.04f, 0}}, {rad * 0.88f, {0.04f, 0.03f, 0.04f, 0.72f}}, {rad, {0.04f, 0.03f, 0.04f, 0.84f}}});
++    rings(nullptr, m.cy, {{rad - e, {1, 0.80f, 0.24f, 0}}, {rad, {1, 0.80f, 0.24f, 1}}, {rad + g - e, {0.96f, 0.62f, 0.10f, 1}}, {rad + g, {0.96f, 0.62f, 0.10f, 0}}});
++}
++
++// the bottom screen's picture kept for the map's fade out
++static void keep_map(SDL_Renderer *r, SDL_Texture *t) {
++    if (map_kept && SDL_GetRendererFromTexture(map_kept) != r) map_kept = nullptr;
++    if (!map_kept) map_kept = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, 640, 480);
++    SDL_Texture *before = SDL_GetRenderTarget(r);
++    if (!map_kept || !SDL_SetRenderTarget(r, map_kept)) return;
++    SDL_SetTextureBlendMode(t, SDL_BLENDMODE_NONE);
++    SDL_RenderTexture(r, t, nullptr, nullptr);
++    SDL_SetRenderTarget(r, before);
++}
++
+ // The profile's panel: the dimmed top screen with the bottom screen over it, as a card with rounded corners and a
+ // soft shadow when it is opaque, else floating on its own alpha (its background hidden by the profile).
+ static void rounded_rect(SDL_Renderer *r, SDL_Texture *t, const SDL_FRect &d, float rad, SDL_FColor c) {
+@@ -2393,6 +2454,7 @@ static int present(int gen = -1, SDL_Texture *top_over = nullptr, bool fresh = t
+         const bool due = (new_top && top_seen) || (new_bottom && bottom_seen && !(top_seen && frame_count - new_top_at <= 3));
+         if (!due && !shot_due(frame_count + 1) && !g_winshot_request && repeats::leave_out()) {
+             place_screens();  // (its fades step once a VBlank)
++            hud::sample_words();
+             repeats::skipped();
+             ui_times.frames--;  // (the [stats] averages are of the presented ones)
+             ui_times.get -= ms;
+@@ -2425,6 +2487,7 @@ static int present(int gen = -1, SDL_Texture *top_over = nullptr, bool fresh = t
+     // (an in-between picture: as the frame before it was placed, fades step per frame; and with the corner picture
+     // the profile had then: the minimap's disc or the pieces, else the placed corner showed the plain bottom screen)
+     static profile::MapArea placed_mm;
++    static float map_alpha;
+     static std::vector<profile::Piece> placed_pieces;
+     static bool placed_pieces_on, placed_pieces_recent;
+     if (gen < 0) {
+@@ -2500,31 +2563,15 @@ static int present(int gen = -1, SDL_Texture *top_over = nullptr, bool fresh = t
+         }
+         if (const profile::MapArea &mm = placed_mm; corner && screen == 1 && mm.w > 0 && !pip_hover) {
+             // the profile's minimap: a disc of the bottom screen, as tall as the corner picture, at its outer side
+-            const float rad = d.h / 2, cx = d.x + d.w - rad, cy = d.y + rad, ring = std::max(1.5f, rad * 0.035f);
+-            const int kSeg = 72;
+-            std::vector<SDL_Vertex> v;
+-            std::vector<int> idx;
+-            auto fan = [&](SDL_Texture *tex, float r0, SDL_FColor col) {
+-                v.clear();
+-                idx.clear();
+-                for (int i = -1; i < kSeg; i++) {
+-                    const float a = 2 * (float)M_PI * i / kSeg, ux = i < 0 ? 0 : std::cos(a), uy = i < 0 ? 0 : std::sin(a);
+-                    v.push_back({{cx + ux * r0, cy + uy * r0}, col, {(mm.x + ux * mm.w) / 320.0f, (mm.y + uy * mm.w) / 240.0f}});
+-                }
+-                for (int i = 1; i <= kSeg; i++) {
+-                    idx.push_back(0);
+-                    idx.push_back(i);
+-                    idx.push_back(i % kSeg + 1);
+-                }
+-                SDL_RenderGeometry(renderer, tex, v.data(), (int)v.size(), idx.data(), (int)idx.size());
+-            };
+-            SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
+-            fan(nullptr, rad + ring, {0, 0, 0, 0.55f * pl.alpha});
+-            fan(nullptr, rad + ring * 0.45f, {1, 1, 1, 0.8f * pl.alpha});
++            // (gone as soon as its rule is, not when the layout follows: a page, a talk or a fade is there already)
++            if (!profile::minimap_on()) return;
+             set_filter(t, d.w * f, t->w);
+-            SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+-            fan(t, rad, {1, 1, 1, 0.92f * pl.alpha});
+-            SDL_SetTextureBlendMode(t, SDL_BLENDMODE_NONE);
++            if (gen < 0) map_alpha = std::min(pl.alpha, map_disc.alpha + 0.2f);
++            map_disc = {d.x + d.w - d.h / 2, d.y + d.h / 2, d.h / 2, map_alpha};
++            const bool gap = profile::minimap_gap() && map_kept;
++            if (gen < 0 && !gap) keep_map(renderer, t), map_kept_area = mm;
++            draw_map_disc(renderer, gap ? map_kept : t, map_disc, gap ? map_kept_area : mm);
++            map_disc_drawn = true;
+             return;
+         }
+         if (corner) {  // a thin dark frame
+@@ -2542,6 +2589,7 @@ static int present(int gen = -1, SDL_Texture *top_over = nullptr, bool fresh = t
+         SDL_RenderTexture(renderer, t, mid < 1 ? &src : nullptr, &d);
+         if (corner) SDL_SetTextureAlphaModFloat(t, 1);
+     };
++    map_disc_drawn = false;
+     if (pl.panel) {
+         draw(0);
+         draw_panel(renderer, t_bottom, pl.top, pl.bottom, pl.card, pl.alpha, f);
+@@ -2570,17 +2618,24 @@ static int present(int gen = -1, SDL_Texture *top_over = nullptr, bool fresh = t
+             SDL_RenderFillRect(renderer, &dot);
+         }
+     }
++    if (!map_disc_drawn && map_disc.alpha > 0) {  // (the map just went: it fades, as it last was)
++        if (gen < 0) map_disc.alpha -= 0.2f;
++        if (onescreen::overlay_open() || !single_layout()) map_disc.alpha = 0;
++        if (map_disc.alpha > 0.01f && map_kept) draw_map_disc(renderer, map_kept, map_disc, map_kept_area);
++        map_alpha = std::max(map_disc.alpha, 0.0f);  // (an in-between picture as it comes back: from here, not from full)
++    }
+     // the HUD over the top screen: the bottom screen's information when it is out of sight (or always)
+     const bool bottom_seen = window2 || (pl.bottom.w && (pl.pip != 1 || pl.alpha > 0.5f));
+     if (pl.top.w && pl.pip != 0 && (g_settings.hud == 2 || (g_settings.hud == 1 && !bottom_seen))) hud::draw(renderer, top53);
+     if (!menu::is_open()) {  // (pictures over the bottom screen only where it is drawn: not a faded or pieces-only corner)
+         const bool hidden = pl.pip == 1 && (pl.alpha <= 0.5f || placed_pieces_on || placed_pieces_recent);
+-        hud::draw_images(renderer, top53, hidden ? SDL_FRect{} : pl.bottom, fresh && gen == -1 && !top_over);
++        hud::draw_images(renderer, top53, hidden ? SDL_FRect{} : pl.bottom, fresh && gen == -1 && !top_over, new_top);
+         look::draw(renderer, top53);
+         search::draw(renderer, top53, hidden ? SDL_FRect{} : pl.bottom);
+     }
+     onescreen::draw(renderer, t_bottom, f);
+     if (touch::enabled() && !menu::is_open() && !menu::keyboard_open()) touch::draw();
++    menu::set_picture(pl.pip == 0 ? SDL_FRect{} : top53);
+     menu::draw();
+     if (gen >= 0) {
+         static const bool shots = getenv("RECOMP_FRAMEGEN_WINSHOT") != nullptr;  // (tests: windowg<n>_<frame>.ppm)
+@@ -2777,6 +2832,7 @@ static void update_aim(float &rsx, float &rsy) {
+ 
+ static bool click_taken;  // a click one of our own panels answered: no touch for the game, until the mouse is let go
+ static void poll_input_devices(u32 &buttons, s16 &cx, s16 &cy, bool &touch, u16 &tx, u16 &ty);
++static float answer_x, answer_y;  // where the last click on the top screen began
+ static bool top_click;  // the touch is a click on the top screen (profile "uitouch")
+ // sx, sy: the right stick as the second circle pad (Circle Pad Pro), unless one-screen play uses it
+ static void poll_input(u32 &buttons, s16 &cx, s16 &cy, bool &touch, u16 &tx, u16 &ty, s16 &sx, s16 &sy) {
+@@ -2888,6 +2944,8 @@ static void poll_input_devices(u32 &buttons, s16 &cx, s16 &cy, bool &touch, u16
+     profile::set_runtime("teamkey", team);
+     profile::set_runtime("notices", skip::on_notices());
+     profile::set_runtime("look", look::open());
++    profile::set_runtime("letters", menu::keyboard_open());  // (a name is being typed)
++    search::stand_aside(profile::runtime("uitop:learn02_b.bl"));  // (which move to forget)
+     profile::set_runtime("cardnumber", cardnumber::shown());
+     profile::set_runtime("company", air::in_company());  // (in a room with another player)
+     for (auto &e : script)
+@@ -2944,6 +3002,10 @@ static void poll_input_devices(u32 &buttons, s16 &cx, s16 &cy, bool &touch, u16
+         int x, y;  // touch: the mouse on the bottom screen, wherever it is
+         float fx, fy;
+         const bool bottom = !top_click && bottom_at(mx, my, x, y);
++        if (!bottom && top_at(mx, my, fx, fy)) {
++            if (pressed) profile::answer_pressed(answer_x = fx, answer_y = fy);
++            else if (std::fabs(fx - answer_x) > 12 || std::fabs(fy - answer_y) > 8) profile::answer_pressed(-1000, -1000);  // (drawn off it: not meant)
++        }
+         // (else on a button the game draws on the top screen, where one is drawn; held, it stays with the mouse)
+         if (!bottom && top_at(mx, my, fx, fy) && (top_click || (pressed && profile::top_button_at(fx, fy)))) {
+             top_click = touch = true;
+@@ -2961,6 +3023,17 @@ static void poll_input_devices(u32 &buttons, s16 &cx, s16 &cy, bool &touch, u16
+             ty = (u16)y;
+         }
+     }
++    // (a click on a question's answer that only moved the cursor there: clicked again, which chooses it: "uianswer")
++    static u64 again_until, let_go;  // (some frames after it was let go, so that the game sees two touches)
++    if (down || touch) {
++        again_until = 0;
++        let_go = frame_count;
++    } else if (frame_count < again_until || (frame_count >= let_go + 8 && profile::answer_again())) {
++        if (frame_count >= again_until) again_until = frame_count + 8;
++        top_click = touch = true;
++        tx = (u16)(s16)std::floor(answer_x);
++        ty = (u16)std::clamp((int)std::floor(answer_y), 0, 239);
++    }
+ }
+ 
+ // Tab, a right stick click or the swap button: the other screen (for now, when the game's profile picks it)
+@@ -3456,6 +3529,48 @@ void frontend_run() {
+                     else test_pad_press(what, until);  // (on RECOMP_TEST_PAD's gamepad)
+                     continue;
+                 }
++                if (n.rfind("lang:", 0) == 0) { lang::test_only(n.substr(5)); continue; }  // (tests: the menu's words in fr, de, it, es or en; the game's stay)
++                if (n.rfind("click:", 0) == 0) {  // "click:<x>:<y>" (tests: a click there, in parts of the window's width and height)
++                    ScriptKey k{frame_count + 1, SDL_SCANCODE_UNKNOWN};
++                    if (sscanf(n.c_str(), "click:%f:%f", &k.x, &k.y) == 2) {
++                        int ww = 0, wh = 0;
++                        SDL_GetWindowSize(window, &ww, &wh);
++                        SDL_RenderCoordinatesFromWindow(renderer, k.x * ww, k.y * wh, &k.x, &k.y);
++                        k.mouse = SDL_EVENT_MOUSE_MOTION, script_keys.push_back(k);
++                        k.frame = frame_count + 3, k.mouse = SDL_EVENT_MOUSE_BUTTON_DOWN, script_keys.push_back(k);
++                        k.frame = frame_count + 6, k.mouse = SDL_EVENT_MOUSE_BUTTON_UP, script_keys.push_back(k);
++                    }
++                    continue;
++                }
++                if (n.rfind("drag:", 0) == 0) {  // "drag:<x>:<y>:<x2>" (tests: the button pressed at x, y, moved to x2 and let go)
++                    ScriptKey k{frame_count + 1, SDL_SCANCODE_UNKNOWN};
++                    if (float x2; sscanf(n.c_str(), "drag:%f:%f:%f", &k.x, &k.y, &x2) == 3) {
++                        int ww = 0, wh = 0;
++                        SDL_GetWindowSize(window, &ww, &wh);
++                        const float x1 = k.x, y1 = k.y;
++                        for (int i = 0; i <= 12; i++) {
++                            SDL_RenderCoordinatesFromWindow(renderer, (x1 + (x2 - x1) * std::max(0, i - 2) / 10) * ww, y1 * wh, &k.x, &k.y);
++                            k.frame = frame_count + 1 + 2 * i, k.mouse = i == 1 ? SDL_EVENT_MOUSE_BUTTON_DOWN : i == 12 ? SDL_EVENT_MOUSE_BUTTON_UP : SDL_EVENT_MOUSE_MOTION;
++                            script_keys.push_back(k);
++                        }
++                    }
++                    continue;
++                }
++                if (n.rfind("ask:", 0) == 0) {  // "ask:<online>:<home>:<StreetPass>" (tests: 0 not answered yet, 1 yes, 2 no)
++                    int o, h, p;
++                    if (sscanf(n.c_str(), "ask:%d:%d:%d", &o, &h, &p) == 3) g_settings.online = o, g_settings.home_asked = h != 0, g_settings.home_play = h == 1, g_settings.pass_online = p;
++                    continue;
++                }
++                if (n.rfind("wide:", 0) == 0) { g_settings.widescreen = n[5] == '1'; continue; }  // (tests)
++                if (n.rfind("size:", 0) == 0) {  // "size:<width>:<height>" (tests: the window made that large, in its own pixels)
++                    int w = 0, h = 0;
++                    if (sscanf(n.c_str(), "size:%d:%d", &w, &h) == 2) {
++                        const float d = SDL_GetWindowPixelDensity(window);
++                        SDL_SetWindowSize(window, (int)std::lround(w / d), (int)std::lround(h / d));
++                    }
++                    continue;
++                }
++                if (n == "menu0") { menu::close(); continue; }  // (tests: the menu shut, however deep it was)
+                 if (n.rfind("btn:", 0) == 0) {  // ("KEY btn:<SDL's name of a gamepad button>": a press of it, for our own screens)
+                     SDL_Event be{};
+                     be.gbutton.button = (Uint8)SDL_GetGamepadButtonFromString(n.c_str() + 4);
+@@ -3499,6 +3614,7 @@ void frontend_run() {
+                 } else if (k.mouse == SDL_EVENT_MOUSE_MOTION) {
+                     me.motion.windowID = SDL_GetWindowID(window);
+                     me.motion.x = wx;
++                    me.motion.state = script_mouse_down ? SDL_BUTTON_LMASK : 0;
+                     me.motion.y = wy;
+                 } else {
+                     me.button.windowID = SDL_GetWindowID(window);
+@@ -3707,7 +3823,7 @@ void frontend_run() {
+         {  // fast forward (from the last frame's input), never while the menu is open; deterministic runs keep their pace
+             const int base_speed = company ? 100 : g_settings.speed;
+             static auto ff_since = now;
+-            static u64 ff_frames;
++            static u64 ff_frames, ff_extra;
+             // (RECOMP_FF=<percent>, tests: in place of the setting, which stays as it is; 0: off)
+             static const char *ff_env = getenv("RECOMP_FF");
+             const int ff_set = fast_forward_speed(ff_env ? (atoi(ff_env) <= 0 ? 0 : std::clamp(atoi(ff_env), 150, 800))
+@@ -3722,12 +3838,14 @@ void frontend_run() {
+                     LOG("[ff] fast forward on: %d%%\n", ffs);
+                 } else {
+                     ff_ended = true;
+-                    LOG("[ff] fast forward off after %llu VBlanks in %lld ms (%.0f a second); back to %d%%\n",
++                    LOG("[ff] fast forward off after %llu VBlanks in %lld ms (%.0f a second), %llu updates more than pictures; back to %d%%\n",
+                         (unsigned long long)(frame_count - ff_frames), ms,
+-                        ms > 0 ? (frame_count - ff_frames) * 1000.0 / ms : 0.0, base_speed);
++                        ms > 0 ? (frame_count - ff_frames) * 1000.0 / ms : 0.0, (unsigned long long)(speedup::extra() - ff_extra),
++                        base_speed);
+                 }
+                 ff_since = now;
+                 ff_frames = frame_count;
++                ff_extra = speedup::extra();
+             }
+             // Where the game can update several times for each picture (speedup.h), that makes the speed: its clock,
+             // the pictures and the sound go on as in normal play. Where it cannot, everything runs faster, as does
+diff --git a/runtime/gpu/vk_shaders.h b/runtime/gpu/vk_shaders.h
+index ea364b0..d5af927 100644
+--- a/runtime/gpu/vk_shaders.h
++++ b/runtime/gpu/vk_shaders.h
+@@ -107,7 +107,8 @@ void main() {
+                 // (a draw with a depth test: the 3D scene, its camera-facing sprites among it; squeezed as it is)
+             } else if (far <= 1.0 / k + (1.0 - k)) {  // (1 / k: where a piece moved out to the edge ends)
+                 if (abs(abs(tv) - 1.0) <= 0.005 && hi - lo >= 0.3) s = 1.0;
+-            } else if (abs(tv) > 1.0) {
++            } else if (abs(tv) > 1.0 / k + (1.0 - k)) {  // (a vertex up to there as in the case above, so that two
++                // neighbours of one mesh, one of each case, share their edge: a thin line showed between them)
+                 s = 1.0;
+                 shift = tv > 0.0 ? k - 1.0 : 1.0 - k;
+             }
+diff --git a/runtime/hud.cpp b/runtime/hud.cpp
+index 5bc2c6f..8addbee 100644
+--- a/runtime/hud.cpp
++++ b/runtime/hud.cpp
+@@ -6,6 +6,7 @@
+ #include "keyart.h"
+ 
+ #include <algorithm>
++#include <array>
+ #include <cmath>
+ #include <cstring>
+ #include <functional>
+@@ -304,18 +305,62 @@ const Tex &text(SDL_Renderer *r, const std::string &s, float size, float px) {
+ 
+ }  // namespace
+ 
+-void draw_images(SDL_Renderer *r, const SDL_FRect &top, const SDL_FRect &bottom, bool fresh) {
++// (the words "Back") how visible each one's button is, 0 while the word's own condition does not hold (2: a page without
++// such a button): now, in the last picture, in the one before
++static std::vector<std::array<float, 3>> buttons;
++static bool is_word(const std::string &path) { return path.ends_with("/back_label.png"); }
++
++void sample_words() {
++    const auto &images = profile::images();
++    buttons.resize(images.size(), {0, 0, 0});
++    for (size_t i = 0; i < images.size(); i++) {
++        if (!is_word(images[i].path)) continue;
++        const float seen = profile::image_anchor(i);
++        buttons[i][0] = !profile::cond(images[i].cond) ? 0 : seen < 0 ? 2 : seen;
++    }
++}
++
++void draw_images(SDL_Renderer *r, const SDL_FRect &top, const SDL_FRect &bottom, bool fresh, bool new_picture) {
+     static std::map<std::string, Tex> loaded;  // (a picture that cannot be read: a null texture, logged once)
+     static std::vector<bool> on;  // (each rule's condition as the last fresh call found it)
++    static std::vector<float> seen;  // how far each has faded in: the word beside a Back button comes and goes softly, the others are there at once
++    static std::vector<int> late;    // (radar) new pictures since the condition changed
+     const auto &images = profile::images();
+     if (fresh || on.size() != images.size()) {
+         on.resize(images.size());
+-        for (size_t i = 0; i < images.size(); i++) on[i] = profile::cond(images[i].cond);
++        seen.resize(images.size());
++        late.resize(images.size());
++        const auto word = [&](size_t i) { return is_word(images[i].path); };
++        // (the word comes and goes with its button, not with the layout. What the game does to it now is in the third
++        // picture from here, as with the radar)
++        if (new_picture)
++            for (auto &b : buttons) b = {b[0], b[0], b[1]};
++        sample_words();
++        // (the radar's ring and the team key's prompt under it go with the radar and the teams' lists, whose change is in
++        // the third picture after the key's: until then they stay as they were)
++        const auto radar = [&](size_t i) { return images[i].action == "team" || images[i].path.ends_with("/radar_ring.png"); };
++        for (size_t i = 0; i < images.size(); i++) {
++            const bool was = on[i];
++            on[i] = word(i) ? buttons[i][2] > 0 : profile::cond(images[i].cond);
++            if (radar(i)) {
++                if (on[i] == (seen[i] > 0)) late[i] = 0;
++                else if ((late[i] += new_picture) >= 3) seen[i] = on[i], late[i] = 0;
++            } else if (!word(i)) seen[i] = on[i];
++            else if (on[i] && !was && seen[i] <= 0)  // (from one page to the next with the word at the same place: it stays)
++                for (size_t j = 0; j < images.size(); j++)
++                    if (j != i && word(j) && seen[j] > seen[i] && images[j].bottom == images[i].bottom && images[j].x == images[i].x && images[j].y == images[i].y && images[j].w == images[i].w)
++                        seen[i] = std::exchange(seen[j], 0.0f);
++        }
++        for (size_t i = 0; i < images.size(); i++)
++            if (word(i)) {
++                seen[i] = std::clamp(seen[i] + (on[i] ? 1 / 6.0f : -1 / 4.0f), 0.0f, 1.0f);
++                if (buttons[i][2] > 0) seen[i] = std::min(seen[i], buttons[i][2]);
++            }
+     }
+     for (size_t i = 0; i < images.size(); i++) {
+         const auto &im = images[i];
+         const SDL_FRect &scr = im.bottom ? bottom : top;
+-        if (scr.w <= 0 || !on[i]) continue;
++        if (scr.w <= 0 || seen[i] <= 0) continue;
+         const float k = scr.w / (im.bottom ? 320.0f : 400.0f);
+         // a prompt whose key or button the player changed: drawn with the new one, in the middle of where the profile's
+         // picture is (inside the screen)
+@@ -412,6 +457,7 @@ void draw_images(SDL_Renderer *r, const SDL_FRect &top, const SDL_FRect &bottom,
+             ix = centred ? (sw - iw) / 2 : right ? im.x + im.w - iw : im.x;
+         }
+         const SDL_FRect d{scr.x + (ix + ax) * k, scr.y + im.y * k, iw * k, iw * t.h / t.w * k};
++        SDL_SetTextureAlphaModFloat(t.t, seen[i]);
+         SDL_RenderTexture(r, t.t, nullptr, &d);
+     }
+ }
+diff --git a/runtime/hud.h b/runtime/hud.h
+index c3bc4f6..98bcc1d 100644
+--- a/runtime/hud.h
++++ b/runtime/hud.h
+@@ -6,5 +6,6 @@ namespace hud {
+ void draw(SDL_Renderer *r, const SDL_FRect &top);  // top: where the top screen is, in render coordinates
+ // the profile's "image" rules; fresh: their conditions read now (a present showing the game's frame itself), else as
+ // they were then (Smooth motion's in-between pictures come before that frame: a prompt must not show or go early)
+-void draw_images(SDL_Renderer *r, const SDL_FRect &top, const SDL_FRect &bottom, bool fresh = true);
++void sample_words();  // (draw_images' own part for a VBlank without a present)
++void draw_images(SDL_Renderer *r, const SDL_FRect &top, const SDL_FRect &bottom, bool fresh = true, bool new_picture = true);
+ }
+diff --git a/runtime/lang.cpp b/runtime/lang.cpp
+index 0c6967a..1282899 100644
+--- a/runtime/lang.cpp
++++ b/runtime/lang.cpp
+@@ -335,7 +335,6 @@ const Entry kTable[] = {
+     {"Done", "Fini", "Fertig", "Fatto", "Listo"},
+     {"Clear", "Effacer", "Leeren", "Svuota", "Vaciar"},
+     {"Delete", "Suppr.", "Löschen", "Canc.", "Borrar"},
+-    {"Space", "Espace", "Leer", "Spazio", "Espacio"},
+     {"Not now", "Pas maintenant", "Jetzt nicht", "Non ora", "Ahora no"},
+     // ---- Game
+     {"Language", "Langue", "Sprache", "Lingua", "Idioma"},
+@@ -472,15 +471,15 @@ const Entry kTable[] = {
+      "Il gioco riempie lo schermo. F11 lo attiva o disattiva mentre giochi.",
+      "El juego ocupa toda la pantalla. F11 lo cambia mientras juegas."},
+     {"Widescreen", "Écran large", "Breitbild", "Schermo largo", "Pantalla ancha"},
+-    {"Experimental: a wide picture (16:9) that shows more of the world at the sides, in a window or screen at least "
++    {"A wide picture (16:9) that shows more of the world at the sides, in a window or screen at least "
+      "that wide. Some screens may look off.",
+-     "Expérimental : une image large (16/9) qui montre plus de décor sur les côtés, dans une fenêtre ou un écran au "
++     "Une image large (16/9) qui montre plus de décor sur les côtés, dans une fenêtre ou un écran au "
+      "moins aussi large. Certains menus peuvent paraître bizarres.",
+-     "Experimentell: ein breites Bild (16:9), das an den Seiten mehr von der Welt zeigt, in einem Fenster oder auf "
++     "Ein breites Bild (16:9), das an den Seiten mehr von der Welt zeigt, in einem Fenster oder auf "
+      "einem Bildschirm, der mindestens so breit ist. Manche Ansichten können seltsam aussehen.",
+-     "Sperimentale: un'immagine larga (16:9) che mostra più mondo ai lati, in una finestra o uno schermo almeno "
++     "Un'immagine larga (16:9) che mostra più mondo ai lati, in una finestra o uno schermo almeno "
+      "altrettanto larghi. Alcune schermate possono apparire strane.",
+-     "Experimental: una imagen ancha (16:9) que muestra más mundo a los lados, en una ventana o pantalla al menos así "
++     "Una imagen ancha (16:9) que muestra más mundo a los lados, en una ventana o pantalla al menos así "
+      "de ancha. Algunas pantallas pueden verse raras."},
+     {"Classic 3DS layout", "Disposition 3DS classique", "Klassische 3DS-Anordnung", "Disposizione 3DS classica",
+      "Disposición clásica de 3DS"},
+@@ -548,21 +547,21 @@ const Entry kTable[] = {
+     {"120 a second", "120 par seconde", "120 pro Sekunde", "120 al secondo", "120 por segundo"},
+     {"240 a second", "240 par seconde", "240 pro Sekunde", "240 al secondo", "240 por segundo"},
+     {"Match the display", "Comme l'écran", "Wie der Bildschirm", "Come lo schermo", "Como la pantalla"},
+-    {"Experimental: in-between pictures drawn between the game's frames, for displays faster than 60 Hz. Never more "
++    {"In-between pictures drawn between the game's frames, for displays faster than 60 Hz. Never more "
+      "than the display can show. Costs graphics power: lower the resolution if the game slows down.",
+-     "Expérimental : des images intermédiaires entre celles du jeu, pour les écrans à plus de 60 Hz. Jamais plus que "
++     "Des images intermédiaires entre celles du jeu, pour les écrans à plus de 60 Hz. Jamais plus que "
+      "l'écran ne peut en montrer. Demande de la puissance graphique : baissez la résolution si le jeu ralentit.",
+-     "Experimentell: Zwischenbilder zwischen den Bildern des Spiels, für Bildschirme mit mehr als 60 Hz. Nie mehr, als "
++     "Zwischenbilder zwischen den Bildern des Spiels, für Bildschirme mit mehr als 60 Hz. Nie mehr, als "
+      "der Bildschirm zeigen kann. Kostet Grafikleistung: Auflösung senken, wenn das Spiel langsamer wird.",
+-     "Sperimentale: fotogrammi intermedi tra quelli del gioco, per schermi oltre i 60 Hz. Mai più di quanti lo schermo "
++     "Fotogrammi intermedi tra quelli del gioco, per schermi oltre i 60 Hz. Mai più di quanti lo schermo "
+      "possa mostrarne. Richiede potenza grafica: abbassa la risoluzione se il gioco rallenta.",
+-     "Experimental: fotogramas intermedios entre los del juego, para pantallas de más de 60 Hz. Nunca más de los que la "
++     "Fotogramas intermedios entre los del juego, para pantallas de más de 60 Hz. Nunca más de los que la "
+      "pantalla puede mostrar. Consume potencia gráfica: baja la resolución si el juego va lento."},
+     {"Show frame rate", "Afficher les images par seconde", "Bildrate anzeigen", "Mostra gli FPS",
+      "Mostrar FPS"},
+-    {"A small counter in the top left corner while playing.", "Un petit compteur en haut à gauche pendant le jeu.",
+-     "Ein kleiner Zähler oben links beim Spielen.", "Un piccolo contatore in alto a sinistra mentre giochi.",
+-     "Un pequeño contador arriba a la izquierda mientras juegas."},
++    {"A small counter at the top while playing.", "Un petit compteur en haut pendant le jeu.",
++     "Ein kleiner Zähler oben beim Spielen.", "Un piccolo contatore in alto mentre giochi.",
++     "Un pequeño contador arriba mientras juegas."},
+     {"Look", "Apparence", "Aussehen", "Aspetto", "Aspecto"},
+     {"Outlines", "Contours", "Umrisse", "Contorni", "Contornos"},
+     {"The dark outline the game draws around characters. It is made at the game's own small resolution, so it looks "
+@@ -603,6 +602,10 @@ const Entry kTable[] = {
+      "Lo rápido que la palanca derecha y el ratón mueven la mira y giran la cámara."},
+     // ---- Saves
+     {"Current save", "Sauvegarde actuelle", "Aktueller Spielstand", "Salvataggio attuale", "Partida actual"},
++    {"Quick save %d", "Sauvegarde rapide %d", "Schnellspeicher %d", "Salvataggio rapido %d", "Guardado rápido %d"},
++    {"Played since the start", "Temps de jeu depuis le lancement", "Gespielt seit dem Start", "Giocato dall'avvio", "Jugado desde el inicio"},
++    {"%d h %d min", "%d h %d min", "%d h %d min", "%d h %d min", "%d h %d min"},
++    {"%d min", "%d min", "%d min", "%d min", "%d min"},
+     {"No save yet", "Pas encore de sauvegarde", "Noch kein Spielstand", "Ancora nessun salvataggio", "Aún no hay partida"},
+     {", last written %d %b %H:%M", ", du %d %b à %H:%M", ", zuletzt gespeichert am %d. %b, %H:%M",
+      ", scritto: %d %b, %H:%M", ", guardada el %d %b a las %H:%M"},
+@@ -624,6 +627,9 @@ const Entry kTable[] = {
+     {"From %s", "De %s", "Von %s", "Da %s", "De %s"},
+     {"%s is out", "%s est sorti", "%s ist da", "È uscito %s", "Ya está %s"},
+     {"Opens the download page in your browser.", "Ouvre la page de téléchargement dans votre navigateur.", "Öffnet die Downloadseite in deinem Browser.", "Apre la pagina di download nel browser.", "Abre la página de descarga en el navegador."},
++    {"New version", "Nouvelle version", "Neue Version", "Nuova versione", "Versión nueva"},
++    {"This version", "Version actuelle", "Diese Version", "Versione attuale", "Versión actual"},
++    {"An update keeps your save and your settings.", "Une mise à jour conserve votre sauvegarde et vos réglages.", "Ein Update behält deinen Spielstand und deine Einstellungen.", "Un aggiornamento mantiene il salvataggio e le impostazioni.", "Una actualización conserva tu partida y tus ajustes."},
+     {"Opened in your browser", "Ouvert dans votre navigateur", "Im Browser geöffnet", "Aperta nel browser", "Abierta en el navegador"},
+     {"Could not open the browser", "Impossible d'ouvrir le navigateur", "Der Browser ließ sich nicht öffnen", "Impossibile aprire il browser", "No se pudo abrir el navegador"},
+     {"Check for new versions", "Chercher des mises à jour", "Nach neuen Versionen suchen", "Cerca nuove versioni", "Buscar versiones nuevas"},
+@@ -1079,6 +1085,8 @@ const Entry kTable[] = {
+     {"Use the stored item", "Utiliser l'objet gardé", "Aufbewahrten Gegenstand benutzen", "Usa l'oggetto conservato", "Usar el objeto guardado"},
+     {"Next screen layout", "Disposition suivante", "Nächste Anordnung", "Disposizione successiva", "Siguiente disposición"},
+     {"Next resolution", "Résolution suivante", "Nächste Auflösung", "Risoluzione successiva", "Siguiente resolución"},
++    {"LS click", "Clic stick G", "LS drücken", "Clic LS", "Clic LS"},
++    {"RS click", "Clic stick D", "RS drücken", "Clic RS", "Clic RS"},
+     {"Left stick", "Stick gauche", "Linker Stick", "Levetta sinistra", "Stick izquierdo"},
+     {"%s or %s", "%s ou %s", "%s oder %s", "%s o %s", "%s o %s"},
+     {"Space", "Espace", "Leertaste", "Spazio", "Espacio"},
+@@ -1145,6 +1153,9 @@ const Entry kTable[] = {
+     {"Type with your keyboard   ·   Return confirms", "Écrivez au clavier   ·   Entrée confirme",
+      "Mit der Tastatur schreiben   ·   Enter bestätigt", "Scrivi con la tastiera   ·   Invio conferma",
+      "Escribe con el teclado   ·   Intro confirma"},
++    {"Type with your keyboard   ·   Enter confirms", "Écrivez au clavier   ·   Entrée confirme",
++     "Mit der Tastatur schreiben   ·   Enter bestätigt", "Scrivi con la tastiera   ·   Invio conferma",
++     "Escribe con el teclado   ·   Intro confirma"},
+     // ---- notices while playing (quick saves)
+     {"Quick save failed", "Échec de la sauvegarde rapide", "Schnellspeichern fehlgeschlagen", "Salvataggio rapido non riuscito",
+      "Error en el guardado rápido"},
+@@ -1404,6 +1415,16 @@ const Entry kTable[] = {
+      "Zu \"%s\" wechseln und das Spiel neu starten? Der Fortschritt seit dem letzten Speichern geht verloren.",
+      "Passare a \"%s\" e riavviare il gioco? I progressi dopo l'ultimo salvataggio andranno persi.",
+      "¿Cambiar a \"%s\" y reiniciar el juego? Se perderá el progreso desde el último guardado."},
++    {"Its own mods and its own save. Select it to use, rename or delete it.",
++     "Ses propres mods et sa propre sauvegarde. Choisissez-le pour l'utiliser, le renommer ou le supprimer.",
++     "Eigene Mods und ein eigener Spielstand. Auswählen, um es zu benutzen, umzubenennen oder zu löschen.",
++     "Le sue mod e il suo salvataggio. Selezionalo per usarlo, rinominarlo o eliminarlo.",
++     "Sus propios mods y su propia partida. Elígelo para usarlo, cambiarle el nombre o eliminarlo."},
++    {"Only the name changes: its mods and its save stay as they are.",
++     "Seul le nom change : ses mods et sa sauvegarde restent tels quels.",
++     "Nur der Name ändert sich: Mods und Spielstand bleiben, wie sie sind.",
++     "Cambia solo il nome: le mod e il salvataggio restano come sono.",
++     "Solo cambia el nombre: sus mods y su partida se quedan como están."},
+     {"Rename…", "Renommer…", "Umbenennen…", "Rinomina…", "Cambiar el nombre…"},
+     {"Delete…", "Supprimer…", "Löschen…", "Elimina…", "Eliminar…"},
+     {"Its save is kept in the saves folder, under profiles, deleted.",
+@@ -1657,6 +1678,10 @@ void refresh() {
+     std::lock_guard<std::mutex> lock(m);
+     cur = -1;
+ }
++void test_only(const std::string &code) {
++    std::lock_guard<std::mutex> lock(m);
++    cur = code == "fr" ? 1 : code == "de" ? 2 : code == "it" ? 3 : code == "es" ? 4 : 0;
++}
+ const char *code() {
+     static const char *const codes[] = {"en", "fr", "de", "it", "es"};
+     return codes[current()];
+diff --git a/runtime/lang.h b/runtime/lang.h
+index 017eb3f..f0fad40 100644
+--- a/runtime/lang.h
++++ b/runtime/lang.h
+@@ -8,6 +8,7 @@
+ namespace lang {
+ int current();   // 0 English, 1 French, 2 German, 3 Italian, 4 Spanish
+ void refresh();  // the game's language may have changed (profile::set_language)
++void test_only(const std::string &code);  // (tests) the menu's words in that language from now on
+ const char *code();  // "en", "fr", "de", "it", "es"
+ // the text in the game's language: the table's (which lives as long as the program), else the one given
+ const char *tr(const char *english);
+diff --git a/runtime/look.cpp b/runtime/look.cpp
+index 3652275..0a4f79a 100644
+--- a/runtime/look.cpp
++++ b/runtime/look.cpp
+@@ -1283,7 +1283,7 @@ static void draw_more(SDL_Renderer *r, const SDL_FRect &top) {
+             SDL_RenderGeometry(r, nullptr, v, 3, nullptr, 0);
+         }
+     };
+-    if (more_up > 0) arrow(38.5f, -1);
++    if (more_up > 0) arrow(37.6f, -1);
+     if (more_down > 0) arrow(144, 1);
+ }
+ 
+@@ -1353,11 +1353,13 @@ void draw(SDL_Renderer *r, const SDL_FRect &top) {
+         line(152, letterpad::SHIFT, bind::X, lang::tr("Character"), for_ally ? dressed_name : lang::tr("You"), WHO);
+         if (ally_changed) line(171, letterpad::WEST, bind::Y, lang::tr("Original look"), "", AS_IT_WAS);
+     } else if (!is_open) {  // the bar under the swatches
+-        const float bx = 251, by = 138, bw = 134, bh = 13, size = 6.2f * k;
++        const float bx = 251, by = 138, bw = 134, bh = 13;
++        float size = 6.2f * k;
+         bar(bx, by, bw, bh, false);
+         hits.push_back({{X(bx), Y(by), bw * k, bh * k}, BAR, 0});
+         float x = X(bx + 4) + prompt(letterpad::SHIFT, bind::X, X(bx + 4), Y(by + bh / 2), 10 * k) + 4 * k;
+         const std::string words = lang::tr("Any color");
++        if (const float room = X(bx + bw - 47) - x, wide = letterpad::label_width(r, words, size); wide > room) size *= room / wide;  // (French)
+         letterpad::label(r, words, x, Y(by + bh / 2) - size / 2, size, orange);
+         // the colours it has now, or a rainbow
+         const float ry = Y(by + 3), rh = 7 * k, rx = X(bx + bw - 44), rw = 38 * k;
+@@ -1406,10 +1408,10 @@ void draw(SDL_Renderer *r, const SDL_FRect &top) {
+         const char *const names[] = {"", "Hue", "Strength", "Brightness"};
+         for (int row = HUE; row <= LIGHT; row++) {
+             const bool on = q.row == row;
+-            const float size = 5.2f * k, th = 7;
+-            bar(px, y, pw, 18, on);
+-            letterpad::label(r, lang::tr(names[row]), X(px + 5), Y(y + 2.2f), size, on ? white : orange);
+-            const float tx = px + 5, tw = pw - 10, ty = y + 9;
++            const float size = 6 * k, th = 7;
++            bar(px, y, pw, 22, on);
++            letterpad::label(r, lang::tr(names[row]), X(px + 5), Y(y + 2.6f), size, on ? white : orange);
++            const float tx = px + 5, tw = pw - 10, ty = y + 11.8f;
+             constexpr int kSteps = 48;
+             SDL_Vertex v[2 * (kSteps + 1)];
+             int ix[6 * kSteps];
+@@ -1434,8 +1436,8 @@ void draw(SDL_Renderer *r, const SDL_FRect &top) {
+             letterpad::box(r, X(at - 3), Y(ty - 2), 6 * k, (th + 3) * k, 2 * k, black);
+             letterpad::box(r, X(at - 2.2f), Y(ty - 1.2f), 4.4f * k, (th + 1.4f) * k, 1.4f * k, white);
+             letterpad::box(r, X(at - 1.2f), Y(ty - 0.2f), 2.4f * k, (th - 0.6f) * k, 0.8f * k, {(Uint8)(g.c[0] * 255), (Uint8)(g.c[1] * 255), (Uint8)(g.c[2] * 255), a});
+-            hits.push_back({{X(tx), Y(y), tw * k, 18 * k}, row, 0});
+-            y += 22;
++            hits.push_back({{X(tx), Y(y), tw * k, 22 * k}, row, 0});
++            y += 27;
+         }
+         if (!last.empty()) {  // the last colours made
+             const float gap = 3.4f, sw = (pw - gap * (kLast - 1)) / kLast;
+@@ -1448,10 +1450,11 @@ void draw(SDL_Renderer *r, const SDL_FRect &top) {
+         // what the buttons do, where the game has its own page's "Back" and "OK"
+         const float ih = 10 * k, size = 6 * k, by = 224;
+         const std::string ok = lang::tr("Done");
+-        const float x = X(356) - letterpad::label_width(r, ok, size) / 2;
+-        const float iw = prompt(letterpad::CONFIRM, bind::A, x - ih - 3 * k, Y(by), ih);
+-        letterpad::label(r, ok, x - ih - 3 * k + iw + 3 * k, Y(by) - size / 2, size, white, {0, 0, 0, a});
+-        hits.push_back({{X(312), Y(by - 9), 86 * k, 18 * k}, DONE, 0});
++        bar(312, by - 10, 84, 20, false);
++        const float x = X(354) - (ih + 4 * k + letterpad::label_width(r, ok, size)) / 2;
++        const float iw = prompt(letterpad::CONFIRM, bind::A, x, Y(by), ih);
++        letterpad::label(r, ok, x + iw + 4 * k, Y(by) - size / 2, size, orange);
++        hits.push_back({{X(312), Y(by - 10), 84 * k, 20 * k}, DONE, 0});
+         hits.push_back({{X(0) - profile::wide_shift(240, 400) * k + profile::wide_shift(0, 80) * k, Y(by - 12), 80 * k, 24 * k}, BACK, 0});
+     }
+     SDL_SetRenderLogicalPresentation(r, lw, lh, mode);
+diff --git a/runtime/menu.cpp b/runtime/menu.cpp
+index f22d73c..7042255 100644
+--- a/runtime/menu.cpp
++++ b/runtime/menu.cpp
+@@ -8,6 +8,7 @@
+ #include <algorithm>
+ #include <cmath>
+ #include <ctime>
++#include <fstream>
+ #include <functional>
+ #include <map>
+ #include <mutex>
+@@ -62,6 +63,8 @@ SDL_Window *win;
+ SDL_Renderer *ren;
+ bool open_ = false;
+ constexpr const char *kDevice = TARGET_OS_IOS ? "device" : TARGET_OS_OSX ? "Mac" : "computer";  // whose clock the 3DS clock follows
++struct { float x = 0, y = 0, h = 0; } counter_place;  // (menu.h)
++SDL_FRect picture{};                                 // (menu.h)
+ float fps = 0, fps_shown = 0;  // the game's frames a second; with the in-between pictures (0: no frame generation)
+ 
+ // ---- text
+@@ -89,7 +92,7 @@ const Text &text(const std::string &s, float px, SDL_Color c, bool bold = false)
+ // right; while the list is in use the page under its selection is shown beside it, to be looked at before it is
+ // entered. A page can open further ones (a backup, the cloud saves, a question) in the same place.
+ enum Kind { ROW, SECTION, INFO, TEXT };  // a row to choose; a group's title (no label: a gap); a value only shown; a paragraph
+-enum Page { NONE = -1, MAIN, GAME, PICTURE, SOUND, SAVES, CHEATS, CHARACTERS, ADVANCED, BACKUPS, BACKUP, CLOUD, CONFIRM, KEYS, MODS, MOD, PROFILES, PROFILE, CONTROLS, COMPANY };
++enum Page { NONE = -1, MAIN, GAME, PICTURE, SOUND, SAVES, CHEATS, CHARACTERS, ADVANCED, BACKUPS, BACKUP, CLOUD, CONFIRM, KEYS, MODS, MOD, PROFILES, PROFILE, CONTROLS, COMPANY, LEAVE, NEWER };
+ struct Row {
+     std::string label, value, note;   // the note is shown under the page while the row is chosen
+     std::function<void(int)> change;  // value rows: left/right (-1/+1)
+@@ -99,6 +102,8 @@ struct Row {
+     Page opens = NONE;  // the page the row opens
+     std::string caps[2];  // (the controls) the key and the gamepad button, each in a box; the chosen row's lit ones wait for a press
+     bool wait = false;
++    bool large = false;   // (a TEXT row) a question: larger, in white, with room under it
++    float part = -1;    // a value drawn as a slider too: how far it is turned up, 0..1 in tenths
+     Page beside = NONE; // (the list of pages) a page only shown beside the row while it is chosen
+ };
+ struct Level {
+@@ -109,6 +114,27 @@ struct Level {
+                          // points at stays put (the rows must not slide under it)
+ };
+ std::vector<Level> stack;
++
++// ---- movement: the menu fades in with its disc sliding, the choice and the scrolling glide. Not in scripted runs,
++// whose pictures must not depend on the clock (RECOMP_MENU_GLIDE=<n> turns it on there too, n times slower)
++bool gliding() {
++    static const bool on = [] {
++        if (const char *e = getenv("RECOMP_MENU_GLIDE")) return atoi(e) != 0;
++        for (const char *v : {"RECOMP_DETERMINISTIC", "RECOMP_INPUT", "RECOMP_LIVE", "RECOMP_FRAMES", "RECOMP_SHOT", "RECOMP_WINSHOT"})
++            if (getenv(v)) return false;
++        return true;
++    }();
++    return on;
++}
++float draw_ms = 0;  // the time since the last picture
++// a step from where something is towards where it belongs, nearly there after ms
++float glide(float from, float to, float ms) {
++    if (!gliding() || std::fabs(to - from) < 0.5f) return to;
++    return from + (to - from) * (1 - std::exp(-3 * draw_ms / ms));
++}
++float menu_in = 0;            // 0..1: how far the menu has come in
++std::vector<Level> leaving;   // the pages it was left on, while it fades out
++bool glide_anew = true;       // (just opened: the marks start where they belong)
+ std::string confirm_text;
+ std::function<void()> confirm_yes;
+ SaveBackup picked;
+@@ -133,16 +159,18 @@ void say(const std::string &s) {
+ bind::Action waiting = bind::NONE;
+ Uint64 waiting_until;
+ using bind::keyed;
++// what an action is called ("Select" is the button here, not the word for choosing something)
++const char *action_label(bind::Action a) { return a == bind::SELECT ? bind::action_name(a) : T(bind::action_name(a)); }
+ void take_control(const bind::Input &in) {
+     const bind::Action a = waiting;
+     waiting = bind::NONE;
+     bind::Action other;
+     if (bind::set(a, in, other)) {
+         if (other != bind::NONE)
+-            say(F("Swapped with \"%s\": %s", T(bind::action_name(other)), bind::name(other, in.dev).c_str()));
++            say(F("Swapped with \"%s\": %s", action_label(other), bind::name(other, in.dev).c_str()));
+         frontend_controls_changed();
+     } else if (other != bind::NONE) {
+-        say(F("%s plays \"%s\": give that another one first", bind::code_name(in.dev, in.code).c_str(), T(bind::action_name(other))));
++        say(F("%s plays \"%s\": give that another one first", bind::code_name(in.dev, in.code).c_str(), action_label(other)));
+     } else {
+         say("That one can't be used here");
+     }
+@@ -177,6 +205,16 @@ template <class T> void cycle(T &v, const std::vector<T> &opts, int dir) {
+ }
+ std::string onoff(bool b) { return T(b ? "On" : "Off"); }
+ std::string when(time_t t) { return lang::time_text("%a %d %b, %H:%M", t); }
++// What a page tells about files, looked up again once a second (the pages are built anew for every picture)
++// After a press they are read again at once, in the next frames: it may have made a backup or changed the language.
++int kept_anew = 0;
++template <class Get> std::string kept(int what, Get get) {
++    static std::map<int, std::pair<Uint64, std::string>> seen;
++    if (kept_anew < 0) seen.clear(), kept_anew = 0;
++    auto &[until, text] = seen[what];
++    if (const Uint64 now = SDL_GetTicks(); now >= until) text = get(), until = now + 1000;
++    return text;
++}
+ bool backups_changed;  // one was deleted: the list is read again at once
+ // a backup's folder name ("2026-10-27 19.42.03 auto") as its time and what made it
+ std::string backup_time(const std::string &name) {
+@@ -399,7 +437,8 @@ void character_rows(Rows &r) {
+             change([&] { gifts::set_move(c.id, slot, open[(i + d + (int)open.size()) % open.size()]); });
+         });
+     }
+-    para(r, "Changes are made when you close the menu. Save in the game to keep them.");
++    for (Row &x : r)
++        if (x.note.empty()) x.note = T("Changes are made when you close the menu. Save in the game to keep them.");
+ }
+ 
+ Rows rows(Page p) {
+@@ -421,10 +460,11 @@ Rows rows(Page p) {
+         if (mods::configured()) link(r, "Mods", "", "Mods, and profiles with a save of their own.", MODS);
+         link(r, "Advanced", "", "Two-screen layouts and technical picture settings.", ADVANCED);
+         sec(r, "");
+-        if (restart_pending()) go(r, "Restart to apply", "Restarts the game now, to apply the changes.", [] { restart_now(); });
++        if (restart_pending()) go(r, "Restart to apply", "Restarts the game now, to apply the changes.", [] { restart_now(); }), r.back().beside = LEAVE;
+         go(r, "Restart game", "Starts the game again from its title screen.", [] {
+             confirm_alone("Restart the game? Progress since its last save is lost.", [] { frontend_restart(); });
+         });
++        r.back().beside = LEAVE;
+ #ifdef RECOMP_MODULES
+         if (g_game_count > 1)
+             go(r, "Choose another game", "", [] {
+@@ -433,12 +473,13 @@ Rows rows(Page p) {
+ #endif
+ #if !TARGET_OS_IOS  // (iOS apps are left from the app switcher)
+         go(r, "Quit", "Closes the game.", [] { confirm("Quit? Progress since the game's last save is lost.", [] { frontend_quit(); }); });
++        r.back().beside = LEAVE;
+ #endif
+         // (last: a row that comes or goes moves no other one under the selection)
+         if (const std::string v = newversion::newer(); !v.empty())
+             go(r, F("%s is out", v.c_str()), "Opens the download page in your browser.", [] {
+                 say(newversion::open_page() ? "Opened in your browser" : "Could not open the browser");
+-            });
++            }), r.back().beside = NEWER;
+         break;
+     case GAME: {
+         sec(r, "Game");
+@@ -541,7 +582,7 @@ Rows rows(Page p) {
+ #endif
+         if (s.layout == 1 && !profile::classic() && !s.split && !touch::enabled())
+             tog(r, "Widescreen", s.widescreen,
+-                "Experimental: a wide picture (16:9) that shows more of the world at the sides, in a window or screen "
++                "A wide picture (16:9) that shows more of the world at the sides, in a window or screen "
+                 "at least that wide. Some screens may look off.",
+                 [&s] { s.widescreen = !s.widescreen; });
+         if (profile::has_one_screen_rules()) {
+@@ -606,11 +647,11 @@ Rows rows(Page p) {
+             for (int i = 0; i < 4; i++)
+                 if (vals[i] == s.smooth) at = i;
+             val(r, "Smooth motion", names[at],
+-                "Experimental: in-between pictures drawn between the game's frames, for displays faster than 60 Hz. "
++                "In-between pictures drawn between the game's frames, for displays faster than 60 Hz. "
+                 "Never more than the display can show. Costs graphics power: lower the resolution if the game slows down.",
+                 [&s, at](int d) { s.smooth = vals[(at + d + 4) % 4]; });
+         }
+-        tog(r, "Show frame rate", s.show_fps, "A small counter in the top left corner while playing.", [&s] { s.show_fps = !s.show_fps; });
++        tog(r, "Show frame rate", s.show_fps, "A small counter at the top while playing.", [&s] { s.show_fps = !s.show_fps; });
+         sec(r, "Look");
+         if (profile::uses_runtime("outlines"))
+             tog(r, "Outlines", s.outlines,
+@@ -629,6 +670,7 @@ Rows rows(Page p) {
+             s.volume = std::clamp(s.volume + d * 10, 0, 100);
+             audio::set_volume(s.volume / 100.0f);
+         });
++        r.back().part = s.volume / 100.0f;
+         sec(r, "Controls");
+         if (!touch::enabled())
+             link(r, "Keys and buttons", bind::any_changed() ? "Your own" : "Default", "Which key and which gamepad button does what. Each one can be changed.", CONTROLS);
+@@ -658,7 +700,7 @@ Rows rows(Page p) {
+         break;
+     }
+     case SAVES: {
+-        info(r, "Current save", save_summary());
++        info(r, "Current save", kept(0, [] { return save_summary(); }));
+         go(r, "Back up now", "Keeps a copy of the save as it is now, in Backups.", [] {
+             say(!save_exists() ? "Nothing to back up" : !save_settled() ? "The game is saving: close the menu for a moment, then try again" : save_backup_now() ? "Backed up" : "The copy could not be made");
+         });
+@@ -669,7 +711,7 @@ Rows rows(Page p) {
+         if (quicksave::configured()) {
+             sec(r, "Quick save");
+             const int n = quicksave::slot();
+-            val(r, "Quick save slot", std::to_string(n) + " (" + quicksave::slot_summary(n) + ")",
++            val(r, "Quick save slot", std::to_string(n) + " (" + kept(10 + n, [n] { return quicksave::slot_summary(n); }) + ")",
+                 keyed(T("F5 saves to it where the game could save by itself, F6 picks the next slot, F9 loads it."),
+                       {{"F5", bind::QUICKSAVE}, {"F6", bind::QUICKSLOT}, {"F9", bind::QUICKLOAD}}),
+                 [](int) { quicksave::next_slot(); });
+@@ -681,7 +723,7 @@ Rows rows(Page p) {
+         }
+         sec(r, "More");
+         {
+-            const size_t n = save_backups().size();
++            const int n = atoi(kept(1, [] { return std::to_string(save_backups().size()); }).c_str());
+             link(r, "Backups", n ? std::to_string(n) : "None yet", "The copies kept of the save: restore or delete one.", BACKUPS);
+             const CloudView v = cloud_view();
+             if (mods::own_save()) info(r, "Cloud saves", "Only for the Default profile");
+@@ -872,7 +914,13 @@ Rows rows(Page p) {
+         go(r, "Copy info for a report",
+            "Copies the version, your system, the graphics card, the settings that matter and the last error, to paste into a "
+            "bug report. Your name and folders are left out.",
+-           [] { say(SDL_SetClipboardText(report::text().c_str()) ? "Copied: now paste it into your report" : "Could not copy it"); });
++           [] {
++               if (const char *to = getenv("RECOMP_COPY_TO")) {  // (tests: a file, and the clipboard is left alone)
++                   std::ofstream(to, std::ios::binary) << report::text();
++                   return say("Copied: now paste it into your report");
++               }
++               say(SDL_SetClipboardText(report::text().c_str()) ? "Copied: now paste it into your report" : "Could not copy it");
++           });
+         break;
+     }
+     case KEYS: {  // (beside "Resume") the keys that do something while playing, as they are set
+@@ -897,7 +945,7 @@ Rows rows(Page p) {
+             for (int i = from; i <= to; i++) {
+                 const Action a = (Action)i;
+                 if (!applies(a)) continue;
+-                Row x{T(action_name(a)), "",
++                Row x{action_label(a), "",
+                       waiting == a ? T("Press the new key or gamepad button now, or wait to leave it as it is.")
+                                    : T("Select it, then press the new key or gamepad button. One already in use swaps places."),
+                       nullptr, [a] {
+@@ -923,8 +971,22 @@ Rows rows(Page p) {
+         break;
+     }
+     case COMPANY: together_rows(r); break;
++    case LEAVE: {  // (beside "Restart game" and "Quit": what would be left, and how old the save is)
++        info(r, "Current save", kept(0, [] { return save_summary(); }));
++        if (const int n = quicksave::slot(); quicksave::configured()) info(r, F("Quick save %d", n), kept(10 + n, [n] { return quicksave::slot_summary(n); }));
++        if (mods::configured()) info(r, "Profile", profile_name(mods::current()));
++        const int min = (int)(SDL_GetTicks() / 60000);
++        info(r, "Played since the start", min >= 60 ? F("%d h %d min", min / 60, min % 60) : F("%d min", min));
++        break;
++    }
++    case NEWER:  // (beside "... is out")
++        info(r, "New version", newversion::latest_version());
++        info(r, "This version", newversion::this_version());
++        para(r, "An update keeps your save and your settings.");
++        break;
+     case CONFIRM:
+         para(r, confirm_text);
++        r.back().large = true;
+         go(r, "Cancel", "", [] { pop(); });
+         go(r, "Confirm", "", [] {
+             auto yes = confirm_yes;
+@@ -955,6 +1017,8 @@ const char *title(Page p) {
+     case CHARACTERS: return T("Edit characters");
+     case ADVANCED: return T("Advanced");
+     case COMPANY: return T("Playing together");
++    case LEAVE:
++    case NEWER: return "";  // (the row's own name)
+     case CONFIRM: return T("Are you sure?");
+     case KEYS: return T("Keys while playing");
+     case CONTROLS: return T("Keys and buttons");
+@@ -983,6 +1047,7 @@ struct Layout {
+     float x, w, y, bottom;       // the rows: left edge, width, and from y to bottom
+     float row_h, help_y, help_h, foot_y;
+ };
++float help_need = 0;  // the help strip's height for the longest note of the page shown (window pixels; draw() sets it)
+ Layout layout() {
+     int ow = 0, oh = 0;
+     SDL_GetCurrentRenderOutputSize(ren, &ow, &oh);
+@@ -1004,7 +1069,7 @@ Layout layout() {
+     l.w = l.px + l.pw - 28 * k - l.x;
+     l.row_h = (touch::enabled() ? 44 : 31) * k;
+     l.y = l.py + 66 * k;
+-    l.help_h = 62 * k;
++    l.help_h = std::max(62 * k, help_need);  // (in a small window a long note takes more lines: the strip grows, the rows scroll)
+     l.help_y = l.py + l.ph - 36 * k - l.help_h;
+     l.bottom = l.help_y - 8 * k;
+     l.foot_y = l.py + l.ph - 19 * k;
+@@ -1037,6 +1102,17 @@ const std::vector<std::string> &wrapped(const std::string &s, float px, bool bol
+     return cache[s + key] = lines;
+ }
+ 
++// how a note is set in the help strip: up to three lines, else as many smaller ones as it takes
++struct NoteSet { const std::vector<std::string> *lines; float px, lh; };
++NoteSet note_set(const std::string &note, const Layout &l, bool told = false) {  // (told: what just happened, bold and larger)
++    const float w = l.w - 30 * l.k;
++    if (told)
++        if (const auto &most = wrapped(note, 14.5f * l.k, true, w); most.size() <= 2) return {&most, 14.5f * l.k, 19 * l.k};
++    const auto &big = wrapped(note, 12.5f * l.k, told, w);
++    if (big.size() <= 3) return {&big, 12.5f * l.k, 16 * l.k};
++    return {&wrapped(note, 11.5f * l.k, told, w), 11.5f * l.k, 14 * l.k};
++}
++
+ std::string upper(std::string s) {  // (the group titles: ASCII letters, and the accented ones à..þ of UTF-8's C3 row)
+     for (size_t i = 0; i < s.size(); i++) {
+         char &c = s[i];
+@@ -1055,7 +1131,8 @@ struct RowBox {
+     bool value_below = false;
+ };
+ constexpr float kSwitchW = 36, kSwitchH = 18;  // an On/Off switch, layout units
+-constexpr float kCapW = 92, kCapH = 22;        // a key or a button on the Controls page
++constexpr float kSlideW = 120;                  // a slider, left of its value (which has room for "100%")
++constexpr float kCapW = 106, kCapH = 22;        // a key or a button on the Controls page
+ RowBox measure(const Row &row, const Layout &l, bool sel) {
+     RowBox b;
+     const float k = l.k;
+@@ -1067,9 +1144,9 @@ RowBox measure(const Row &row, const Layout &l, bool sel) {
+         return b;
+     }
+     if (row.kind == TEXT) {
+-        b.label_px = 13 * k;
++        b.label_px = (row.large ? 16.5f : 13) * k;
+         b.label = wrapped(row.label, b.label_px, false, l.w);
+-        b.h = b.label.size() * b.label_px * 1.35f + 12 * k;
++        b.h = b.label.size() * b.label_px * 1.35f + (row.large ? 26 : 18) * k;
+         return b;
+     }
+     b.label_px = 15.5f * k;
+@@ -1078,6 +1155,7 @@ RowBox measure(const Row &row, const Layout &l, bool sel) {
+     // (the room is kept for the arrows the selection shows, so choosing a row moves none of them)
+     float vw = row.value.empty() ? 0 : text::width(arrows ? "‹  " + row.value + "  ›" : row.value, b.value_px, false) + 16 * k;
+     if (row.sw >= 0) vw += (kSwitchW + 10) * k;
++    if (row.part >= 0) vw = std::max(vw, 90 * k) + (kSlideW + 12) * k;
+     if (row.opens != NONE) vw += 18 * k;
+     if (!row.caps[0].empty()) vw += (kCapW * 2 + 20) * k;
+     if (vw && text::width(row.label, b.label_px, false) > l.w - vw) b.value_below = true;
+@@ -1090,6 +1168,7 @@ RowBox measure(const Row &row, const Layout &l, bool sel) {
+ // each row's place from the last draw (for the mouse and fingers): its top and height, and where its value is
+ struct RowHit {
+     float y, h, vx0, vx1;
++    float sx0 = 0, sx1 = 0;  // its slider
+ };
+ std::vector<RowHit> row_hits, left_hits;  // the shown page's rows; the list of pages
+ float max_scroll = 0;
+@@ -1379,7 +1458,7 @@ void kb_draw() {
+     SDL_GetCurrentRenderOutputSize(ren, &ow, &oh);
+     const float k = std::clamp(std::min(ow / 640.0f, oh / 560.0f), 0.5f, 4.0f);
+     const SDL_Color white = kWhite, grey = kGrey, accent = kOrange;
+-    fill(0, 0, ow, oh, {0, 0, 0, 110});
++    fill(0, 0, ow, oh, {0, 0, 0, 175});  // (the game's own notice about names is behind it)
+     const float w = std::min(ow - 24 * k, 520 * k), x = (ow - w) / 2, pad = 18 * k;
+     const float field_h = 44 * k, foot = kb_pad_on ? letterpad::height(w - 2 * pad, kb.numpad) : 34 * k;
+     const float h = pad * 2 + 24 * k + field_h + 14 * k + foot;
+@@ -1441,7 +1520,7 @@ void kb_draw() {
+     };
+     if (kb.can_cancel) button(T("Esc"), kb.cancel.empty() ? T("Cancel") : kb.cancel, x + pad, false, true, kb_cancel_rc);
+     else kb_cancel_rc = {};
+-    button(T("Return"), kb.ok.empty() ? "OK" : kb.ok, x + w - pad, true, kb_valid(), kb_ok_rc);
++    button(T(TARGET_OS_OSX ? "Return" : "Enter"), kb.ok.empty() ? "OK" : kb.ok, x + w - pad, true, kb_valid(), kb_ok_rc);
+ }
+ 
+ }  // namespace
+@@ -1479,6 +1558,15 @@ int left_at(float x, float y) {
+ // a click or tap: a row of the list of pages opens its page (from wherever the menu is); the title line goes back
+ // (on touch screens, which have no Esc); a row is chosen or its value changed, the left half of a value ("‹")
+ // stepping it back, as the right mouse button does
++int sliding = -1;  // the row whose slider the mouse holds
++void slide_to(float x) {
++    const auto r = rows(stack.back().page);
++    if (sliding < 0 || sliding >= (int)r.size() || sliding >= (int)row_hits.size() || r[sliding].part < 0 || !r[sliding].change) return;
++    const RowHit &h = row_hits[sliding];
++    if (h.sx1 <= h.sx0) return;
++    const int want = (int)std::lround(std::clamp((x - h.sx0) / (h.sx1 - h.sx0), 0.0f, 1.0f) * 10), is = (int)std::lround(r[sliding].part * 10);
++    for (int n = is; n != want; n += want > is ? 1 : -1) r[sliding].change(want > is ? 1 : -1);
++}
+ void click(float x, float y, bool right_button) {
+     const Layout l = layout();
+     if (x >= l.px && x < l.px + l.lw) {
+@@ -1507,6 +1595,10 @@ void click(float x, float y, bool right_button) {
+     stack.back().follow = false;
+     auto r = rows(stack.back().page);
+     const RowHit &h = row_hits[i];
++    if (r[i].part >= 0 && r[i].change && !right_button && x >= h.sx0 - 6 * l.k && x < h.sx1 + 6 * l.k) {  // (the slider: to where it was clicked)
++        sliding = i;
++        return slide_to(x);
++    }
+     if (r[i].change && r[i].activate) return act(x >= h.vx0 - 6 * l.k ? 1 : 0);
+     act(!r[i].change ? 0 : right_button || (x >= h.vx0 - 24 * l.k && x < (h.vx0 + h.vx1) / 2) ? -1 : 1);
+ }
+@@ -1605,10 +1697,11 @@ float keycap(float x, float cy, const std::string &key, int arrows, const std::s
+ void draw_menu() {
+     int ow, oh;
+     SDL_GetCurrentRenderOutputSize(ren, &ow, &oh);
+-    const Layout l = layout();
++    Layout l = layout();
+     const float k = l.k;
+     const SDL_Color white = kWhite, soft = kSoft, grey = kGrey, dim = kDim, accent = kOrange, value_col{255, 190, 110, 255};
+-    backdrop(l.px, l.py, l.lw, l.ph, k);
++    const float come = 1 - (1 - menu_in) * (1 - menu_in), slide = gliding() ? std::round((1 - come) * 110 * k) : 0;  // (eased out)
++    backdrop(l.px, l.py, l.lw, l.ph, k, slide);
+     rrect(l.x - 24 * k, l.py, l.px + l.pw - l.x + 24 * k, l.ph, 14 * k, kPanel);
+ 
+     // the list of pages
+@@ -1616,11 +1709,11 @@ void draw_menu() {
+     const Rows m = rows(MAIN);
+     const int msel = stack.front().sel;
+     {
+-        const float sx = l.px + 26 * k, sy = l.py + 34 * k;  // (the star with its white and gold edge, the word over it)
++        const float sx = l.px + 26 * k - slide, sy = l.py + 34 * k;  // (the star with its white and gold edge, the word over it)
+         star(sx, sy, 50 * k, -1.9f, {255, 255, 255, 255});
+         star(sx, sy, 44 * k, -1.9f, {255, 206, 40, 255});
+         star(sx, sy, 38 * k, -1.9f, kRed);
+-        heading(T(air::in_company() ? "NOT PAUSED" : "PAUSED"), 21 * k, l.px + 22 * k, l.py + 20 * k);
++        heading(T(air::in_company() ? "NOT PAUSED" : "PAUSED"), 21 * k, l.px + 22 * k - slide, l.py + 20 * k);
+         const SDL_Rect clip{(int)(l.px + 6 * k), (int)l.py, (int)(l.lw - 12 * k), (int)l.ph};
+         left_hits.assign(m.size(), {});
+         // (a short window: the rows a little closer, so that the last one stays inside)
+@@ -1628,6 +1721,8 @@ void draw_menu() {
+         for (const Row &row : m) used += row.kind == SECTION ? 14 : 36;
+         const float top = l.py + 74 * k, step = std::min(1.0f, (l.ph - 84 * k) / (used * k));
+         float y = top;
++        const float bh = 29 * k * step;
++        float lit_y = -1;
+         SDL_SetRenderClipRect(ren, &clip);  // (a narrow window: the labels stay in the column)
+         for (int i = 0; i < (int)m.size(); i++) {
+             if (m[i].kind == SECTION) {
+@@ -1636,13 +1731,23 @@ void draw_menu() {
+             }
+             const float h = 36 * k * step;
+             left_hits[i] = {y, h, 0, 0};
+-            const float bh = h - 7 * k * step;
+-            game_button(l.px + 12 * k, y + (h - bh) / 2, l.lw - 24 * k, bh, k, i == msel, i == msel && list_focus);
+-            const Text &t = text(m[i].label, 15.5f * k, i == msel ? white : kOrange, true);
+-            if (lang::logging() && l.px + 26 * k + t.w > clip.x + clip.w - 8 * k) lang::clipped("the list of pages", m[i].label);
+-            put(t, l.px + 26 * k, y + (h - t.h) / 2);
++            game_button(l.px + 12 * k, y + (h - bh) / 2, l.lw - 24 * k, bh, k, false, false);
++            if (i == msel) lit_y = y + (h - bh) / 2;
+             y += h;
+         }
++        static float at_y, at_k;  // (the red button glides from one to the next)
++        if (glide_anew || at_k != k) at_y = lit_y, at_k = k;
++        at_y = glide(at_y, lit_y, 80);
++        if (lit_y >= 0) game_button(l.px + 12 * k, at_y, l.lw - 24 * k, bh, k, true, list_focus);
++        for (int i = 0; i < (int)m.size(); i++) {
++            if (m[i].kind == SECTION) continue;
++            const float h = left_hits[i].h, y = left_hits[i].y;
++            const float room = clip.x + clip.w - 8 * k - (l.px + 26 * k), full = text::width(m[i].label, 15.5f * k, true);
++            // (a small window and a long word, "fuseport v0.7.0 ist da": smaller, not cut off)
++            const Text &t = text(m[i].label, 15.5f * k * (full > room ? std::max(0.7f, room / full * 0.98f) : 1.0f), i == msel ? white : kOrange, true);
++            if (lang::logging() && l.px + 26 * k + t.w > clip.x + clip.w - 8 * k) lang::clipped("the list of pages", m[i].label);
++            put(t, l.px + 26 * k, y + (h - t.h) / 2 - 1.5f * k);
++        }
+         SDL_SetRenderClipRect(ren, nullptr);
+     }
+ 
+@@ -1651,9 +1756,31 @@ void draw_menu() {
+     const Rows r = rows(p);
+     Level *lv = list_focus ? nullptr : &stack.back();
+     const int sel = lv ? lv->sel : -1;
++    if (SDL_GetTicks() >= toast_until) {  // (a notice for the game's window, such as why a quick load is refused: here meanwhile)
++        std::lock_guard<std::mutex> g(notice_m);
++        if (SDL_GetTicks() < notice_until) toast = notice_text, toast_until = std::min(notice_until, SDL_GetTicks() + 100);
++    }
++    const bool told = SDL_GetTicks() < toast_until && !toast.empty();
++    help_need = told ? [&] { const NoteSet s = note_set(toast, l, true); return s.lines->size() * s.lh + 6 * k; }() : 0;
++    if (p != CONFIRM) {  // (room for the page's longest note, so the strip keeps its height from row to row)
++        const float most = l.help_y + l.help_h - 8 * k - l.y - 2.5f * l.row_h;  // (two rows and a half stay in view)
++        const auto fit = [&](const Rows &of) {
++            for (const Row &x : of)
++                if (!x.note.empty()) {
++                    const NoteSet s = note_set(x.note, l);
++                    help_need = std::max(help_need, s.lines->size() * s.lh + 6 * k);
++                    if (lang::logging() && s.lines->size() * s.lh + 6 * k > std::max(most, 62 * k)) lang::clipped("the note, too many lines", x.note);
++                }
++        };
++        fit(r);
++        if (list_focus) fit(m);
++        help_need = std::min(help_need, most);
++    }
++    l = layout();
+     if (p != NONE) {
+-        const Text &tt = text(title(p), 24 * k, white, true);
+-        if (lang::logging() && tt.w > l.w) lang::clipped("a page's title", title(p));
++        const std::string name = p == LEAVE || p == NEWER ? m[msel].label : title(p);
++        const Text &tt = text(name, 24 * k, white, true);
++        if (lang::logging() && tt.w > l.w) lang::clipped("a page's title", name);
+         put(tt, l.x, l.py + 20 * k);
+         if (touch::enabled()) {  // (the whole title line is the button)
+             const Text &t = text(T(stack.size() > 1 ? "‹ Back" : "Close"), 17 * k, accent, true);
+@@ -1679,11 +1806,26 @@ void draw_menu() {
+             if (a < lv->scroll) lv->scroll = a;
+             if (b > lv->scroll + view) lv->scroll = b - view;
+         }
+-        scroll = lv->scroll = std::clamp(lv->scroll, 0.0f, max_scroll);
++        lv->scroll = std::clamp(lv->scroll, 0.0f, max_scroll);
++    }
++    // (another page, or its rows changed: at once where it belongs; a finger is followed at once too)
++    static struct { Page page; size_t depth, rows; float k, scroll, y, h, in; } was{NONE, 0, 0, 0, 0, 0, 0, 1};
++    const bool other = glide_anew || was.page != p || was.depth != stack.size(), anew = other || was.rows != r.size() || was.k != k;
++    if (other) was.in = gliding() && !glide_anew ? 0.0f : 1.0f;
++    was.page = p, was.depth = stack.size(), was.rows = r.size(), was.k = k;
++    if (lv) scroll = was.scroll = anew || !fingers.empty() ? lv->scroll : std::clamp(glide(was.scroll, lv->scroll, 110), 0.0f, max_scroll);
++    else was.scroll = 0;
++    was.in = std::min(1.0f, was.in + draw_ms / 90);
++    glide_anew = false;
++    const bool bar = sel >= 0 && sel < (int)r.size() && selectable(r[sel]);
++    if (bar) {
++        was.y = anew ? tops[sel] : glide(was.y, tops[sel], 80);
++        was.h = anew ? boxes[sel].h : glide(was.h, boxes[sel].h, 80);
+     }
+     row_hits.assign(r.size(), {});
+     const SDL_Rect clip{0, (int)l.y, ow, (int)view};
+     SDL_SetRenderClipRect(ren, &clip);
++    if (bar) rrect(l.x - 12 * k, l.y + was.y - scroll, l.w + 24 * k, was.h - 2 * k, 8 * k, kRed);  // the chosen row
+     for (int i = 0; i < (int)r.size(); i++) {
+         const Row &row = r[i];
+         const RowBox &b = boxes[i];
+@@ -1710,16 +1852,13 @@ void draw_menu() {
+         if (row.kind == TEXT) {
+             float cy = y + 6 * k;
+             for (const auto &line : b.label) {
+-                put(text(line, b.label_px, grey), l.x, cy);
++                put(text(line, b.label_px, row.large ? white : grey), l.x, cy);
+                 cy += b.label_px * 1.35f;
+             }
+             continue;
+         }
+         const bool can = selectable(row), chosen = i == sel && can;
+         const float rh = b.h - 2 * k;  // (a hair between two rows)
+-        if (chosen) {
+-            rrect(l.x - 12 * k, y, l.w + 24 * k, rh, 8 * k, kRed);
+-        }
+         const float lh = b.label_px * 1.3f;
+         const float content = b.label.size() * lh + (b.value_below ? b.value_px * 1.35f : 0);
+         float cy = y + (rh - content) / 2;
+@@ -1738,11 +1877,14 @@ void draw_menu() {
+             }
+             if (row.sw >= 0) {
+                 const float sw = kSwitchW * k, sh = kSwitchH * k, sx = right - sw - (row.opens != NONE ? 18 * k : 0), sy = std::round(mid - sh / 2);
+-                rrect(sx, sy, sw, sh, sh / 2, row.sw ? (chosen ? kGold : accent) : chosen ? SDL_Color{110, 8, 16, 255} : kOff);
+-                const float d = sh - 4 * k;
+-                rrect(row.sw ? sx + sw - d - 2 * k : sx + 2 * k, sy + 2 * k, d, d, d / 2, white);
++                toggle_switch(sx, sy, sw, sh, k, row.sw, chosen);
+                 row_hits[i].vx0 = row_hits[i].vx1 = row.activate ? sx : right;  // (a click anywhere on the row flips it, or on the switch of a row that opens a page)
+             }
++            if (row.part >= 0) {
++                const float sw = kSlideW * k, sx = right - 90 * k - sw;
++                slider(sx, mid, sw, k, row.part, chosen);
++                row_hits[i].sx0 = sx, row_hits[i].sx1 = sx + sw;
++            }
+             for (int c = 0; c < 2; c++) {  // a key and a gamepad button, each in a box
+                 if (row.caps[c].empty()) continue;
+                 const float cw = kCapW * k, ch = kCapH * k, cx = right - (c ? cw : cw * 2 + 8 * k), cy2 = std::round(mid - ch / 2);
+@@ -1768,6 +1910,7 @@ void draw_menu() {
+         }
+         if (b.value_below) value_at(cy + b.value_px * 1.35f / 2);
+     }
++    if (was.in < 1) fill(l.x - 12 * k, l.y, l.w + 24 * k, view, {18, 14, 17, (Uint8)(200 * (1 - was.in))});  // (a new page fades in)
+     SDL_SetRenderClipRect(ren, nullptr);
+     {  // rows going on above or below fade out at that edge
+         const SDL_Color panel{18, 14, 17, 255};
+@@ -1778,20 +1921,25 @@ void draw_menu() {
+         const float bh = std::max(view * view / total, 24 * k), by = l.y + (view - bh) * scroll / room;
+         rrect(l.x + l.w + 16 * k, by, 3 * k, bh, 1.5f * k, {255, 255, 255, 70});
+     }
+-    // the chosen row's note
+-    {
+-        const std::string &note = lv ? (sel >= 0 && sel < (int)r.size() ? r[sel].note : std::string())
++    // the chosen row's note (a question has none), or for a moment what just happened
++    if (p != CONFIRM || told) {
++        const std::string &note = told ? toast : lv ? (sel >= 0 && sel < (int)r.size() ? r[sel].note : std::string())
+                                      : (msel >= 0 && msel < (int)m.size() ? m[msel].note : std::string());
+-        rrect(l.x - 12 * k, l.help_y, l.w + 24 * k, l.help_h, 10 * k, {255, 255, 255, 244});
+-        badge(l.x + 8 * k, l.help_y + l.help_h / 2, 11 * k, "?");
+-        const float nx = l.x + 30 * k, nw = l.w - 26 * k;
++        if (!note.empty()) {  // (no empty strip)
++            if (told) rrect(l.x - 15 * k, l.help_y - 3 * k, l.w + 30 * k, l.help_h + 6 * k, 13 * k, kGold);
++            rrect(l.x - 12 * k, l.help_y, l.w + 24 * k, l.help_h, 10 * k, {255, 255, 255, 244});
++            badge(l.x + 8 * k, l.help_y + l.help_h / 2, 11 * k, told ? "!" : "?");
++        }
++        const float nx = l.x + 30 * k, nw = l.w - 30 * k;
+         if (!note.empty()) {
+-            const auto &lines = wrapped(note, 12.5f * k, false, nw);
+-            const float lh = 16 * k, n = std::min<size_t>(lines.size(), 3);
+-            if (lang::logging() && lines.size() > 3) lang::clipped("the note, more than 3 lines", note);
++            const NoteSet set = note_set(note, l, told);
++            const auto &lines = *set.lines;
++            const float px = set.px, lh = set.lh;
++            const size_t most = std::max(1, (int)((l.help_h - 5 * k) / lh)), n = std::min(lines.size(), most);
++            if (lang::logging() && lines.size() > most) lang::clipped("the note, too many lines", note);
+             float cy = l.help_y + (l.help_h - n * lh) / 2;
+-            for (size_t i = 0; i < (size_t)n; i++) {
+-                const Text &t = text(i == 2 && lines.size() > 3 ? lines[i] + " …" : lines[i], 12.5f * k, kInk);
++            for (size_t i = 0; i < n; i++) {
++                const Text &t = text(i + 1 == most && lines.size() > most ? lines[i] + " …" : lines[i], px, kInk, told);
+                 if (lang::logging() && t.w > nw + 8 * k) lang::clipped("the note's line", lines[i]);
+                 put(t, nx, cy + (lh - t.h) / 2);
+                 cy += lh;
+@@ -1806,23 +1954,40 @@ void draw_menu() {
+         static const bool force_pad = getenv("RECOMP_MENU_PAD") != nullptr;  // (tests: a gamepad's hints without one)
+         const bool padk = pad_hints || force_pad;
+         float x = l.x - 12 * k;
+-        x = keycap(x, l.foot_y, "", 1, T("Choose"), k);
+-        x = keycap(x, l.foot_y, "", 2, T("Change"), k);
+-        x = keycap(x, l.foot_y, padk ? pad_label(pad_confirm_button()) : T("Enter"), 0, T("Select"), k);
+-        x = keycap(x, l.foot_y, padk ? pad_label(pad_back_button()) : T("Esc"), 0, T(list_focus ? "Resume" : "Back"), k);
++        struct Key { std::string key; int arrows; const char *what; };
++        const Key keys[] = {{"", 1, T("Choose")}, {"", 2, T("Change")}, {padk ? pad_label(pad_confirm_button()) : T("Enter"), 0, T("Select")},
++                            {padk ? pad_label(pad_back_button()) : T("Esc"), 0, T(list_focus ? "Resume" : "Back")}};
++        // (a small window has no room for all: the arrows' go first, everyone knows those)
++        float wide[4], all = -20 * k;
++        for (int i = 0; i < 4; i++) all += wide[i] = (keys[i].arrows ? 26 * k : text::width(keys[i].key, 11 * k, true)) + text::width(keys[i].what, 12 * k, false) + 41 * k;
++        const float room_k = l.px + l.pw - 16 * k - x;
++        const bool no_change = all > room_k, no_choose = no_change && all - wide[1] > room_k;
++        for (int i = 0; i < 4; i++)
++            if (!(i == 1 && no_change) && !(i == 0 && no_choose)) x = keycap(x, l.foot_y, keys[i].key, keys[i].arrows, keys[i].what, k);
+         if (lang::logging() && x - 20 * k > l.px + l.pw - 16 * k) lang::clipped("the keys along the bottom", T(list_focus ? "Resume" : "Back"));
+     }
+-    if (SDL_GetTicks() >= toast_until) {  // (a notice for the game's window, such as why a quick load is refused: here meanwhile)
+-        std::lock_guard<std::mutex> g(notice_m);
+-        if (SDL_GetTicks() < notice_until) toast = notice_text, toast_until = std::min(notice_until, SDL_GetTicks() + 100);
+-    }
+-    if (SDL_GetTicks() < toast_until && !toast.empty()) {
+-        const Text &tt = text(toast, 15 * k, white, true);
+-        if (lang::logging() && tt.w > l.w) lang::clipped("a notice", toast);
+-        const float ty = l.bottom - tt.h - 14 * k, tx = std::max(l.x, l.x + (l.w - tt.w) / 2);
+-        rrect(tx - 14 * k, ty - 6 * k, tt.w + 28 * k, tt.h + 12 * k, 6 * k, {40, 120, 70, 240});
+-        put(tt, tx, ty);
+-    }
++}
++
++// the menu while it comes or goes: drawn to a picture of its own, shown at that strength
++SDL_Texture *fade_layer;
++void draw_fading() {
++    int ow = 0, oh = 0;
++    SDL_GetCurrentRenderOutputSize(ren, &ow, &oh);
++    SDL_Texture *&layer = fade_layer;
++    if (layer && (menu_in >= 1 || layer->w != ow || layer->h != oh)) SDL_DestroyTexture(layer), layer = nullptr;
++    if (menu_in >= 1) return draw_menu();
++    if (!layer) layer = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, ow, oh);
++    SDL_Texture *before = SDL_GetRenderTarget(ren);
++    if (!layer || !SDL_SetRenderTarget(ren, layer)) return draw_menu();
++    SDL_SetRenderDrawColor(ren, 0, 0, 0, 0);
++    SDL_RenderClear(ren);
++    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
++    draw_menu();
++    SDL_SetRenderTarget(ren, before);
++    SDL_SetTextureBlendMode(layer, SDL_BLENDMODE_BLEND_PREMULTIPLIED);
++    SDL_SetTextureColorModFloat(layer, menu_in, menu_in, menu_in);
++    SDL_SetTextureAlphaModFloat(layer, menu_in);
++    SDL_RenderTexture(ren, layer, nullptr, nullptr);
+ }
+ 
+ }  // namespace
+@@ -1832,9 +1997,12 @@ void toggle() {
+     if (!open_ && asked != together::NONE) return;  // (answered first)
+     open_ = !open_;
+     waiting = bind::NONE;
++    leaving = open_ ? std::vector<Level>() : stack;
+     stack.clear();
+     fingers.clear();
++    sliding = -1;
+     if (open_) {
++        glide_anew = true;
+         push(MAIN);
+         fix_sel();
+         cloud_flush();  // (a pause: the save uploaded now if it changed)
+@@ -1842,12 +2010,18 @@ void toggle() {
+     settings_save();
+ }
+ 
++void close() { if (open_) toggle(); }
++
+ void set_fps(float game, float shown) {
++    static bool paused;  // (a second in which the menu held the game says nothing: the last number stays)
++    if (std::exchange(paused, open_ || menu_in > 0) || paused) return;
+     fps = game;
+     fps_shown = shown;
+     fps_room[0].fit(shown > 0 ? shown : game);
+     fps_room[1].fit(game);
+ }
++void set_counter_place(float x, float y, float h) { counter_place = {x, y, h}; }
++void set_picture(const SDL_FRect &top) { picture = top; }
+ 
+ namespace {
+ int later_ms;
+@@ -1878,6 +2052,8 @@ void notice(const std::string &s, int ms) {
+ bool keyboard_open() { return kb_open || search::typing(); }
+ 
+ bool handle_event(const SDL_Event &ev, const bind::Input &in) {
++    if (ev.type == SDL_EVENT_KEY_DOWN || ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
++        ev.type == SDL_EVENT_FINGER_UP) kept_anew = 1;
+     if (kb_open) return kb_event(ev);
+     if (!open_ && asked != together::NONE) return ask_event(ev, in);
+     if (open_ && waiting != bind::NONE) {  // the Controls page waits for a press: whatever it is, it is that
+@@ -1950,6 +2126,8 @@ bool handle_event(const SDL_Event &ev, const bind::Input &in) {
+     if (ev.type == SDL_EVENT_MOUSE_MOTION) {
+         // the row under the pointer is chosen: of the open page, or of the list of pages while it is in use
+         const float d = SDL_GetWindowPixelDensity(win), mx = ev.motion.x * d, my = ev.motion.y * d;
++        if (sliding >= 0 && (ev.motion.state & SDL_BUTTON_LMASK)) return slide_to(mx), true;  // (held: it follows, wherever the pointer goes)
++        if (sliding >= 0) sliding = -1, settings_save();  // (let go where no event came from: another window in front)
+         const int i = stack.size() > 1 ? row_at(mx, my) : left_at(mx, my);
+         if (i >= 0 && i != stack.back().sel) {
+             stack.back().sel = i;
+@@ -1959,14 +2137,18 @@ bool handle_event(const SDL_Event &ev, const bind::Input &in) {
+     }
+     if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+         const float d = SDL_GetWindowPixelDensity(win);
++        if (sliding >= 0 && ev.button.button != SDL_BUTTON_LEFT) return true;  // (another button while the slider is held)
++        sliding = -1;
+         click(ev.button.x * d, ev.button.y * d, ev.button.button == SDL_BUTTON_RIGHT);
+         return true;
+     }
++    if (ev.type == SDL_EVENT_MOUSE_BUTTON_UP && ev.button.button == SDL_BUTTON_LEFT && sliding >= 0) sliding = -1, settings_save();
+     return ev.type == SDL_EVENT_KEY_UP || ev.type == SDL_EVENT_GAMEPAD_BUTTON_UP || ev.type == SDL_EVENT_MOUSE_BUTTON_UP;
+ }
+ 
+ 
+ void update() {
++    if (kept_anew > 0) kept_anew = -1;
+     if (const std::string m = gifts::take_message(); !m.empty()) notice(m, 4000);
+     swkbd::Request r;
+     if (swkbd::pending(&r) && (!kb_open || r.serial != kb.serial)) {
+@@ -2020,20 +2202,34 @@ void draw() {
+     int lw, lh;
+     SDL_RendererLogicalPresentation mode;
+     SDL_GetRenderLogicalPresentation(ren, &lw, &lh, &mode);
++    SDL_FRect pic{};  // (the game's picture, window pixels)
++    if (picture.w > 0) {
++        const float d = SDL_GetWindowPixelDensity(win);
++        float x1 = 0, y1 = 0;
++        SDL_RenderCoordinatesToWindow(ren, picture.x, picture.y, &pic.x, &pic.y);
++        SDL_RenderCoordinatesToWindow(ren, picture.x + picture.w, picture.y + picture.h, &x1, &y1);
++        pic = {pic.x * d, pic.y * d, (x1 - pic.x) * d, (y1 - pic.y) * d};
++    }
+     SDL_SetRenderLogicalPresentation(ren, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);
+     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+     Layout l = layout();
+     const SDL_Color white{255, 255, 255, 255}, grey{170, 174, 182, 255}, accent{255, 205, 64, 255};
+ 
+-    float corner_y = 8 * l.ok;  // (what goes in the top left corner: below what is already there)
+-    if (s.show_fps && !open_) corner_y += draw_fps(std::round(8 * l.ok), std::round(8 * l.ok), l.ok, fps, fps_shown) + 5 * l.ok;
+-    if (frontend_fast_forward() && !open_) {  // fast forward: a small mark in the corner, under the frame rate counter
+-        const float k = l.ok, y = corner_y, h = 22 * k, w = 34 * k;
+-        rrect(8 * k, y, w, h, h / 2, {16, 12, 14, 205});
++    CounterSpot spot = counter_spot(l.ok, pic);
++    float notice_y = 12 * l.ok;  // (a notice goes under the counter, never over it)
++    if (s.show_fps && !open_) {
++        const SDL_FPoint size = draw_fps(spot.x, spot.y, spot.k, fps, fps_shown);
++        notice_y = std::max(notice_y, spot.y + size.y + 6 * l.ok);
++        if (spot.row) spot.x += size.x + 5 * spot.k;
++        else spot.y += size.y + 5 * spot.k;
++    }
++    if (frontend_fast_forward() && !open_) {  // fast forward: a small mark beside the frame rate counter, or under it
++        const float k = spot.k, x = spot.x, y = spot.y + (spot.row ? k : 0), h = 22 * k, w = 34 * k;
++        rrect(x, y, w, h, h / 2, {16, 12, 14, 205});
+         const SDL_FColor c{1, 1, 1, 0.92f};
+         SDL_Vertex v[6];
+         for (int i = 0; i < 2; i++) {  // two triangles pointing right
+-            const float x0 = 8 * k + 7 * k + i * 10 * k;
++            const float x0 = x + 7 * k + i * 10 * k;
+             v[i * 3 + 0] = {{x0, y + 5 * k}, c, {0, 0}};
+             v[i * 3 + 1] = {{x0 + 10 * k, y + h / 2}, c, {0, 0}};
+             v[i * 3 + 2] = {{x0, y + h - 5 * k}, c, {0, 0}};
+@@ -2047,17 +2243,32 @@ void draw() {
+     if (!frontend_typing()) typing_since = 0;
+     else if (!typing_since) typing_since = SDL_GetTicks();
+     if (typing_since && SDL_GetTicks() - typing_since < 5000 && !kb_open && !open_) {
+-        strip(T("Type with your keyboard   ·   Return confirms"), "!", l.ok, 12 * l.ok);
++        strip(T(TARGET_OS_OSX ? "Type with your keyboard   ·   Return confirms" : "Type with your keyboard   ·   Enter confirms"), "!", l.ok, notice_y);
+     }
+     {  // a short notice (quick saves), along the top
+         std::lock_guard<std::mutex> g(notice_m);
+         later_update();
+         if (!notice_text.empty() && SDL_GetTicks() < notice_until && !open_) {
+-            strip(notice_text, "!", l.ok, 12 * l.ok);
++            strip(notice_text, "!", l.ok, notice_y);
+         }
+     }
+-    if (open_) draw_menu();
+-    else if (asked != together::NONE) ask_draw();
++    static Uint64 last;
++    const Uint64 now = SDL_GetTicksNS();
++    static const float slower = getenv("RECOMP_MENU_GLIDE") ? std::max(1, atoi(getenv("RECOMP_MENU_GLIDE"))) : 1;
++    draw_ms = last ? std::min((now - last) / 1e6f, 50.0f) / slower : 0;
++    last = now;
++    menu_in = !gliding() ? (open_ ? 1.0f : 0.0f) : std::clamp(menu_in + (open_ ? draw_ms / 120 : -draw_ms / 90), 0.0f, 1.0f);
++    if (open_) {
++        draw_fading();
++    } else if (menu_in > 0 && !kb_open && !leaving.empty()) {  // (just left: the same page, fading out over the game)
++        std::swap(stack, leaving);
++        draw_fading();
++        std::swap(stack, leaving);
++    } else {
++        menu_in = 0;
++        if (fade_layer) SDL_DestroyTexture(fade_layer), fade_layer = nullptr;  // (as large as the window)
++    }
++    if (!open_ && asked != together::NONE) ask_draw();
+     if (kb_open && kb_done) kb_draw();
+     SDL_SetRenderLogicalPresentation(ren, lw, lh, mode);
+ }
+@@ -2246,14 +2457,17 @@ void language_picker_draw() {
+     const float rr = std::hypot((float)ow, (float)oh) / 2;  // (rings round the panel, out to the corners)
+     ring(ow / 2.0f, oh / 2.0f, 0, rr, {255, 160, 0, 255}, {255, 206, 40, 255});
+     for (float f : {0.94f, 0.90f, 0.66f}) ring(ow / 2.0f, oh / 2.0f, rr * (f - 0.012f), rr * f, {255, 240, 176, 220}, {255, 240, 176, 220});
+-    star(px + 14 * k, py + 16 * k, 62 * k, -1.9f, kWhite);
+-    star(px + 14 * k, py + 16 * k, 55 * k, -1.9f, kGold);
+-    star(px + 14 * k, py + 16 * k, 48 * k, -1.9f, kRed);
+     rrect(px, py, pw, ph, 14 * k, {18, 14, 17, 246});
++    {  // (the star of the Esc menu's heading, whole, across from the title)
++        const float sx = px + pw - 62 * k, sy = py + 50 * k;
++        star(sx, sy, 36 * k, -1.9f, kWhite);
++        star(sx, sy, 32 * k, -1.9f, kGold);
++        star(sx, sy, 27 * k, -1.9f, kRed);
++    }
+     const float x = px + 36 * k, w = pw - 72 * k;
+     put(text(upper(T("Language")), 13 * k, accent, true), x, py + 22 * k);
+     const Text &tt = text(T("Choose a language"), 24 * k, white, true);
+-    if (lang::logging() && tt.w > w) lang::clipped("the language picker's title", T("Choose a language"));
++    if (lang::logging() && tt.w > w - 66 * k) lang::clipped("the language picker's title", T("Choose a language"));
+     put(tt, x, py + 42 * k);
+     // the languages, each in its own words
+     pick_x0 = x - 12 * k;
+diff --git a/runtime/menu.h b/runtime/menu.h
+index f642399..2c6b501 100644
+--- a/runtime/menu.h
++++ b/runtime/menu.h
+@@ -13,11 +13,15 @@ void init(SDL_Window *window, SDL_Renderer *renderer);
+ bool is_open();
+ bool keyboard_open();  // the game's software keyboard is up: the Mac's keyboard types into it (swkbd.h)
+ void toggle();
++void close();  // (shut, however deep it was)
+ bool handle_event(const SDL_Event &ev, const bind::Input &in);  // in: the press it is; true if the menu used the event (the game does not see it)
+ void update();                           // once per host frame: gamepad stick navigation
+ void draw();                             // after the game screens, before SDL_RenderPresent
+ void set_fps(float game, float shown);   // for the counter: the game's frames a second, and the pictures shown a second
+                                          // with the in-between ones (0: no frame generation)
++void set_counter_place(float x, float y, float h);  // where the game's pictures have room for the counter: a strip from x, y,
++                                                    // h high, in the top screen's 400 x 240 ("extra counter"; h 0: the corner)
++void set_picture(const SDL_FRect &top);  // the top screen's 400 x 240 as shown now, render units (w 0: not, or a small one)
+ void notice(const std::string &s, int ms = 2500);  // a short line along the top of the window (any thread)
+ void notice_in_field(const std::string &s, int ms = 2500);  // the same, once the player walks about: not over a page's title (any thread)
+ // The language picker, before the game starts (frontend.cpp): the game's languages (the profile's "language" rule,
+diff --git a/runtime/menu_fps.h b/runtime/menu_fps.h
+index 2145f38..8c33d38 100644
+--- a/runtime/menu_fps.h
++++ b/runtime/menu_fps.h
+@@ -1,5 +1,5 @@
+-// The frame rate counter ("Show frame rate"), in the top left corner. A part of menu.cpp, which includes it inside its
+-// own namespace. The pictures shown a second come first and large, as in other overlays. While frame generation is at
++// The frame rate counter ("Show frame rate"), along the top (see counter_spot). A part of menu.cpp, which includes it inside
++// its own namespace. The pictures shown a second come first and large, as in other overlays. While frame generation is at
+ // work that number includes the in-between pictures: it is marked FG, and the game's own rate stands beside it.
+ 
+ // the room kept for a number's digits
+@@ -60,9 +60,9 @@ float number(float v, const FpsRoom &kept, float px, SDL_Color c, float x, float
+     return room * cell;
+ }
+ 
+-// draws it with its top left corner at (x, y); returns its height. shown: the pictures shown a second with the
++// draws it with its top left corner at (x, y); returns its size. shown: the pictures shown a second with the
+ // in-between ones (0: no frame generation)
+-float draw_fps(float x, float y, float k, float game, float shown) {
++SDL_FPoint draw_fps(float x, float y, float k, float game, float shown) {
+     const SDL_Color white{255, 255, 255, 255}, soft{206, 211, 222, 255}, grey{186, 180, 176, 255}, accent = kOrange;
+     const float big = 16 * k, mid = 12.5f * k, small = 9 * k, pad = 10 * k, h = std::round(24 * k),
+                 line = std::max(1.0f, std::round(k * 0.75f));
+@@ -88,5 +88,23 @@ float draw_fps(float x, float y, float k, float game, float shown) {
+         at += number(game, fps_room[1], mid, soft, at, base) + gap;
+         on_line(own, small, grey, at, base);
+     }
+-    return h;
++    return {w, h};
++}
++
++// Where the counter goes: x, y of its top left corner, k its unit; what comes with it (the fast forward mark) stands beside
++// it (row) or under it. Its own place is the window's top left corner. A game with a title or a name there (its profile
++// has an "extra counter" line) keeps that corner only where the picture leaves a bar free above it (a 4:3 window); else
++// the counter goes to the strip of the picture that line names, no higher than the strip is.
++struct CounterSpot {
++    float x, y, k;
++    bool row;
++};
++CounterSpot counter_spot(float k, const SDL_FRect &pic) {
++    const float edge = std::round(8 * k), h = 24 * k;
++    const auto &p = counter_place;
++    if (p.h <= 0 || pic.w <= 0) return {edge, edge, k, false};
++    if (pic.y >= h + 4 * k) return {edge, std::round(std::min(8 * k, (pic.y - h) / 2)), k, true};
++    const float u = pic.w / 400, strip = p.h * u;
++    k = std::min(k, strip / 24);
++    return {std::round(pic.x + p.x * u), std::round(pic.y + p.y * u + (strip - 24 * k) / 2), k, true};
+ }
+diff --git a/runtime/menu_mods.h b/runtime/menu_mods.h
+index b37d8d1..75036cb 100644
+--- a/runtime/menu_mods.h
++++ b/runtime/menu_mods.h
+@@ -156,7 +156,7 @@ void profiles_rows(Rows &r) {
+     para(r, "Each profile has its own list of mods and its own save, backups and quick saves.");
+     const int n = (int)mods::profiles().size();
+     for (int i = 0; i < n; i++) {
+-        Row x{profile_name(i), T(i == mods::running() ? "In use now" : ""), i ? "" : T("Your normal save. It is never moved or changed by another profile."), nullptr, [i] {
++        Row x{profile_name(i), T(i == mods::running() ? "In use now" : ""), i ? T("Its own mods and its own save. Select it to use, rename or delete it.") : T("Your normal save. It is never moved or changed by another profile."), nullptr, [i] {
+                   profile_picked = i;
+                   push(PROFILE);
+               }};
+@@ -199,7 +199,7 @@ void profile_rows(Rows &r) {
+         say(mods::export_profile(i, file, why) ? F("Saved in the profiles folder: %s", file.c_str()) : T(why));
+     });
+     if (!i) return;
+-    go(r, "Rename…", "", [i] {
++    go(r, "Rename…", "Only the name changes: its mods and its save stay as they are.", [i] {
+         ask_name("New name", profile_name(i), [i](const std::string &name) { mods::rename(i, name); });
+     });
+     if (i != mods::running())
+diff --git a/runtime/menu_style.h b/runtime/menu_style.h
+index e962441..28818a1 100644
+--- a/runtime/menu_style.h
++++ b/runtime/menu_style.h
+@@ -79,20 +79,41 @@ void badge(float cx, float cy, float r, const char *sign) {
+ void strip(const std::string &s, const char *sign, float k, float top) {
+     int ow, oh;
+     SDL_GetCurrentRenderOutputSize(ren, &ow, &oh);
+-    const float h = std::round(28 * k), w = text(s, 14.5f * k, kInk, true).w + 52 * k, x = std::round((ow - w) / 2);
++    const auto &lines = wrapped(s, 14.5f * k, true, ow - 72 * k);  // (a small window: more than one line)
++    float tw = 0;
++    for (const auto &l : lines) tw = std::max(tw, text::width(l, 14.5f * k, true));
++    const float lh = 19 * k, h = std::round(lines.size() * lh + 9 * k), w = tw + 52 * k, x = std::round((ow - w) / 2);
+     if (lang::logging() && w > ow) lang::clipped("a notice along the top", s);
+-    rrect(x, top + 2 * k, w, h, h / 2, {0, 0, 0, 70});
+-    rrect(x, top, w, h, h / 2, {255, 255, 255, 246});
++    const float rad = 14 * k;
++    rrect(x, top + 2 * k, w, h, rad, {0, 0, 0, 70});
++    rrect(x, top, w, h, rad, {255, 255, 255, 246});
+     badge(x + 17 * k, top + h / 2, 9 * k, sign);
+-    const Text &t = text(s, 14.5f * k, kInk, true);  // (after the badge's: a new text may empty the cache)
+-    put(t, x + 34 * k, top + (h - t.h) / 2);
++    for (size_t i = 0; i < lines.size(); i++) {
++        const Text &t = text(lines[i], 14.5f * k, kInk, true);  // (after the badge's: a new text may empty the cache)
++        put(t, x + 34 * k, top + (h - lines.size() * lh) / 2 + i * lh + (lh - t.h) / 2);
++    }
++}
++// an On/Off switch in the game's black and red: red with a white knob when on, black with a grey one when off
++void toggle_switch(float x, float y, float w, float h, float k, bool on, bool chosen) {
++    const float e = std::max(1.0f, std::round(1.5f * k)), d = h - 4 * e;
++    rrect(x, y, w, h, h / 2, chosen ? SDL_Color{255, 246, 226, 255} : on ? SDL_Color{255, 120, 110, 255} : SDL_Color{150, 40, 44, 255});
++    rrect(x + e, y + e, w - 2 * e, h - 2 * e, h / 2 - e, on ? kRed : kInk);
++    rrect(on ? x + w - d - 2 * e : x + 2 * e, y + 2 * e, d, d, d / 2, on ? kWhite : SDL_Color{158, 150, 148, 255});
++}
++// how far a value is turned up (part 0..1): a black groove with a red edge, filled red, a white knob on it
++void slider(float x, float mid, float w, float k, float part, bool chosen) {
++    const float h = std::round(8 * k), y = std::round(mid - h / 2), e = std::max(1.0f, std::round(1.2f * k)), d = std::round(14 * k), at = x + (w - d) * part;
++    rrect(x, y, w, h, h / 2, chosen ? SDL_Color{255, 246, 226, 255} : SDL_Color{150, 40, 44, 255});
++    rrect(x + e, y + e, w - 2 * e, h - 2 * e, h / 2 - e, kInk);
++    if (part > 0) rrect(x + e, y + e, at + d / 2 - x - e, h - 2 * e, h / 2 - e, chosen ? SDL_Color{255, 96, 84, 255} : kRed);
++    rrect(at, mid - d / 2, d, d, d / 2, kWhite);
+ }
+ // what lies behind the menu: the game darkened, the gold disc behind the list of pages, the star in its corner
+-void backdrop(float x, float y, float w, float h, float k) {
++void backdrop(float x, float y, float w, float h, float k, float slide) {  // (slide: the disc comes in from the left)
+     int ow, oh;
+     SDL_GetCurrentRenderOutputSize(ren, &ow, &oh);
+     fill(0, 0, ow, oh, {10, 6, 8, 150});
+-    const float r = std::max(h * 0.86f, w * 1.75f), cx = x + w + 26 * k - r, cy = y + h * 0.56f;
++    const float r = std::max(h * 0.86f, w * 1.75f), cx = x + w + 26 * k - r - slide, cy = y + h * 0.56f;
+     ring(cx, cy, 0, r, {255, 160, 0, 255}, {255, 206, 40, 255});
+     for (float q : {0.985f, 0.955f}) ring(cx, cy, r * (q - 0.012f), r * q, {255, 244, 190, 255}, {255, 244, 190, 255});
+     for (float q : {0.80f, 0.785f, 0.60f}) ring(cx, cy, r * (q - 0.004f), r * q, {255, 226, 120, 200}, {255, 226, 120, 200});
+diff --git a/runtime/newversion.cpp b/runtime/newversion.cpp
+index 88d7080..73a7e82 100644
+--- a/runtime/newversion.cpp
++++ b/runtime/newversion.cpp
+@@ -185,6 +185,12 @@ void update() {
+     LOG("[update] notice: %s is out (this is %s)\n", v.c_str(), current.c_str());
+ }
+ 
++std::string latest_version() {
++    std::lock_guard<std::mutex> g(m);
++    return latest;
++}
++std::string this_version() { return current.empty() || current[0] == 'v' ? current : "v" + current; }
++
+ bool open_page() {
+     const std::string url = "https://github.com/" + repo + "/releases/latest";
+     LOG("[update] opening %s\n", url.c_str());
+diff --git a/runtime/newversion.h b/runtime/newversion.h
+index d6e93e7..a48cfde 100644
+--- a/runtime/newversion.h
++++ b/runtime/newversion.h
+@@ -11,5 +11,7 @@ void configure(const std::string &repository, int title_cond);
+ bool configured();
+ void update();            // once per host frame
+ std::string newer();      // "fuseport v0.7.0" while a newer release is known (and the setting on), else ""
++std::string latest_version();   // the newest release's tag alone ("v0.7.0"), as last answered
++std::string this_version();     // the running release's
+ bool open_page();         // the release page in the system's browser
+ }  // namespace newversion
+diff --git a/runtime/partners.cpp b/runtime/partners.cpp
+index ebf08dd..c71e903 100755
+--- a/runtime/partners.cpp
++++ b/runtime/partners.cpp
+@@ -47,6 +47,7 @@ u32 count;      // entries in it
+ u32 copy_at;    // the partner page's copy (its row and pick calls point into it), 0: not seen yet
+ u32 spill_heap;           // our overflow heap's object (guest memory), 0: none yet
+ u32 spill_at, spill_size;  // its memory (linear)
++u32 reached;               // where the game was told its graphics memory ends (reach), 0: not told
+ constexpr u32 kSpare = 0x400000;      // heap bytes kept free beyond the rows (Back's message, the fusion preview)
+ constexpr u32 kSpillMin = 0x1000000, kSpillMax = 0x4000000;  // our heap's size: 16..64 MiB, as the rows need
+ 
+@@ -157,6 +158,25 @@ bool registered(u32 h) {
+     return false;
+ }
+ 
++// The game asks where its graphics memory ends whenever it gives the GPU or the sound chip an address, and gives 0 for
++// one past it: a picture that came to lie in our heap was a black square (Freeform Fusion's "X"). So it ends after ours,
++// if ours begins right where it ended (nothing else between them would pass for the game's then).
++// The two functions that size memory by this limit (0x104300 grows the block, 0x10846c makes the first heap in it) are
++// only called while the game starts up, long before our heap is made: they never see the new end.
++void reach() {
++    const u32 at = profile::partners().linear;
++    if (!at || !spill_at) return;
++    const u32 base = r32(at), end = base + r32(at + 4);
++    if (base == mem::LINEAR_BASE && end >= spill_at && end < spill_at + spill_size && (end == spill_at || end == reached)) {
++        w32(at + 4, spill_at + spill_size - base);
++        reached = spill_at + spill_size;
++        LOG("[partners] the game's graphics memory ends at %08x now, not %08x\n", reached, end);
++    } else if (static bool said; end < spill_at && !said) {
++        said = true;
++        LOG("[partners] the overflow heap at %08x is not next to the game's graphics memory (it ends at %08x)\n", spill_at, end);
++    }
++}
++
+ // our overflow heap as heap h's fallback (made, at least want bytes, if no heap has it as its fallback now): the bytes
+ // it has free (0: none, or h has a fallback of the game's own)
+ u32 spill(CPU *c, u32 h, u32 want) {
+@@ -195,6 +215,7 @@ u32 spill(CPU *c, u32 h, u32 want) {
+         return 0;
+     }
+     w32(h + 0x10, spill_heap);
++    reach();
+     LOG("[partners] overflow heap %08x (%u MiB at %08x) under heap %08x\n", spill_heap, spill_size >> 20, spill_at, h);
+     return heap_free(spill_heap);
+ }
+diff --git a/runtime/platform_win32.cpp b/runtime/platform_win32.cpp
+index 982f1cc..40a26a1 100644
+--- a/runtime/platform_win32.cpp
++++ b/runtime/platform_win32.cpp
+@@ -30,8 +30,11 @@ static const int fine_timer = [] {
+ 
+ namespace platform {
+ 
++// (paths and names are UTF-8 here, app.rc's manifest: up to 3 bytes for each of Windows' characters)
++constexpr DWORD kPathMost = MAX_PATH * 4;
++
+ std::string exe_path() {
+-    char buf[MAX_PATH * 2];
++    char buf[kPathMost];
+     DWORD n = GetModuleFileNameA(nullptr, buf, sizeof buf);
+     if (n == 0 || n >= sizeof buf) return "";
+     std::string s(buf, n);
+@@ -57,7 +60,7 @@ const char *module_suffix() { return ".dll"; }
+ void open_folder(const std::string &path) { SDL_OpenURL(("file:///" + path).c_str()); }
+ 
+ std::string device_name() {
+-    char name[MAX_COMPUTERNAME_LENGTH + 1] = {};
++    char name[(MAX_COMPUTERNAME_LENGTH + 1) * 4] = {};
+     DWORD n = sizeof name;
+     if (!GetComputerNameA(name, &n) || !name[0]) return "Windows";
+     return name;
+@@ -106,7 +109,7 @@ static LPTOP_LEVEL_EXCEPTION_FILTER crash_previous;  // (MinGW's own, which maps
+ // "fuseport.exe+0x1a2b3c" (the module holding the address, by its file name), or the bare address
+ static void describe_address(uint64_t a, char *out, size_t n) {
+     HMODULE m = nullptr;
+-    char path[MAX_PATH] = "";
++    char path[kPathMost] = "";
+     if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            (LPCSTR)a, &m) && m && GetModuleFileNameA(m, path, sizeof path)) {
+         const char *base = strrchr(path, '\\');
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index 11f7d89..1aa6d58 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -76,9 +76,10 @@
+ //            moves <count function> <get function> <info function> <kind offset> <max kind> | name <function> |
+ //            heap <heap table> <slots> <heap init function> <row bytes>
+ //       (runtime/partners.cpp) the partner list <function> holds the player's own characters: always, or while a
+-//       cheat entry <label> is on if there is one; all lines but "name", "recruited" and "heap" are needed (a missing
++//       cheat entry <label> is on if there is one; all lines but "name", "recruited", "heap" and "linear" are needed (a missing
+ //       one: the partners go, with their cheat entry). "heap": the heap the partner page is made in gets an overflow
+-//       heap of ours, so a long list fits (without it the page is told every partner as before).
++//       heap of ours, so a long list fits (without it the page is told every partner as before). "linear": the
++//       address of the two words (address, size) that say where the game's graphics memory is: grown to hold ours.
+ //       An entry of the menu's Cheats page; the lines with the same label make one entry. Chosen, it writes each
+ //       number (or the other value's number: e.g. an amount set to its cap) to its value's place in guest memory
+ //       once, if every line's value is there and its condition holds (else the page says it is not available
+@@ -101,10 +102,12 @@
+ //       One-screen rule. Words of the game's own messages that are not true in one-screen play ("touch screen").
+ //       The value (u32) is the first word of the game's message file as it lies in memory ("jMSG"; a count at +8 and
+ //       at +0x18 a table of ids, sorted, and offsets from there to zero-ended UTF-16 texts). In the message with
+-//       that id (hex, 8 digits) <from> is written as <to>, which must not be longer (the text moves up to it): once
++//       that id (hex, 8 digits) <from> is written as <to> (the text moves up to it): once
+ //       after each load, in whatever language has those words; other languages and messages stay. The words are
+ //       UTF-8 in the profile, "\n" is a line break. With "always" it is not a one-screen rule: it holds in the
+ //       "Classic 3DS layout" too (words that are not true on a PC at all: the HOME button).
++//       <to> may be longer than <from> if <from> is the whole message (e.g. a title's word that lacks the space after
++//       it): the message is then written where an earlier rule's shorter words left room (none left: it stays).
+ //   scale <function> <register> <offset> <count> <percent> [when <condition>]
+ //       As a thread dispatches to <function> (an indirect call, such as a virtual method), the <count> floats at
+ //       <register> (r0 to r12) + <offset> are multiplied by <percent> / 100, while the condition holds: e.g. the
+@@ -137,6 +140,11 @@
+ //   minimap <centre x> <centre y> <radius> [below <percent>] [when <condition>]
+ //       With "focus both" in the single-screen layouts, the corner shows only that disc of the bottom screen (its
+ //       pixels), round and without a frame: a game's map as a minimap (first rule whose condition holds).
++//   minimap soon when <condition>
++//   minimap late when <condition>
++//       Once its rule holds again the map waits for three quarters of a second: between a talk and the battle it leads to
++//       a game can have it up for a moment. Only a sixth of a second if "soon" held within the last second before that (a
++//       menu was closed) and "late" at no time while it was away.
+ //       "below": in a top corner it sits that far (percent of the window's height) lower than the corner, clear of
+ //       the game's own banners along the top (unless the player has moved the corner picture).
+ //   pip <percent of the height> tl|tr|bl|br|side [when <condition>]
+@@ -267,10 +275,12 @@
+ //       the layouts this rule takes, and those for the plain "<file>" do not (nor they on the plain rules' copies):
+ //       e.g. the same layout both moved from the bottom screen and kept where the game loads it on the top one,
+ //       each copy with rules of its own.
+-//   uinode <layout file> <node> <x> <y> [<scale> [<height scale>]] [when <condition>]
++//   uinode <layout file> <node> <x> <y> [<scale> [<height scale> [turn <degrees>]]] [when <condition>]
+ //       Once a layout a "uitop" rule moved has been loaded, its node of that name (the first found) is placed at
+ //       x,y of its parent (the game's own position, as the layout's objects give it; logged) and scaled (with a
+-//       height scale: stretched, e.g. a small dark bar made into a panel).
++//       height scale: stretched, e.g. a small dark bar made into a panel; with "turn": turned that far instead of
++//       as the game has it, e.g. 0 for a window that lies at an angle and is to be a flat panel). A negative scale
++//       with a positive height scale mirrors it left to right (what lies in it too: its texts need the same again).
+ //       "when": placed there only while the condition holds, and back where the other rules put it otherwise (the
+ //       last rule whose condition holds wins; e.g. a part kept out of sight unless a key is held: the value
+ //       "runtime teamkey" is 1 while C or a gamepad's team key is held: the left shoulder on
+@@ -291,9 +301,18 @@
+ //       A bottom-screen layout whose button covers its whole screen ("tap to go on", under a message): while it takes
+ //       touches, a click on the top screen that no moved button takes is a tap on it. Needs "uitouch" and a "uitop"
+ //       rule (their functions).
++//   uianswer <layout file>...
++//       A question's answers, moved to the top screen by a "uitop" rule: a click on an answer chooses it. (The game's
++//       own way: a touch of an answer the cursor is not on only moves the cursor there, a second one chooses.) Needs
++//       "uitouch".
+ //   uihide <layout file> <node>...
+ //       Those nodes of a layout a "uitop" rule moved are not drawn (their own visibility cleared once loaded; every
+ //       node of each name).
++//   uirows <layout file> <node> <rows> [<columns>]
++//       That list of a layout a "uitop" rule moved shows so many rows and columns (set once loaded, before the game fills
++//       it). A list of characters with one row is filled as the game's one-row lists are.
++//   uidepth <layout file> <node>...
++//       Those 3D models of a layout a "uitop" rule moved are resized with their node's scale in depth too.
+ //   uiwide transforms <function>...
+ //       Widescreen: the game's functions that work out where a layout's node is on the screen (a node's update calls
+ //       one through the pointer at its +0x164; r0 the node, the result's x at +0x174). Without it nothing below is done.
+@@ -307,13 +326,16 @@
+ //       top-screen layout that lie by an edge are moved out to the wider picture's edge by themselves (see
+ //       wide_classify). This rule says where that node (the first of that name) and its children belong instead:
+ //       by the left or right edge, or in the middle. Any layout the "uitop" loader loads for the top screen.
++//       <above>/<node>: only the nodes of that name somewhere below the node <above> (two parts built alike).
+ //   uipatch <function> <names> <index> <object> <offset> <value>
+ //       A change to the game's own 2D layout data as it builds a layout object: on entering <function> (the
+ //       game's object builder: r0 the layout, r1 the object's data), when the object's name (string number
+ //       u32 [r1 + <index>] of the table of pointers at r0 + <names>) is <object>, the u32 at r1 + <offset> is set
+ //       to <value>: e.g. a picture's colour made fully transparent, so the game itself no longer draws a
+ //       backdrop (in place of keying its colour out of the picture). "<object>@<file>": only in the layouts
+-//       whose table of files (from r0 + 0x30, before the names) has a name containing <file>.
++//       whose table of files (from r0 + 0x30, before the names) has a name containing <file>. <value>
++//       "file:<name>": the number of the file whose name contains <name> in that table (a text's font or style: the
++//       numbers differ from layout to layout); a layout without such a file is left as it is.
+ //   rstick <buttons when left> <buttons when right> [when <condition>]
+ //       The right stick pushed left or right holds those 3DS buttons while the condition holds (first rule that
+ //       does): a camera the game turns with L and R.
+@@ -456,6 +478,7 @@
+ #include "streetpass.h"
+ #include "turning.h"
+ #include "newversion.h"
++#include "menu.h"
+ #include "mods.h"
+ #include "modchars.h"
+ #include "modforms.h"
+@@ -569,7 +592,7 @@ std::vector<CheatWrite> cheat_writes;
+ struct CheatReturn { int cheat; u32 fn, ret; int reg; u32 off, mask, eq; };
+ std::vector<CheatReturn> cheat_returns;
+ Partners partner_cfg;
+-std::set<std::string> partner_lines;  // the "partners" lines read (all but "name", "recruited" and "heap" are needed)
++std::set<std::string> partner_lines;  // the "partners" lines read (all but "name", "recruited", "heap" and "linear" are needed)
+ std::set<std::string> cheat_bad;  // labels with a bad line: the whole entry is left out
+ // a bad "cheat" line: its entry goes, with what it writes (later entries move up one)
+ void drop_cheat(const std::string &label) {
+@@ -594,7 +617,7 @@ void drop_cheat(const std::string &label) {
+             break;
+         }
+ }
+-struct UiPatch { u32 fn, names, index; std::string object, file; u32 off, value; };
++struct UiPatch { u32 fn, names, index; std::string object, file; u32 off, value; std::string use; };  // (use: the value is this file's number)
+ std::vector<UiPatch> ui_patches;  // (fixed once the profile is loaded)
+ struct UiTop { u32 fn; std::string file; std::string tag; bool place = false; float x = 0, y = 0, scale = 1; int hide = -1; bool keep = false; int only = -1; };
+ // Text nodes of a hidden "uitop" layout (see ui_top_show): taken out of the game's draw list while hidden (texts_off),
+@@ -849,7 +872,7 @@ static void text_hook(CPU *c) {
+     }
+ }
+ 
+-struct UiTopRoot { u32 root, vt; size_t rule; bool hidden = false; bool own = true; bool heap = false; };  // (own: the layout's own flag, to give back; heap: see heap_live)
++struct UiTopRoot { u32 root, vt; size_t rule; bool hidden = false; bool own = true; bool heap = false; u32 back = 0, back_vt = 0; };  // (own: the layout's own flag, to give back; heap: see heap_live; back: its Back button, see image_anchor)
+ // the noted nodes of layouts no longer followed (gone, or a new layout loaded where they were) forgotten, untouched
+ // (called with ui_top_roots_m held: that lock, then texts_m, as ui_top_show takes them)
+ static void forget_texts(const std::vector<UiTopRoot> &live, DeferLog &dl) {
+@@ -866,7 +889,7 @@ static void forget_texts(const std::vector<UiTopRoot> &live, DeferLog &dl) {
+     });
+     for (auto &[root, n] : gone) dl.add("[profile] uitext: %d noted pieces of layout %08x forgotten (it is gone)\n", n, root);
+ }
+-struct UiNode { std::string file, node; float x, y, scale; bool hide = false; int cond = -1; float scale_y = 0; std::string tag; };  // (scale_y: 0 = scale; tag: see "uitop <file>@<tag>")
++struct UiNode { std::string file, node; float x, y, scale; bool hide = false; int cond = -1; float scale_y = 0; std::string tag; int rows = 0; bool depth = false; float turn = NAN; };  // (rows, with the columns in x; depth: "uirows", "uidepth"; scale_y: 0 = scale; turn: in radians, NAN = the game's; tag: see "uitop <file>@<tag>")
+ // ("<file>@<tag>" split: the file, and the tag that scopes a rule to one "uitop" rule's copy; no '@': no tag)
+ static void split_tag(const std::string &s, std::string &file, std::string &tag) {
+     const size_t at = s.find('@');
+@@ -874,16 +897,23 @@ static void split_tag(const std::string &s, std::string &file, std::string &tag)
+     tag = at == std::string::npos ? std::string() : s.substr(at + 1);
+ }
+ // "uinode ... when <condition>": a node placed there while the condition holds, back where it was otherwise
+-struct UiLive { u32 root, vt, at; float x, y, sx, sy; const UiNode *rule; bool keep = false; bool heap = false, at_heap = false; };  // (keep: a "uitop ... keep" layout; heap, at_heap: the root's, the node's block checked, see heap_live)
++struct UiLive { u32 root, vt, at; float x, y, sx, sy, turn; const UiNode *rule; bool keep = false; bool heap = false, at_heap = false; };  // (keep: a "uitop ... keep" layout; heap, at_heap: the root's, the node's block checked, see heap_live)
+ std::vector<UiLive> ui_live;  // (game thread adds, the frontend's update moves; under ui_top_roots_m)
+ std::vector<Image> image_rules;
++// The word beside a Back button (ui/back_label.png) belongs to the button of the layouts its condition asks for
++// ("<value of uitop<n>> == 1"): as a page closes, the game takes the button away at once and the layout some 25 frames
++// later. Per picture: how visible that button is (0 to 1; 0 without the layout), -1 if it has none (the condition alone
++// decides).
++std::vector<std::vector<size_t>> anchor_rules;  // per picture: the "uitop" rules asked for
++std::vector<float> anchors;
+ std::string profile_dir;  // (the loaded profile.txt's folder, for "image")
+ std::vector<UiNode> ui_nodes;
+-struct UiWide { std::string file, node; int side; };  // "uiwide": -1 left, 0 middle, 1 right
++struct UiWide { std::string file, node, under; int side; };  // "uiwide": -1 left, 0 middle, 1 right
+ std::vector<UiWide> ui_wides;
+ std::vector<u32> wide_fns;  // "uiwide transforms"
+ static std::vector<u32> touch_fns;  // "uitouch"
+ static std::vector<std::string> tap_files;  // "uitap"
++static std::vector<std::string> answer_files;  // "uianswer"
+ static std::vector<u32> round_fns;  // "uiround"
+ std::vector<u32> wide_cull_fns;  // "uiwide cull": the draws that leave out what lies beyond the screen's width
+ u32 wide_cull_width = 0;         // (and where that width is, an int)
+@@ -1059,6 +1089,9 @@ std::vector<ScaleRule> scale_rules;  // (fixed once the profile is loaded: the g
+ std::vector<Bind> bind_list;
+ std::vector<HubEntry> hub_list;
+ std::vector<MapArea> map_list;
++bool mini_now = false;            // (minimap_on)
++int mini_gap = 0;                 // (minimap_gap)
++int mini_soon = -2, mini_late = -2;  // "minimap soon", "minimap late" (-2: no such line)
+ std::vector<MapArea> mini_list;  // "minimap": x, y the centre, w the radius
+ MapArea mini_cur;                 // the one holding this frame (w 0: none)
+ std::vector<MapArea> pip_list;   // "pip": x the percent, y the corner (0 tr, 1 tl, 2 br, 3 bl)
+@@ -1423,7 +1456,7 @@ bool parse_line(const std::string &line, std::string &err) {
+     {  // the one-screen rules: left out in the "Classic 3DS layout" ("msgword always" is not one)
+         static const std::set<std::string> one_screen = {
+             "focus",  "pip",    "minimap", "map",    "bind",    "hub",       "onescreen", "piece",
+-            "keygreen", "keyblack", "hidetex", "image", "uinode", "uihide", "uitext", "uiwide", "uitouch", "uitap", "uiround",
++            "keygreen", "keyblack", "hidetex", "image", "uinode", "uihide", "uirows", "uidepth", "uitext", "uiwide", "uitouch", "uitap", "uianswer", "uiround",
+             "uipatch", "startgate", "msgword", "hud", "counter", "pips",   "pick",      "show",      "button"};
+         if (one_screen.count(d) || d == "uitop") one_screen_rules = true;
+         if (classic_on && one_screen.count(d) && !(d == "msgword" && t.size() > 1 && t[1] == "always")) {
+@@ -1553,14 +1586,14 @@ bool parse_line(const std::string &line, std::string &err) {
+             return units16(q, 128, out, false);
+         };
+         bool ok = t.size() >= 5 && (r.value = value_index(t[1])) >= 0 && values[r.value].type == 'I' && words(t[2], r.from) &&
+-                  words(t[3], r.to) && r.to.size() <= r.from.size();
++                  words(t[3], r.to);
+         for (size_t i = 4; ok && i < t.size(); i++) {
+             char *end = nullptr;
+             r.ids.push_back((u32)strtoul(t[i].c_str(), &end, 16));
+             ok = t[i].size() == 8 && !*end;
+         }
+         if (!ok) {
+-            err = "expected 'msgword [always] <u32 value> \"<from>\" \"<to, not longer>\" <8 hex digits>...'";
++            err = "expected 'msgword [always] <u32 value> \"<from>\" \"<to>\" <8 hex digits>...'";
+             return false;
+         }
+         msgword_rules.push_back(r);
+@@ -1629,6 +1662,10 @@ bool parse_line(const std::string &line, std::string &err) {
+             skip::install(n[0], n[1], n[2]);
+             return true;
+         }
++        if (n.size() == 3 && k == "counter") {
++            menu::set_counter_place((float)n[0], (float)n[1], (float)n[2]);
++            return true;
++        }
+         if (n.size() == 1 && k == "portraits") {
+             portraits::install(n[0]);
+             return true;
+@@ -1706,7 +1743,7 @@ bool parse_line(const std::string &line, std::string &err) {
+             originals::install(n[0], n[1], std::vector<std::string>(t.begin() + 4, t.end()));
+             return true;
+         }
+-        err = "expected 'extra mods', 'extra steam', 'extra together online|streetpass when <condition>', 'extra turning <turn step> <updates a second>', 'extra skip <talk update> <scene update> <title pages update>', 'extra search <list page update>', 'extra cardnumber <show> <show by number>', 'extra learners <may learn>', 'extra look <maker update>', 'extra characters <shown> <field update>', 'extra forms <update> <new look step>', 'extra portraits <title pages update>', "
++        err = "expected 'extra mods', 'extra steam', 'extra together online|streetpass when <condition>', 'extra turning <turn step> <updates a second>', 'extra skip <talk update> <scene update> <title pages update>', 'extra search <list page update>', 'extra cardnumber <show> <show by number>', 'extra learners <may learn>', 'extra look <maker update>', 'extra characters <shown> <field update>', 'extra forms <update> <new look step>', 'extra portraits <title pages update>', 'extra counter <x> <y> <height>', "
+               "'extra gifts <field update>', 'extra speedup <scenes> <update> <tail> <6 x function, argument> <network>', 'extra battlecam <camera step> <scene end> <new look step> <draw> <shown camera> <updates a second> <animations> <all played> <sleep>', 'extra battleforms <fighters> <update> <moves> <learn> <give> <row> <effect> <second> <third>', 'extra originals <language function> <name's place above sp> <scene>...' or 'extra originals picture <changed> <original> <where>', '... in <file>...', '... file <file> <content>'";
+         return false;
+     }
+@@ -1725,15 +1762,15 @@ bool parse_line(const std::string &line, std::string &err) {
+         bool ok = true;
+         for (size_t i = 3; i < t.size(); i++) ok = ok && num(t[i], n[i - 3]) && n[i - 3] >= 0 && n[i - 3] <= 0xffffffffLL;
+         const size_t want = k == "list" ? 4 : k == "row" || k == "pick" ? 2 : k == "roster" ? 5 : k == "other" ? 4 : k == "character" ? 2
+-                          : k == "level" || k == "name" ? 1 : k == "met" ? 3 : k == "moves" ? 5 : k == "heap" ? 4 : 0;
++                          : k == "level" || k == "name" ? 1 : k == "met" ? 3 : k == "moves" ? 5 : k == "heap" ? 4 : k == "linear" ? 1 : 0;
+         const bool rec = k == "recruited";  // recruited <index function> <address> <offset>... <size> <word offset> <mask>
+         if (!ok || (rec ? n.size() < 5 : !want || n.size() != want)) {
+             err = "expected 'partners \"<label>\" list <function> <count address> <room> <from>', 'row <function> <from>', "
+                   "'pick <function> <from>', 'roster <manager> <array off> <first off> <count off> <owned type>', "
+                   "'other <find> <save address> <block off> <key>', 'character <lookup> <mask>', "
+                   "'recruited <index> <address> <offset>... <size> <word off> <mask>', 'level <function>', "
+-                  "'moves <count> <get> <info> <kind off> <max kind>', 'name <function>' or "
+-                  "'heap <table> <slots> <init> <row bytes>'";
++                  "'moves <count> <get> <info> <kind off> <max kind>', 'name <function>', "
++                  "'heap <table> <slots> <init> <row bytes>' or 'linear <address>'";
+             return false;
+         }
+         auto u = [&](size_t i) { return (u32)n[i]; };
+@@ -1751,6 +1788,7 @@ bool parse_line(const std::string &line, std::string &err) {
+         if (k == "moves") p.moves_n = u(0) & ~1u, p.move_get = u(1) & ~1u, p.move_info = u(2) & ~1u, p.kind_off = u(3), p.kind_max = (int)n[4];
+         if (k == "name") p.name = u(0) & ~1u;
+         if (k == "met") p.met = u(0) & ~1u, p.met_from = u(1), p.met_most = std::min(u(2), 16u);
++        if (k == "linear") p.linear = u(0);
+         if (k == "heap") p.heap_table = u(0), p.heap_slots = std::min(u(1), 256u), p.heap_init = u(2) & ~1u, p.row_bytes = u(3);
+         p.cheat = label;
+         partner_lines.insert(k);
+@@ -1884,13 +1922,20 @@ bool parse_line(const std::string &line, std::string &err) {
+                 n = i;
+                 break;
+             }
++        float turn = NAN;
++        if (n == 9 && t[7] == "turn") {
++            turn = (float)(atof(t[8].c_str()) * 3.14159265358979 / 180);
++            t.erase(t.begin() + 7, t.begin() + 9);
++            n = 7;
++        }
+         if (n != 5 && n != 6 && n != 7) {
+-            err = "expected 'uinode <layout file> <node> <x> <y> [<scale> [<height scale>]] [when <condition>]'";
++            err = "expected 'uinode <layout file> <node> <x> <y> [<scale> [<height scale> [turn <degrees>]]] [when <condition>]'";
+             return false;
+         }
+         UiNode u{t[1], t[2], (float)atof(t[3].c_str()), (float)atof(t[4].c_str()), n >= 6 ? (float)atof(t[5].c_str()) : 0.0f};
+         split_tag(t[1], u.file, u.tag);
+         if (n == 7) u.scale_y = (float)atof(t[6].c_str());
++        u.turn = turn;
+         if (n < t.size() && (u.cond = when(t, n, err)) < 0) return false;
+         ui_nodes.push_back(u);
+         return true;
+@@ -1943,6 +1988,11 @@ bool parse_line(const std::string &line, std::string &err) {
+         if (tap_files.empty()) err = "expected 'uitap <layout file>...'";
+         return err.empty();
+     }
++    if (d == "uianswer") {  // the questions' answers
++        answer_files.assign(t.begin() + 1, t.end());
++        if (answer_files.empty()) err = "expected 'uianswer <layout file>...'";
++        return err.empty();
++    }
+     if (d == "uitouch") {  // the buttons' touch handlers
+         for (size_t i = 1; i < t.size(); i++) {
+             s64 v;
+@@ -1961,6 +2011,32 @@ bool parse_line(const std::string &line, std::string &err) {
+         if (t.size() < 2 || round_fns.size() != t.size() - 1) err = "expected 'uiround <function>...'", round_fns.clear();
+         return err.empty();
+     }
++    if (d == "uirows") {  // a list of a "uitop" layout that shows more rows
++        const int rows = t.size() == 4 || t.size() == 5 ? atoi(t[3].c_str()) : 0, cols = t.size() == 5 ? atoi(t[4].c_str()) : 1;
++        if (rows < 1 || rows > 32 || cols < 1 || cols > 32) {
++            err = "expected 'uirows <layout file> <node> <rows> [<columns>]'";
++            return false;
++        }
++        UiNode n{"", t[2], 0, 0, 0};
++        split_tag(t[1], n.file, n.tag);
++        n.rows = rows;
++        if (t.size() == 5) n.x = (float)cols;
++        ui_nodes.push_back(n);
++        return true;
++    }
++    if (d == "uidepth") {  // 3D models of a "uitop" layout that are resized as a whole
++        if (t.size() < 3) {
++            err = "expected 'uidepth <layout file> <node>...'";
++            return false;
++        }
++        for (size_t i = 2; i < t.size(); i++) {
++            UiNode n{"", t[i], 0, 0, 0};
++            split_tag(t[1], n.file, n.tag);
++            n.depth = true;
++            ui_nodes.push_back(n);
++        }
++        return true;
++    }
+     if (d == "uihide") {  // a node of a "uitop" layout that is never drawn (the rest of the layout is)
+         if (t.size() < 3) {
+             err = "expected 'uihide <layout file> <node>...'";
+@@ -2006,19 +2082,25 @@ bool parse_line(const std::string &line, std::string &err) {
+             err = "expected 'uiwide <layout file> <node> left|right|middle'";
+             return false;
+         }
+-        ui_wides.push_back({t[1], t[2], side});
++        const size_t cut = t[2].find('/');  // ("<above>/<node>")
++        if (cut != std::string::npos && (!cut || cut + 1 == t[2].size() || t[2].find('/', cut + 1) != std::string::npos)) {
++            err = "expected '<above>/<node>'";
++            return false;
++        }
++        ui_wides.push_back({t[1], cut == std::string::npos ? t[2] : t[2].substr(cut + 1), cut == std::string::npos ? "" : t[2].substr(0, cut), side});
+         return true;
+     }
+     if (d == "uipatch") {
+-        s64 fn, names, index, off, value;
++        s64 fn, names, index, off, value = 0;
++        const std::string use = t.size() == 7 && t[6].rfind("file:", 0) == 0 ? t[6].substr(5) : "";
+         if (t.size() != 7 || !num(t[1], fn) || !num(t[2], names) || !num(t[3], index) || !num(t[5], off) ||
+-            !num(t[6], value) || off < 0 || off > 0x1000 || names < 0 || names > 0x10000 || index < 0 || index > 0x1000) {
++            (use.empty() && !num(t[6], value)) || off < 0 || off > 0x1000 || names < 0 || names > 0x10000 || index < 0 || index > 0x1000) {
+             err = "expected 'uipatch <function> <names> <index> <object> <offset> <value>'";
+             return false;
+         }
+         std::string object = t[4], file;
+         if (const size_t at = object.find('@'); at != std::string::npos) file = object.substr(at + 1), object.resize(at);
+-        ui_patches.push_back({(u32)fn & ~1u, (u32)names, (u32)index, object, file, (u32)off, (u32)value});
++        ui_patches.push_back({(u32)fn & ~1u, (u32)names, (u32)index, object, file, (u32)off, (u32)value, use});
+         return true;
+     }
+     if (d == "language") {
+@@ -2272,6 +2354,13 @@ bool parse_line(const std::string &line, std::string &err) {
+         pip_list.push_back(m);
+         return true;
+     }
++    if (d == "minimap" && t.size() >= 2 && (t[1] == "soon" || t[1] == "late")) {
++        if (t.size() < 4 || t[2] != "when") {
++            err = "expected 'minimap soon|late when <condition>'";
++            return false;
++        }
++        return ((t[1] == "soon" ? mini_soon : mini_late) = when(t, 2, err)) != -2;
++    }
+     if (d == "minimap") {
+         s64 x, y, r;
+         if (t.size() < 4 || !num(t[1], x) || !num(t[2], y) || !num(t[3], r) || r <= 0) {
+@@ -2957,8 +3046,14 @@ static void wide_classify(u32 root, float units) {
+         e.sx = par < 0 ? f[4] : ns[par].sx * f[4];
+         e.y = par < 0 ? f[1] : ns[par].y + f[1] * ns[par].sy;
+         e.sy = par < 0 ? f[5] : ns[par].sy * f[5];
+-        for (const UiWide *u : rules)
+-            if (!strncmp((const char *)(g_mem + n + 0x18), u->node.c_str(), u->node.size() + 1)) e.forced = (s8)u->side;
++        auto named = [](u32 at, const std::string &name) { return !strncmp((const char *)(g_mem + at + 0x18), name.c_str(), name.size() + 1); };
++        for (const UiWide *u : rules) {
++            if (!named(n, u->node)) continue;
++            int above = par;
++            if (!u->under.empty())
++                while (above >= 0 && !named(ns[above].at, u->under)) above = ns[above].parent;
++            if (u->under.empty() || above >= 0) e.forced = (s8)u->side;
++        }
+         if (const auto t = wide_tags.find(n); t != wide_tags.end() && t->second.parent == ui_parent(n)) e.was = t->second.side;
+         else if (t != wide_tags.end()) wide_tags.erase(t);  // (another node where a freed one was)
+         // (by class: Picture 0x..4b4 / 5e4, Window 680, bars 9d4 / bd0 / c6c / dc4 by their sizes; Text 178 by its box
+@@ -3183,11 +3278,13 @@ static void wide_note(u32 root, const std::string &file) {
+ // clip rectangle of the button's own (+0x194, the whole screen unless the game narrows it). The screens share those
+ // numbers, so each button is given only the touches of its own screen: the clip is shut for the others.
+ static std::atomic<bool> touch_from_top;
+-struct TopButton { float x0, y0, x1, y1; u32 frame; };
++struct TopButton { float x0, y0, x1, y1; u32 frame; bool answer; u8 state; };  // (state: the button's own, +0xac)
+ static std::mutex top_buttons_m;
+ static std::unordered_map<u32, TopButton> top_buttons;  // the moved buttons that would take a click, by node
+ static std::atomic<u32> touch_frame;                    // (the profile's frame count, for the game thread)
+ static std::unordered_map<u32, u32> tap_roots;          // the "uitap" layouts' roots and vtables (top_buttons_m)
++static std::unordered_map<u32, u32> answer_roots;       // those layouts' roots and vtables (top_buttons_m)
++static struct { u32 node = 0, vt = 0, frame = 0; } answer;  // the answer clicked while the cursor was elsewhere (top_buttons_m)
+ static u32 tap_frame;                                   // when a button of one last took touches (top_buttons_m)
+ 
+ static float rf(u32 a) {
+@@ -3226,7 +3323,11 @@ void ui_touch_hook(CPU *c) {
+             if (g_mem[node + 0x1a4] & 2) ox = -(ox + w), oy = -(oy + h);  // (mirrored)
+             const float x = rf(node + 0x174) + ox * sx, y = rf(node + 0x178) + oy * sy;
+             top_buttons[node] = {std::max(x, own[0]), std::max(y, own[1]), std::min(x + w * sx, own[0] + own[2]),
+-                                 std::min(y + h * sy, own[1] + own[3]), touch_frame.load()};
++                                 std::min(y + h * sy, own[1] + own[3]), touch_frame.load(), false, g_mem[node + 0xac]};
++            if (!answer_roots.empty()) {
++                const auto it = answer_roots.find(n);
++                top_buttons[node].answer = it != answer_roots.end() && it->second == r32(n);
++            }
+         } else {
+             top_buttons.erase(node);
+         }
+@@ -3326,6 +3427,11 @@ void ui_top_hook(CPU *c) {
+     // a loaded layout's root followed: "hide when", and the "uitop<n>" value
+     auto follow = [&](u32 root, const UiTop &r) {
+         if (!root || !kernel::guest_readable(root, 0x1a8)) return;
++        u32 back = ui_find_node(root, "Part_button_back01");
++        if (!back) back = ui_find_node(root, "button_back01");
++        if (back) back = ui_find_node(back, "Button_0");  // (what the game takes away; the part around it stays)
++        if (back)  // (its picture, which goes with it, and is what fades in as a page opens)
++            if (const u32 pic = ui_find_node(back, "Picture_button_back01_normal02")) back = pic;
+         DeferLog dl;
+         std::lock_guard<std::mutex> lock(ui_top_roots_m);
+         // (a new layout where an old one was: the old one's entries go, so none of them acts on the new one)
+@@ -3334,6 +3440,7 @@ void ui_top_hook(CPU *c) {
+         forget_texts(ui_top_roots, dl);  // (before the new one is followed: nothing noted under this root is its)
+         ui_top_roots.push_back({root, r32(root), (size_t)(&r - ui_tops.data())});
+         ui_top_roots.back().heap = heap_live(root);
++        if (back) ui_top_roots.back().back = back, ui_top_roots.back().back_vt = r32(back);
+         if (!ui_top_roots.back().heap) dl.add("[profile] uitop: %s at %08x is not in a heap block (followed by its vtable alone)\n", r.file.c_str(), root);
+         hook_root_dtor(root, dl);
+         if (r.hide >= 0) hook_root_show(root, dl);
+@@ -3392,6 +3499,11 @@ void ui_top_hook(CPU *c) {
+         inside = false;
+         built(layout);
+         const u32 root = kernel::guest_readable(layout + 0x1c, 4) ? r32(layout + 0x1c) : 0;
++        if (root && !answer_files.empty() && std::find(answer_files.begin(), answer_files.end(), file) != answer_files.end()) {
++            std::lock_guard<std::mutex> lock(top_buttons_m);
++            if (answer_roots.size() > 256) answer_roots.clear();  // (roots long gone)
++            answer_roots[root] = r32(root);
++        }
+         const u32 sp = c->r[13], vec = sp - 0x20;
+         auto call = [&](u32 at, u32 slot, float a, float b) {
+             memcpy(g_mem + vec, &a, 4);
+@@ -3408,8 +3520,8 @@ void ui_top_hook(CPU *c) {
+                 if (!n || !kernel::guest_readable(n, 0x1a8)) continue;
+                 float f[6];
+                 memcpy(f, g_mem + n + 0x68, 16), memcpy(f + 4, g_mem + n + 0x78, 8);
+-                LOG("[uitree] %*s%.40s at %g,%g size %g,%g scale %g vt %08x\n", depth * 2, "", (const char *)(g_mem + n + 0x18), f[0],
+-                    f[1], f[2], f[3], f[4], r32(n));
++                LOG("[uitree] %*s%.40s at %g,%g size %g,%g scale %g vt %08x node %08x\n", depth * 2, "", (const char *)(g_mem + n + 0x18), f[0],
++                    f[1], f[2], f[3], f[4], r32(n), n);
+                 if (const u32 next = r32(n + 0xc); next && n != root) todo.push_back({next - 4, depth});
+                 if (const u32 child = r32(n + 8)) todo.push_back({child - 4, depth + 1});
+             }
+@@ -3428,6 +3540,32 @@ void ui_top_hook(CPU *c) {
+                 LOG("[profile] uinode: no %s in %s\n", n->node.c_str(), n->file.c_str());
+                 continue;
+             }
++            if (n->rows) {  // (read as the page fills its list)
++                if (kernel::guest_readable(at + 0x408, 4)) {
++                    LOG("[profile] uirows: %s showed %u rows, now %d\n", n->node.c_str(), r32(at + 0x408), n->rows);
++                    float h;  // (its height with them: the rows are centred in it, the scroll bar is as long)
++                    memcpy(&h, g_mem + at + 0x74, 4);
++                    if (const u32 was = r32(at + 0x408)) h = h * n->rows / was;
++                    memcpy(g_mem + at + 0x74, &h, 4);
++                    w32(at + 0x408, n->rows);
++                    if (n->rows == 1) search::one_row_lists();
++                    if (const u32 was = r32(at + 0x404); n->x > 0 && was) {
++                        float w;
++                        memcpy(&w, g_mem + at + 0x70, 4);
++                        w = w * n->x / was;
++                        memcpy(g_mem + at + 0x70, &w, 4);
++                        w32(at + 0x404, (u32)n->x);
++                    }
++                }
++                continue;
++            }
++            if (n->depth) {  // (the bit that has the node's scale reach the model's depth too)
++                if (kernel::guest_readable(at + 0x2bc, 4)) {
++                    LOG("[profile] uidepth: %s had %08x\n", n->node.c_str(), r32(at + 0x2bc));
++                    w32(at + 0x2bc, r32(at + 0x2bc) | 0x40);
++                }
++                continue;
++            }
+             if (n->hide) {
+                 // (its own visibility, virtual 0x38 as for a root, set to false: it and its children are not drawn;
+                 // every node of that name)
+@@ -3443,7 +3581,8 @@ void ui_top_hook(CPU *c) {
+             memcpy(&ox, g_mem + at + 0x68, 4), memcpy(&oy, g_mem + at + 0x6c, 4), memcpy(&os, g_mem + at + 0x78, 4);
+             unround_note(at);
+             call(at, 0x44, n->x, n->y);
+-            if (n->scale > 0) call(at, 0x4c, n->scale, n->scale_y > 0 ? n->scale_y : n->scale);
++            if (n->scale != 0) call(at, 0x4c, n->scale, n->scale_y != 0 ? n->scale_y : n->scale);
++            if (!std::isnan(n->turn)) memcpy(g_mem + at + 0x88, &n->turn, 4);
+             LOG("[profile] uinode: %s (was at %g,%g, %g) placed at %g,%g\n", n->node.c_str(), ox, oy, os, n->x, n->y);
+         }
+         for (const UiNode *n : nodes) {  // "uinode ... when": where the node is now is kept, to go back to
+@@ -3453,11 +3592,11 @@ void ui_top_hook(CPU *c) {
+                 LOG("[profile] uinode: no %s in %s\n", n->node.c_str(), n->file.c_str());
+                 continue;
+             }
+-            UiLive l{root, r32(root), at, 0, 0, 0, 0, n, r.keep};
++            UiLive l{root, r32(root), at, 0, 0, 0, 0, 0, n, r.keep};
+             l.heap = heap_live(root), l.at_heap = heap_live(at);
+             unround_note(at);
+             memcpy(&l.x, g_mem + at + 0x68, 4), memcpy(&l.y, g_mem + at + 0x6c, 4);
+-            memcpy(&l.sx, g_mem + at + 0x78, 4), memcpy(&l.sy, g_mem + at + 0x7c, 4);
++            memcpy(&l.sx, g_mem + at + 0x78, 4), memcpy(&l.sy, g_mem + at + 0x7c, 4), memcpy(&l.turn, g_mem + at + 0x88, 4);
+             {
+                 std::lock_guard<std::mutex> lock(ui_top_roots_m);
+                 ui_live.push_back(l);
+@@ -3563,20 +3702,27 @@ void ui_patch_hook(CPU *c) {
+         if (i >= 0x400 || !ok(layout + r.names + i * 4, 4)) continue;
+         const u32 name = r32(layout + r.names + i * 4);
+         if (!ok(name, (u32)r.object.size() + 1) || memcmp(g_mem + name, r.object.c_str(), r.object.size() + 1)) continue;
+-        if (!r.file.empty()) {  // only in a layout that uses that file: its table of file names, before the names
+-            bool found = false;
+-            for (u32 a = layout + 0x30; a < layout + r.names && !found && ok(a, 4); a += 4) {
++        // (the layout's table of file names, before the names: the number of the first that contains a text, or -1)
++        auto file_no = [&](const std::string &text) {
++            for (u32 a = layout + 0x30; a < layout + r.names && ok(a, 4); a += 4) {
+                 const u32 f = r32(a);
+                 if (!f) break;
+                 if (!ok(f, 1)) continue;
+                 const char *str = (const char *)(g_mem + f);
+-                found = strnlen(str, 256) < 256 && strstr(str, r.file.c_str());
++                if (strnlen(str, 256) < 256 && strstr(str, text.c_str())) return (int)(a - layout - 0x30) / 4;
+             }
+-            if (!found) continue;
++            return -1;
++        };
++        if (!r.file.empty() && file_no(r.file) < 0) continue;  // only in a layout that uses that file
++        u32 value = r.value;
++        if (!r.use.empty()) {
++            const int n = file_no(r.use);
++            if (n < 0) continue;
++            value = (u32)n;
+         }
+         static int logged;
+-        if (logged++ < 16) LOG("[profile] uipatch: %s at %08x (+%x: %08x -> %08x)\n", r.object.c_str(), obj, r.off, r32(obj + r.off), r.value);
+-        memcpy(g_mem + obj + r.off, &r.value, 4);
++        if (logged++ < 16) LOG("[profile] uipatch: %s at %08x (+%x: %08x -> %08x)\n", r.object.c_str(), obj, r.off, r32(obj + r.off), value);
++        memcpy(g_mem + obj + r.off, &value, 4);
+     }
+ }
+ 
+@@ -3831,6 +3977,18 @@ bool load() {
+             if (ch.on) LOG("[profile] cheat \"%s\" is on (remembered)\n", ch.label.c_str());
+         }
+     }
++    anchor_rules.assign(image_rules.size(), {});
++    anchors.assign(image_rules.size(), -1.0f);
++    for (size_t i = 0; i < image_rules.size(); i++) {
++        const Image &im = image_rules[i];
++        if (im.bottom || im.cond < 0 || !im.path.ends_with("/back_label.png")) continue;
++        for (const Term &t : conds[im.cond].terms) {
++            const Value &v = values[t.value];
++            if (v.type != 'r' || t.op != "==" || t.n != 1) continue;
++            for (size_t r = 0; r < ui_tops.size(); r++)  // (by number, or by file: any rule of it)
++                if (v.flag == "uitop" + std::to_string(r) || v.flag == "uitop:" + ui_tops[r].file) anchor_rules[i].push_back(r);
++        }
++    }
+     is_loaded = true;
+     if (classic_on) LOG("[profile] Classic 3DS layout: %d one-screen rules left out\n", classic_left_out);
+     LOG("[profile] %s: %zu values, %zu focus rules, %s, %zu icons, %zu buttons\n", path.c_str(), values.size(),
+@@ -3855,6 +4013,7 @@ void log_guard_stats() {
+         followed_n.load(std::memory_order_relaxed), (unsigned long long)guard_over.load(std::memory_order_relaxed), kFollowedMax);
+ }
+ const std::vector<Image> &images() { return image_rules; }
++float image_anchor(size_t i) { return i < anchors.size() ? anchors[i] : -1; }
+ bool has_focus_rules() { return !focus_rules.empty(); }
+ void set_classic(bool on) { classic_on = on; }
+ bool classic() { return classic_on; }
+@@ -3913,6 +4072,7 @@ void ui_top_show(u32 root, bool show, bool root_own = true) {
+ static void apply_msgwords() {
+     static u32 tick;
+     if (msgword_rules.empty() || tick++ % 30) return;
++    static std::map<std::pair<u32, u32>, std::pair<u32, size_t>> room_left;  // file, message -> the room its shorter words left
+     for (const MsgWordRule &r : msgword_rules) {
+         const Value &v = values[r.value];
+         if (!v.ok || (u32)v.v != 0x47534D6A || !kernel::guest_readable(v.at, 0x18)) continue;  // "jMSG"
+@@ -3935,9 +4095,27 @@ static void apply_msgwords() {
+             if (len >= room) continue;  // (no end: not a text)
+             u16 *at = std::search(text, text + len, r.from.begin(), r.from.end());
+             if (at == text + len) continue;
++            if (r.to.size() > r.from.size()) {  // (longer: written elsewhere, and the table made to point there)
++                if (len != r.from.size()) continue;
++                for (auto &[key, left] : room_left) {
++                    if (key.first != v.at || left.second < r.to.size() + 1) continue;
++                    u16 *free = (u16 *)(g_mem + left.first);
++                    if (std::any_of(free, free + left.second, [](u16 u) { return u != 0; })) continue;  // (loaded anew)
++                    std::copy(r.to.begin(), r.to.end(), free);
++                    w32(table + lo * 8 + 4, left.first - table);
++                    left.first += (u32)(r.to.size() + 1) * 2;
++                    left.second -= r.to.size() + 1;
++                    static int logged;
++                    if (logged++ < 32) LOG("[profile] msgword: message %08x reworded, longer\n", id);
++                    break;
++                }
++                continue;
++            }
+             std::copy(r.to.begin(), r.to.end(), at);
+             u16 *rest = std::copy(at + r.from.size(), text + len, at + r.to.size());
+             std::fill(rest, text + len, (u16)0);
++            if (text + len - rest > 1)  // (one 0 ends the message)
++                room_left[{v.at, id}] = {(u32)((u8 *)(rest + 1) - g_mem), (size_t)(text + len - rest - 1)};
+             static int logged;
+             if (logged++ < 32) LOG("[profile] msgword: message %08x reworded\n", id);
+         }
+@@ -3991,13 +4169,25 @@ void update() {
+     runtime_flags["errapplet"] = error_applet > 30;
+     if (!ui_tops.empty()) {  // "uitop ... hide when", and the value "runtime uitop<n>": 1 while rule n's layout is drawn
+         std::vector<s64> shown(ui_tops.size(), 0);
++        static std::vector<float> backs;  // (per rule: its layout's Back button, -1: none)
++        backs.assign(ui_tops.size(), -1.0f);
+         {
+             ReadScope rs;
+             UpdateLock lock;
+             for (const UiTopRoot &u : ui_top_roots)
+                 if (readable(u.root, 0x1a8) && r32(u.root) == u.vt && (!u.heap || heap_live(u.root)) &&
+-                    (g_mem[u.root + 0x1a4] & 1))
++                    (g_mem[u.root + 0x1a4] & 1)) {
+                     shown[u.rule] = 1;
++                    if (u.back && readable(u.back, 0x1a8) && r32(u.back) == u.back_vt)
++                        backs[u.rule] = std::max(backs[u.rule], g_mem[u.back + 0x170] & g_mem[u.back + 0x1a4] & 1 ? std::clamp(rf(u.back + 0x18c), 0.0f, 1.0f) : 0.0f);
++                }
++        }
++        for (size_t i = 0; i < anchors.size(); i++) {
++            float a = anchor_rules[i].empty() ? -1 : 0;  // (0 with none of the layouts there: the condition follows in the next frame)
++            for (const size_t r : anchor_rules[i])
++                if (shown[r] && a >= 0) a = backs[r] < 0 ? -1 : std::max(a, backs[r]);
++            if (a != anchors[i] && trace_every > 0) LOG("[profile] image %zu: Back button %g\n", i, a);
++            anchors[i] = a;
+         }
+         for (size_t i = 0; i < ui_tops.size(); i++) {
+             s64 &v = runtime_flags["uitop" + std::to_string(i)];
+@@ -4061,7 +4251,7 @@ void update() {
+         // (in a "keep" layout the game moves its own nodes, as in a slide-in: the node is put back once when no rule
+         // holds any more, then left to the game)
+         static std::set<u32> moved;
+-        std::map<u32, std::array<float, 4>> want;
++        std::map<u32, std::array<float, 5>> want;
+         std::set<u32> held, keep_nodes;
+         for (size_t i = 0; i < ui_live.size();) {
+             const UiLive &l = ui_live[i];
+@@ -4073,13 +4263,16 @@ void update() {
+                 ui_live.erase(ui_live.begin() + i);  // (gone with its layout)
+                 continue;
+             }
+-            auto w = want.try_emplace(l.at, std::array<float, 4>{l.x, l.y, l.sx, l.sy}).first;
++            auto w = want.try_emplace(l.at, std::array<float, 5>{l.x, l.y, l.sx, l.sy, NAN}).first;
+             if (l.keep) keep_nodes.insert(l.at);
+             if (cond(l.rule->cond)) {
+                 held.insert(l.at);
+                 w->second[0] = l.rule->x, w->second[1] = l.rule->y;
+-                if (l.rule->scale > 0) w->second[2] = l.rule->scale, w->second[3] = l.rule->scale_y > 0 ? l.rule->scale_y : l.rule->scale;
++                if (l.rule->scale != 0) w->second[2] = l.rule->scale, w->second[3] = l.rule->scale_y != 0 ? l.rule->scale_y : l.rule->scale;
++                if (!std::isnan(l.rule->turn)) w->second[4] = l.rule->turn;
+             }
++            // (only a node some rule turns: the game turns others itself, frame by frame)
++            if (!std::isnan(l.rule->turn) && std::isnan(w->second[4])) w->second[4] = l.turn;
+             i++;
+         }
+         if (ui_live.size() != lives) roots_changed();  // (the hooks no longer stop for those roots)
+@@ -4089,8 +4282,9 @@ void update() {
+             } else if (keep_nodes.count(at)) {
+                 moved.insert(at);
+             }
+-            static const int offs[4] = {0x68, 0x6c, 0x78, 0x7c};
+-            for (int k = 0; k < 4; k++) {
++            static const int offs[5] = {0x68, 0x6c, 0x78, 0x7c, 0x88};  // (0x88: turned, in radians, about the screen's own axis)
++            for (int k = 0; k < 5; k++) {
++                if (std::isnan(v[k])) continue;
+                 u32 u;
+                 memcpy(&u, &v[k], 4);
+                 if (r32(at + offs[k]) != u) w32(at + offs[k], u);
+@@ -4180,6 +4374,23 @@ void update() {
+         r.held = r.cond < 0 || conds[r.cond].state ? r.held + 1 : 0;
+         if (f == FOCUS_NONE && r.held > r.after) f = r.f;
+     }
++    // (between a talk and the battle it leads to the game has its map up for some 30 VBlanks, the last ones with the white
++    // tunnel on the top screen already: it comes back only once it has been there for three quarters of a second; at once
++    // after a menu, which leads to no battle: "minimap soon")
++    static int mini_held, soon_ago = 1000;
++    static bool late_seen;
++    if (mini_soon != -2 && cond(mini_soon)) soon_ago = 0;
++    else if (mini_held == 0 && soon_ago < 1000) soon_ago++;
++    if (mini_late != -2 && cond(mini_late)) late_seen = true;
++    const bool was_now = mini_now;
++    // (its rule reads the picture: one that misses for a game picture must not cost the wait again: a gap of up to 3
++    // VBlanks is bridged with the map's last picture)
++    if (mini_i >= 0 && f != FOCUS_TOP) mini_held++, mini_gap = 0;
++    else if (was_now && mini_gap < 3) mini_gap++;
++    else mini_held = mini_gap = 0;
++    mini_now = mini_held > (was_now ? 0 : soon_ago <= 60 && !late_seen ? 10 : 45);  // (once back it stays)
++    if (mini_now && !was_now && trace_every > 0) LOG("[profile] minimap back %d VBlanks after its rule; \"soon\" held %d before that%s\n", mini_held, soon_ago, late_seen ? ", \"late\" too" : "");
++    if (mini_now) soon_ago = 1000, late_seen = false;
+     static int want_f = -1, want_pip = -2, want_mini = -2, want_held = 0;
+     if (f != want_f || pip_i != want_pip || mini_i != want_mini) want_f = f, want_pip = pip_i, want_mini = mini_i, want_held = 0;
+     // ...except when the bottom screen has gone blank and the new layout drops it: holding would show a black box
+@@ -4244,12 +4455,39 @@ bool top_button_at(float x, float y) {
+     return hit;
+ }
+ 
++void answer_pressed(float x, float y) {
++    std::lock_guard<std::mutex> lock(top_buttons_m);
++    const u32 now = touch_frame.load();
++    answer.node = 0;
++    for (const auto &[node, b] : top_buttons)
++        if (b.answer && b.state == 0 && now - b.frame <= 12 && x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1)
++            answer = {node, r32(node), now};
++}
++bool answer_again() {
++    std::lock_guard<std::mutex> lock(top_buttons_m);
++    if (!answer.node) return false;
++    const u32 now = touch_frame.load();
++    const auto it = top_buttons.find(answer.node);
++    if (now - answer.frame > 90 || it == top_buttons.end() || now - it->second.frame > 12 || r32(answer.node) != answer.vt) {
++        answer.node = 0;  // (gone, or it never took the cursor)
++        return false;
++    }
++    if (it->second.state != 2)  // (0: the cursor is elsewhere, 2: on it)
++        return false;
++    answer.node = 0;
++    return true;
++}
++
+ bool tap_page() {
+     std::lock_guard<std::mutex> lock(top_buttons_m);
+     return tap_frame && touch_frame.load() - tap_frame <= 4;  // (its handler runs once a game frame)
+ }
+ 
+ void set_runtime(const std::string &flag, s64 v) { runtime_flags[flag] = v; }
++s64 runtime(const std::string &flag) {
++    const auto i = runtime_flags.find(flag);
++    return i == runtime_flags.end() ? 0 : i->second;
++}
+ void applet_closed(bool error) { error_applet = error ? 1 : 0; }
+ float set_wide(float units) { return wide_hooked ? units : 0; }
+ // (the frontend's pieces and pictures go with the picture shown, which can still be one drawn before the setting or
+@@ -4292,6 +4530,8 @@ const std::vector<Bind> &binds() { return bind_list; }
+ const std::vector<HubEntry> &hub() { return hub_list; }
+ const std::vector<MapArea> &map_areas() { return map_list; }
+ const MapArea &minimap() { return mini_cur; }
++bool minimap_on() { return mini_now; }
++bool minimap_gap() { return mini_gap > 0; }
+ const MapArea &pip() { return pip_cur; }
+ const std::vector<Piece> &pieces() { return piece_list; }
+ bool pieces_on() { return piece_any; }
+diff --git a/runtime/profile.h b/runtime/profile.h
+index f6420ea..dab0b3b 100644
+--- a/runtime/profile.h
++++ b/runtime/profile.h
+@@ -191,6 +191,7 @@ void set_language(const std::string &name);
+ std::string language_code();           // the chosen language: "en", "fr", "de", "it", "es" ("en" for any other)
+ std::string language_romfs_suffix();  // the chosen language's update RomFS suffix ("": romfs_update.bin)
+ void set_runtime(const std::string &flag, s64 v);
++s64 runtime(const std::string &flag);  // (0: not set; the UI thread)
+ // a library applet handed back to the game (any thread; error: the one that shows an error's text): the value
+ // "runtime errapplet"
+ void applet_closed(bool error);
+@@ -198,6 +199,10 @@ void applet_closed(bool error);
+ // moved button that takes clicks is drawn at x, y of the top screen (400x240; beyond the sides in widescreen)
+ void set_touch_from_top(bool top);
+ bool top_button_at(float x, float y);
++// "uianswer": a click that began at x, y of the top screen; true once if that click only moved the cursor to an answer
++// (asked every frame after it was let go): the frontend then clicks there again, which chooses it
++void answer_pressed(float x, float y);
++bool answer_again();
+ bool tap_page();  // "uitap": a bottom-screen page that is tapped anywhere to go on takes touches now
+ // Widescreen: how far (in the top screen's 400 units; 0: not wide) the pieces by its edges are moved outward, so
+ // that they sit by the wider picture's edges ("uiwide"); and how far a piece of the runtime's own that covers lo..hi
+@@ -211,6 +216,8 @@ const std::vector<Bind> &binds();
+ const std::vector<HubEntry> &hub();
+ const std::vector<MapArea> &map_areas();
+ const MapArea &minimap();
++bool minimap_on();  // its rule holds right now (the layout follows a few frames later)
++bool minimap_gap();  // on, but its rule has just missed: the bottom screen may show something else already
+ const MapArea &pip();  // "pip" in force (x: percent of the height, y: corner as the pip_corner setting; w 0: none)
+ const std::vector<Piece> &pieces();  // (on: drawn this frame)
+ // "image": a picture of the profile's own (a PNG next to profile.txt) drawn over the top screen
+@@ -224,6 +231,7 @@ struct Image {
+     char key = 0;          // it shows the key with this US letter (another layout's letter there: another picture)
+ };
+ const std::vector<Image> &images();
++float image_anchor(size_t i);  // the word beside a Back button: how visible that button is (0 to 1; -1: not known, or no such picture)
+ u32 autopress_buttons();               // "autopress": the 3DS buttons pressed for the player this frame
+ u32 rstick_buttons(float x);            // "rstick": the 3DS buttons the right stick at x (-1..1) holds
+ bool pieces_on();                    // any of them is
+@@ -264,6 +272,7 @@ struct Partners {
+     u32 name = 0;                         // name(character): its UTF-16 name (0: none)
+     u32 heap_table = 0, heap_slots = 0;   // the game's table of its heaps (heap_slots words; 0: no overflow heap)
+     u32 met = 0, met_from = 0, met_most = 0;  // met([met_from], 0, a list to fill, met_most entries at most) -> how many other players brought
++    u32 linear = 0;                       // where the game keeps its graphics memory's address and size (0: not told)
+     u32 heap_init = 0, row_bytes = 0;     // init(heap, memory, size, name) makes one; a partner page row's bytes
+ };
+ const Partners &partners();
+diff --git a/runtime/rt.h b/runtime/rt.h
+index 9c19ee7..39ab40a 100644
+--- a/runtime/rt.h
++++ b/runtime/rt.h
+@@ -85,4 +85,5 @@ constexpr u32 EXIT_MAGIC = 0xFFFF0000u;
+ // games/<title id>/dispatched.txt lists (tools/recomp/gen.py --dispatched).
+ void rt_add_dispatch_hook(u32 addr, void (*hook)(CPU *c));
+ bool rt_try_add_dispatch_hook(u32 addr, void (*hook)(CPU *c));  // false (and nothing added) once all are taken
++int rt_dispatch_hooks(int *room);  // how many are in use, and how many there can be
+ u32 rt_guest_call(CPU *c, u32 fn, u32 a0 = 0, u32 a1 = 0, u32 a2 = 0, u32 a3 = 0);  // fn's r0
+diff --git a/runtime/search.cpp b/runtime/search.cpp
+index 5ee9e99..91b7bc2 100644
+--- a/runtime/search.cpp
++++ b/runtime/search.cpp
+@@ -36,11 +36,14 @@ namespace {
+ constexpr u32 kFilter = 0x0ff5ea60;  // (no code there: the lent callback, hooked)
+ 
+ namespace list {
+-constexpr u32 kManager = 0x14, kCall = 0x70c;
++constexpr u32 kShape = 0xc, kManager = 0x14, kPane = 0x18, kCall = 0x70c;  // (kShape 0: one row; others two)
++constexpr u32 kPaneRows = 0x408;
+ }
+ namespace page {
+ constexpr u32 kState = 0x2c, kShown = 2, kList = 0x6d4, kAgain = 0xe14;
+ }
++GameAddr kNoOpBefore{0x3802e4};  // Character Registration's table names the update one instruction (a nop) early: it ran past the hook
++GameAddr kOrders{0x6fe430};  // the Sort window's twelve orders: {f(list, indices), 0}
+ GameAddr kCharacterList{0x6dc6f0};  // that page's kind (its functions' table)
+ constexpr u32 kAll = 0x440, kSystem = 0x44c;  // the list's characters; from there on the hero's (index)
+ // the character manager's tables
+@@ -60,6 +63,7 @@ std::atomic<bool> filled;          // there is a text
+ std::atomic<u64> seen;             // the VBlank a list was last updated in
+ std::atomic<int> found{-1};        // characters the last list held (-1: not known)
+ std::atomic<bool> typing_, pad_, clear_;
++std::atomic<bool> stand_aside_;    // (the page before keeps its list going under a page that has none)
+ std::atomic<bool> beside_;         // the page's heading leaves room beside Sort (the Character List)
+ letterpad::Pad pad;
+ Uint64 began;                      // (the F that opened the field is not its first letter)
+@@ -69,7 +73,7 @@ bool trace() {
+     return t;
+ }
+ 
+-bool up() { return on_ && seen && g_frame - seen < (typing_ ? 90u : 10u); }  // (making the list again can take a moment)
++bool up() { return on_ && !stand_aside_ && seen && g_frame - seen < (typing_ ? 90u : 10u); }  // (making the list again can take a moment)
+ 
+ // ---- letters: small, without accents; UTF-8 in and out for the rest (Japanese)
+ void fold(std::string &o, u32 c) {
+@@ -314,6 +318,12 @@ void page_hook(CPU *c) {
+     if (tend(p + page::kList) && !r32(p + page::kAgain)) w32(p + page::kAgain, 1);
+ }
+ 
++// (a page whose layout was given one row by "uirows": the list is put in order, then shared out in its shape)
++void order_hook(CPU *c) {
++    const u32 l = c->r[0], pane = l ? r32(l + list::kPane) : 0;
++    if (pane && r32(pane + list::kPaneRows) == 1 && r32(l + list::kShape)) w32(l + list::kShape, 0);
++}
++
+ void set(const std::string &s) {
+     std::lock_guard<std::mutex> lk(m);
+     if (text == s) return;
+@@ -359,6 +369,15 @@ void act(letterpad::Act a, const std::string &s) {
+ }  // namespace
+ 
+ bool configured() { return on_; }
++void one_row_lists() {
++    static bool done;
++    if (done) return;
++    done = true;
++    int left = 0, room = 0;  // (asked for in the middle of play: without room nothing ends, the log says so)
++    for (u32 i = 0; i < 12; i++) left += !rt_try_add_dispatch_hook(r32(kOrders + 8 * i), order_hook);  // (called through this table)
++    const int used = rt_dispatch_hooks(&room);
++    LOG("[search] one-row lists: %d of %d hooks in use%s\n", used, room, left ? ", NO ROOM for all of the lists' orders" : "");
++}
+ bool typing() { return typing_; }
+ // the tab's key and button: not where the player gave them to a control of the game (the tab can still be clicked)
+ static bool free_for_tab(bind::Device d, int code) {
+@@ -367,11 +386,13 @@ static bool free_for_tab(bind::Device d, int code) {
+     return true;
+ }
+ bool letters() { return typing_ && pad_; }
++void stand_aside(bool on) { stand_aside_ = on; }
+ 
+ void install(u32 page_update) {
+     if (on_) return;
+     on_ = true;
+     rt_add_dispatch_hook(page_update, page_hook);
++    rt_add_dispatch_hook(kNoOpBefore, page_hook);
+     rt_add_dispatch_hook(kFilter, filter);
+ }
+ 
+@@ -486,7 +507,8 @@ void draw(SDL_Renderer *r, const SDL_FRect &top, const SDL_FRect &bottom) {
+     const float kLeast = beside ? 70 : 56, kMost = beside ? 129 : 150, th = (beside ? 24.5f : 15) * k;
+     const float size = (beside ? 8.2f : 6.8f) * k, ih = (beside ? 15 : 11.5f) * k, gap = (beside ? 5 : 3.5f) * k;
+     static float wide = 0;  // (as wide as the text has to have it)
+-    const float want = s.empty() ? kLeast : std::clamp(letterpad::label_width(r, s, size) / k + (beside ? 58 : 46), kLeast, kMost);
++    const float want = std::clamp(s.empty() ? letterpad::label_width(r, lang::tr("Search"), size) / k + (beside ? 33 : 25)
++                                            : letterpad::label_width(r, s, size) / k + (beside ? 58 : 46), kLeast, kMost);
+     wide = std::clamp(wide + std::clamp(want - wide, -step * 60, step * 60), kLeast, kMost);
+     const float tw = wide * k, tx = ox + (beside ? 306 + profile::wide_shift(312, 400) : 254 + profile::wide_shift(0, 200)) * k - tw;
+     const float ty = beside ? oy - (1 - in) * (th + 4 * k) : oy + 46 * k - in * th;
+diff --git a/runtime/search.h b/runtime/search.h
+index 5b81e42..336e4da 100644
+--- a/runtime/search.h
++++ b/runtime/search.h
+@@ -15,6 +15,8 @@ bool event(const SDL_Event &ev);  // true: used (the game and the runtime's shor
+ bool typing();                    // letters are being typed: the game gets no buttons (the arrows still move its cursor)
+ bool letters();                   // (the on-screen letters are up: the arrows, stick and d-pad are theirs)
+ void update();                    // once a host frame
++void one_row_lists();  // from now on a list of characters whose layout shows one row ("uirows") is filled as one
++void stand_aside(bool on);        // a page without a list is up over the list's: no tab
+ void draw(SDL_Renderer *r, const SDL_FRect &top, const SDL_FRect &bottom);  // the screens as shown, render units
+ // every pad refresh, the buttons on their way to the game: Back empties a kept search first
+ u32 input(u32 buttons);
+diff --git a/runtime/services/hid.cpp b/runtime/services/hid.cpp
+index fc3ba46..99c193d 100644
+--- a/runtime/services/hid.cpp
++++ b/runtime/services/hid.cpp
+@@ -5,6 +5,7 @@
+ #include <vector>
+ #include "../air.h"
+ #include "../company.h"
++#include "../lang.h"
+ #include "../menu.h"
+ #include "../profile.h"
+ #include "../quicksave.h"
+@@ -61,7 +62,7 @@ static void ensure_shm() {
+ // "WATCH <hex address> [<bytes>]" logs every write to that memory from then on (as RECOMP_WATCH), "POKE32 <hex
+ // address> <hex value>" / "POKEF <hex address> <float>" write a word at once, "MOUSEREL <dx> <dy>" moves
+ // the captured mouse (aiming), "MEMDUMPNOW <tag>" and "WINSHOTNOW" snapshot memory or the window at once (while a
+-// queued command holds its input),
++// queued command holds its input), "NOTICE <text>" shows it as a notice along the top,
+ // "DRAG <x>/<y> <x1>/<y1> <frames>" touches and moves (bottom-screen pixels), "PAD <host inputs> <frames>" plays host inputs by position (one-screen play: "PAD zl 6", "PAD rs-up 30"),
+ // "QUICKSAVE" / "QUICKLOAD" are F5 / F9 (runtime/quicksave.h; QUICKLOAD loads the current slot at once, without F9's
+ // second press, and once it restarts the game the script goes on after that line), "KEY <SDL key name>" presses a host key, "TEXT <text>" types on the game's own keyboard (the profile's keys), "WINSHOT" writes the whole window at the next frame (window_<frame>.ppm, as RECOMP_WINSHOT).
+@@ -71,7 +72,8 @@ static void ensure_shm() {
+ // is the default), with up to 4 stack words ([sp], [sp+4], ...) after r0-r3, and logs what it returned. Values are
+ // hex numbers, "buf" (4 KiB of zeroed guest memory kept for the test, for a structure the function takes) and
+ // ("DRAW 0": the game draws nothing any more but a few pictures ahead of each WINSHOT, for long runs without a
+-// graphics card; "DRAW 1": as usual)
++// graphics card; "DRAW 1": as usual. What a game photographs once and keeps is lost with it: Dragon Ball Fusions' faces in the
++// battle's order bar and the player's own icon stay white boxes, in later pictures too. "DRAW 1" before a battle starts)
+ // ("SPEED <percent>", at once: the game's speed from then on, as RECOMP_SPEED)
+ // ("RULE <profile line>", at once: the line added as if it stood last in profile.txt; layout rules reach the layouts
+ // loaded from then on)
+@@ -264,6 +266,11 @@ LiveCmd parse_live(const std::string &line) {
+         c.frames = 1;
+         return c;
+     }
++    if (line.rfind("NOTICE ", 0) == 0) {  // (tests: a notice's look, its English text looked up in the game's language)
++        menu::notice(lang::tr(line.substr(7)), 4000);
++        c.frames = 1;
++        return c;
++    }
+     if (line == "WINSHOT") {  // the whole window at the next frame (window_<frame>.ppm)
+         c.memdump = "@window";
+         c.frames = 1;
+diff --git a/runtime/speedup.cpp b/runtime/speedup.cpp
+index 91d948e..7b2864a 100644
+--- a/runtime/speedup.cpp
++++ b/runtime/speedup.cpp
+@@ -36,6 +36,7 @@ Game g_;
+ bool on_;
+ std::atomic<int> updates_{1}, forced_{0};
+ std::atomic<s64> last_{0};       // when the main loop last updated (host clock, ms)
++std::atomic<u64> extra_{0};      // the updates run in front of the game's own
+ std::atomic<bool> ahead_{false};  // the scene may be run ahead
+ 
+ s64 now_ms() {
+@@ -80,6 +81,7 @@ u32 sleep_, rate_;
+ // One update more in front of the game's own.
+ void ahead(CPU *c, u32 m) {
+     rt_guest_call(c, g_.update, m);
++    extra_++;
+ }
+ void between(CPU *c) {
+     rt_guest_call(c, g_.tail);
+@@ -126,6 +128,7 @@ int updates(int want) {
+     return std::clamp(want, 1, kMost);
+ }
+ void set(int n) { updates_ = n; }
++u64 extra() { return extra_; }
+ void force(int n) { forced_ = n; }
+ void hold(bool (*wanted)(CPU *), u32 sleep, u32 rate) { sleep_ = sleep, rate_ = rate, wanted_ = wanted; }
+ 
+diff --git a/runtime/speedup.h b/runtime/speedup.h
+index 436accc..75cbbb4 100644
+--- a/runtime/speedup.h
++++ b/runtime/speedup.h
+@@ -21,6 +21,7 @@ void install(const Game &g);
+ // must not be run ahead (multiplayer, the opening movie)
+ int updates(int want);
+ void set(int updates);     // from now on (1: as the game has it)
++u64 extra();               // how many updates more than the pictures drawn have run so far (for the log of the pace)
+ void force(int updates);   // tests: whatever fast forward says; 0: back to it
+ 
+ // Leaves the last picture on the screens while "wanted" says so (asked before each update): the game goes on at its
+diff --git a/runtime/steam.cpp b/runtime/steam.cpp
+index 8ad11e8..9cbe26c 100644
+--- a/runtime/steam.cpp
++++ b/runtime/steam.cpp
+@@ -152,6 +152,7 @@ std::string reg_string(HKEY root, const wchar_t *key, const wchar_t *value) {
+ // where Steam may be installed
+ std::vector<std::string> roots() {
+     std::vector<std::string> r;
++    if (const char *d = getenv("RECOMP_STEAM_DIR"); d && *d) return {d};  // (tests: a made-up Steam folder, and no other)
+ #ifdef _WIN32
+     r.push_back(reg_string(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamPath"));
+     r.push_back(reg_string(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Valve\\Steam", L"InstallPath"));
+@@ -174,6 +175,7 @@ std::vector<std::string> roots() {
+ 
+ // Steam holds the library in memory and writes the file again as it goes
+ bool running() {
++    if (getenv("RECOMP_STEAM_DIR")) return false;
+ #ifdef _WIN32
+     const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+     if (snap == INVALID_HANDLE_VALUE) return false;
+diff --git a/runtime/win32/app.manifest b/runtime/win32/app.manifest
+new file mode 100644
+index 0000000..44845b8
+--- /dev/null
++++ b/runtime/win32/app.manifest
+@@ -0,0 +1,9 @@
++<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
++<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
++  <assemblyIdentity type="win32" name="recomp.app" version="1.0.0.0" processorArchitecture="amd64"/>
++  <application xmlns="urn:schemas-microsoft-com:asm.v3">
++    <windowsSettings>
++      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
++    </windowsSettings>
++  </application>
++</assembly>
+diff --git a/runtime/win32/app.rc b/runtime/win32/app.rc
+new file mode 100644
+index 0000000..e0c7d51
+--- /dev/null
++++ b/runtime/win32/app.rc
+@@ -0,0 +1,4 @@
++// The program's manifest: the system's 8-bit calls (fopen, getenv, GetModuleFileNameA ...) speak UTF-8, as the runtime's own
++// strings do. Without it a path with letters outside ASCII (a Windows account "with an accent") comes in the system's code page
++// and std::filesystem, given it as UTF-8, throws. Windows 10 1903 and later; older ones ignore the line.
++1 24 "app.manifest"
+diff --git a/runtime/win32/compat.cpp b/runtime/win32/compat.cpp
+index 653bf2e..9121b51 100644
+--- a/runtime/win32/compat.cpp
++++ b/runtime/win32/compat.cpp
+@@ -85,10 +85,40 @@ int win_reexec(void) {
+ #undef mkdir
+ int win_mkdir(const char *path, int) { return _mkdir(path); }
+ 
+-// The guest address space is 4 GiB plus a guard. Reserve it, then commit it whole: Windows hands
+-// out committed pages zero-filled on first touch, so this costs commit charge, not memory.
++// The guest address space is 4 GiB plus a guard. What the console has memory at (rt.h: code, heap and stack; linear memory,
++// HLE's own, VRAM, DSP, shared pages) is committed at once: Windows hands out committed pages zero-filled on first touch, so
++// that costs commit charge, not memory. The rest is only reserved: 3.6 GiB of commit charge less, which a PC with little
++// memory may not have. An address there is a wrong one of the game's own, and reads as 0 like before: its pages are
++// committed when they are touched.
++constexpr struct { size_t at, len; } kAtOnce[] = {{0, 0x10800000}, {0x14000000, 0x0C000000}};
++constexpr size_t kPiece = 1 << 16;
++static char *late, *late_end;  // the whole of it
++static LONG CALLBACK commit_late(EXCEPTION_POINTERS *x) {
++    const EXCEPTION_RECORD &e = *x->ExceptionRecord;
++    if (e.ExceptionCode != EXCEPTION_ACCESS_VIOLATION || e.NumberParameters < 2 || e.ExceptionInformation[0] > 1) return EXCEPTION_CONTINUE_SEARCH;
++    char *at = (char *)e.ExceptionInformation[1];
++    if (at < late || at >= late_end) return EXCEPTION_CONTINUE_SEARCH;
++    MEMORY_BASIC_INFORMATION m;
++    // (committed already: another thread was first, or it is a page watch.cpp protects)
++    if (!VirtualQuery(at, &m, sizeof m)) return EXCEPTION_CONTINUE_SEARCH;
++    if (m.State == MEM_COMMIT) return m.Protect == PAGE_READWRITE ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
++    char *from = late + (size_t)(at - late) / kPiece * kPiece;
++    const size_t n = (size_t)(late_end - from) < kPiece ? (size_t)(late_end - from) : kPiece;
++    return VirtualAlloc(from, n, MEM_COMMIT, PAGE_READWRITE) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
++}
+ void *mmap(void *, size_t len, int prot, int, int, long long) {
+     DWORD p = (prot & PROT_WRITE) ? PAGE_READWRITE : (prot & PROT_READ) ? PAGE_READONLY : PAGE_NOACCESS;
++    if (len > 0xFFFFFFFFull && p == PAGE_READWRITE && !late) {
++        char *r = (char *)VirtualAlloc(nullptr, len, MEM_RESERVE, p);
++        if (!r) return MAP_FAILED;
++        bool ok = true;
++        for (const auto &k : kAtOnce) ok = ok && VirtualAlloc(r + k.at, k.len, MEM_COMMIT, p);
++        if (ok && AddVectoredExceptionHandler(1, commit_late)) {
++            late_end = r + len, late = r;
++            return r;
++        }
++        VirtualFree(r, 0, MEM_RELEASE);
++    }
+     void *r = VirtualAlloc(nullptr, len, MEM_RESERVE | MEM_COMMIT, p);
+     return r ? r : MAP_FAILED;
+ }

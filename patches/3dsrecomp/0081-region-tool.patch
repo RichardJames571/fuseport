@@ -1,0 +1,435 @@
+tools/region: the profile and the dispatched list moved to another release of the game; the list of each release
+
+diff --git a/games/00040000001aa900/dispatched.txt b/games/00040000001aa900/dispatched.txt
+new file mode 100644
+index 0000000..4d51612
+--- /dev/null
++++ b/games/00040000001aa900/dispatched.txt
+@@ -0,0 +1,50 @@
++# functions whose direct calls go through the dispatcher, so the runtime can hook them
++0x104ff0  # the game start-up, its r1 the locale index (profile rule "language": the chosen text language)
++0x13cc0c
++0x368fdc
++0x36a05c
++0x370e50
++0x3802e8
++0x381398
++0x386ce0
++0x3a61c0  # the Freeform Fusion partner list (r1 a copy, r2 1: read again): profile "partners" (Solo Freeform Fusion)
++0x3a72d8
++0x3ad018
++0x3ad320
++0x3ada5c
++0x3ae860
++0x3cfd34
++0x3cfd94
++0x3eac74
++0x3eaf2c  # a list row filled from an entry (r1): the same (the partner page's rows, called from 0x3d14a8)
++0x3fa738  # the layout object builder ("uipatch", and placing a "uitop" layout's root)
++0x3fd2e4  # the layout loader ("uitop": which screen a layout is loaded for)
++0x3fdd18
++0x3fea9c
++0x3ff2c4
++0x3ff6c0
++0x3fff30
++0x400b68
++0x400fac
++0x401880
++0x409ef8
++0x409fbc
++0x425d88  # a partner built from an entry (r1 = entry + 0x18): the same (the partner page's pick, called from 0x3d11e0)
++0x42c4d4
++0x499828
++0x4dea2c
++0x4deba4
++0x4f08d0
++0x4f6a6c
++0x51ea5c
++0x56ae64
++0x58a3e8  # may this character learn this move (r0 the character, r1 the move): profile "cheat ... returns" (Learn any Special Move); falls through to
++0x58a424  # may this character learn this move (r0 its move list, r1 the level, r2 the move): the same, as the other callers ask it
++0x591f6c  # is this EX Fusion condition met (r1 the condition, r2 the pair): profile "cheat ... returns" (Fuse without requirements)
++0x596e24
++0x591654
++0x5929b4
++0x42eca8
++0x40b510
++0x479208
++0x55e2d0
+diff --git a/games/00040000001aaa00/dispatched.txt b/games/00040000001aaa00/dispatched.txt
+new file mode 100644
+index 0000000..4c654e5
+--- /dev/null
++++ b/games/00040000001aaa00/dispatched.txt
+@@ -0,0 +1,50 @@
++# Made by tools/region/port_profile.py from the profile of 00040000001aa900 for 00040000001aaa00 (EUR): do not edit.
++0x105074
++0x13ce34
++0x36929c
++0x36a31c
++0x371110
++0x3805fc
++0x3816ac
++0x386ff4
++0x3a6520
++0x3a7638
++0x3ad378
++0x3ad680
++0x3addbc
++0x3aebc0
++0x3d00e0
++0x3d0140
++0x3eb254
++0x3eb50c
++0x3fad64
++0x3fd910
++0x3fe344
++0x3ff0c8
++0x3ff8f0
++0x3ffcec
++0x40055c
++0x401194
++0x4015d8
++0x401eac
++0x40a574
++0x40a638
++0x40bb8c
++0x426404
++0x42cc74
++0x42f448
++0x4799a8
++0x499fc8
++0x4df1cc
++0x4df344
++0x4f1070
++0x4f720c
++0x51f1cc
++0x55ea40
++0x56b5d4
++0x58ab58
++0x58ab94
++0x591dc4
++0x5926dc
++0x593124
++0x597594
+diff --git a/games/00040000001aaa00/functions.txt b/games/00040000001aaa00/functions.txt
+new file mode 100644
+index 0000000..e69de29
+diff --git a/tools/region/match.py b/tools/region/match.py
+new file mode 100644
+index 0000000..f47307d
+--- /dev/null
++++ b/tools/region/match.py
+@@ -0,0 +1,177 @@
++"""Finds where one build of a program has the functions and data of another build of it (another region's release).
++
++Both code.bin are read as words with everything that a different link address changes masked out (branch targets, and
++words that hold an address of the program). Runs of masked words found exactly once in both are the same code; they
++are widened word by word, and what is left between two of them is compared as a sequence. Data is never looked for by
++its contents: two places that hold the same code name their data in the same order, so every literal of matched code
++that holds an address votes for "this address here is that address there".
++"""
++import bisect
++import difflib
++import json
++import os
++import struct
++from array import array
++from collections import Counter, defaultdict
++
++BASE = 0x100000
++GRAM = 12
++
++
++class Image:
++    def __init__(self, folder):
++        info = json.load(open(os.path.join(folder, 'info.json')))
++        raw = open(os.path.join(folder, 'code.bin'), 'rb').read()
++        self.w = array('I', raw[:len(raw) & ~3])
++        self.title = info['program_id'].lower()
++        self.text_end = info['text']['addr'] + info['text']['size']
++        self.ro, self.ro_end = info['rodata']['addr'], info['rodata']['addr'] + info['rodata']['size']
++        self.data = info['data']['addr']
++        self.end = info['data']['addr'] + info['data']['size'] + info['bss_size']
++        self.n = len(self.w)
++
++    def is_addr(self, v):
++        return BASE <= v < self.text_end or self.ro <= v < self.ro_end or self.data <= v < self.end
++
++    def word(self, a):
++        return self.w[(a - BASE) >> 2] if BASE <= a < BASE + 4 * self.n and not a & 3 else None
++
++    def masked(self):
++        out = array('I')
++        t = (self.text_end - BASE) >> 2
++        for i, v in enumerate(self.w):
++            if i < t and (v & 0x0e000000) == 0x0a000000:
++                v = (v & 0xff000000) | 1          # B, BL, BLX: only the condition and the kind
++            elif self.is_addr(v):
++                v = 2
++            out.append(v)
++        return out
++
++
++def branch_target(v, a):
++    if (v & 0x0e000000) != 0x0a000000 or v >> 28 == 15:
++        return None
++    o = v & 0xffffff
++    return a + 8 + ((o - 0x1000000 if o & 0x800000 else o) << 2)
++
++
++class Map:
++    """to(address) -> (address there or None, evidence)"""
++
++    def __init__(self, a, b):
++        self.a, self.b = a, b
++        ma, mb = a.masked(), b.masked()
++        self.at = at = array('i', [-1]) * a.n     # word index in a -> in b
++        self.back = back = array('i', [-1]) * b.n
++        for lo_a, hi_a, lo_b, hi_b in (((0, (a.text_end - BASE) >> 2) + (0, (b.text_end - BASE) >> 2)),
++                                       (((a.ro - BASE) >> 2, a.n) + ((b.ro - BASE) >> 2, b.n))):
++            self._match(ma, mb, lo_a, hi_a, lo_b, hi_b)
++        self.ma, self.mb = ma, mb
++        # votes for data and for code, from matched literals and branches
++        self.votes = votes = defaultdict(Counter)
++        ta = (a.text_end - BASE) >> 2
++        for i in range(a.n):
++            j = at[i]
++            if j < 0:
++                continue
++            v, w = a.w[i], b.w[j]
++            if ma[i] == 2 and mb[j] == 2:
++                votes[v][w] += 1
++            elif i < ta:
++                t = branch_target(v, BASE + 4 * i)
++                if t is not None:
++                    u = branch_target(w, BASE + 4 * j)
++                    if u is not None:
++                        votes[t][u] += 1
++        self.named = sorted(x for x, v in votes.items() if x >= a.text_end and len(v) == 1)
++
++    def _match(self, ma, mb, la, ha, lb, hb):
++        at, back = self.at, self.back
++
++        def grams(m, lo, hi):
++            seen = {}
++            raw = m.tobytes()
++            for i in range(lo, hi - GRAM):
++                k = raw[4 * i:4 * (i + GRAM)]
++                seen[k] = -1 if k in seen else i
++            return seen
++        gb = grams(mb, lb, hb)
++        pairs = sorted((i, gb[k]) for k, i in grams(ma, la, ha).items() if i >= 0 and gb.get(k, -1) >= 0)
++        for i, j in pairs:
++            if at[i] >= 0:
++                continue
++            x, y = i, j
++            while x < ha and y < hb and at[x] < 0 and back[y] < 0 and ma[x] == mb[y]:
++                at[x], back[y] = y, x
++                x += 1; y += 1
++            x, y = i - 1, j - 1
++            while x >= la and y >= lb and at[x] < 0 and back[y] < 0 and ma[x] == mb[y]:
++                at[x], back[y] = y, x
++                x -= 1; y -= 1
++        # what is left between two matched places
++        i = la
++        while i < ha:
++            if at[i] >= 0:
++                i += 1
++                continue
++            e = i
++            while e < ha and at[e] < 0:
++                e += 1
++            j0 = at[i - 1] + 1 if i > la else lb
++            j1 = at[e] if e < ha else hb
++            if 0 <= j1 - j0 < 4000 and e - i < 4000 and all(back[j] < 0 for j in range(j0, j1)):
++                if e - i == j1 - j0:   # the same length: words that differ in a register or a number stay in step
++                    for k in range(e - i):
++                        at[i + k], back[j0 + k] = j0 + k, i + k
++                else:
++                    sm = difflib.SequenceMatcher(None, ma[i:e], mb[j0:j1], autojunk=False)
++                    for p, q, n in sm.get_matching_blocks():
++                        if n >= 3 or (n and (p == 0 or p + n == e - i)):
++                            for k in range(n):
++                                at[i + p + k], back[j0 + q + k] = j0 + q + k, i + p + k
++            i = e
++
++    def to(self, x):
++        """-> (address in b or None, how sure: 'both' place and votes agree, 'place', 'votes', or why not)"""
++        a = self.a
++        i = (x - BASE) >> 2
++        placed = None
++        if not x & 3 and 0 <= i < a.n and self.at[i] >= 0:
++            placed = BASE + 4 * self.at[i]
++        # well inside code that is the same there: enough for a place inside a function that nothing names
++        solid = x < a.text_end and placed is not None and all(
++            0 <= k < a.n and self.at[k] - k == self.at[i] - i and self.ma[k] == self.mb[self.at[k]]
++            for k in range(i - 8, i + 9))
++        v = self.votes.get(x)
++        if v and solid and placed != x and x in v:   # (a number that only looks like this address stays as it is)
++            v = Counter({y: n for y, n in v.items() if y != x})
++        voted = None
++        if v:
++            (best, n), = v.most_common(1)
++            total = sum(v.values())
++            if n == total or (n >= 5 and n >= 0.95 * total):
++                voted = best
++        note = '%s votes' % (' '.join('%x:%d' % p for p in v.most_common(3)) if v else 'no')
++        if placed is not None and voted is not None:
++            return (placed, 'both, ' + note) if placed == voted else (None, 'place %x but %s' % (placed, note))
++        if voted is not None:
++            return voted, 'votes, ' + note
++        if v:
++            return None, 'votes differ: ' + note
++        if x < a.text_end:   # code nothing names (a place inside a function): sure only well inside the same code
++            if solid:
++                return placed, 'place, the same code around it'
++            return None, 'not found' if placed is None else 'place %x, but the code around it differs' % placed
++        # data nothing names: between two places that are named and moved by the same distance
++        k = bisect.bisect(self.named, x)
++        if 0 < k < len(self.named):
++            lo, hi = self.named[k - 1], self.named[k]
++            d = [self.votes[y].most_common(1)[0][0] - y for y in (lo, hi)]
++            if d[0] == d[1] and hi - lo <= 0x4000 and placed in (None, x + d[0]):
++                return x + d[0], 'between %x and %x' % (lo, hi)
++        return None, 'not found'
++
++    def same(self, x, end):
++        """How much of a[x:end) is the same there: (words equal but for addresses, words)"""
++        i, e = (x - BASE) >> 2, (end - BASE) >> 2
++        return sum(1 for k in range(i, e) if self.at[k] >= 0 and self.ma[k] == self.mb[self.at[k]]), e - i
+diff --git a/tools/region/port_profile.py b/tools/region/port_profile.py
+new file mode 100644
+index 0000000..54ac6b0
+--- /dev/null
++++ b/tools/region/port_profile.py
+@@ -0,0 +1,129 @@
++#!/usr/bin/env python3
++"""One profile for every region: writes another release's profile and list of dispatched functions from this one's.
++
++  tools/region/port_profile.py <game folder> <other release's game folder> <profile.txt> <dispatched.txt> <out folder>
++                               [--runtime runtime] [--list]
++
++The profile of the first game is the one that is kept by hand. Every address of the program in it (rules, the list of
++dispatched functions, and the "GameAddr" constants of the runtime's own modules) is looked up in the other release
++(match.py) and written there as <out>/profile.txt, with "relocate" lines for the runtime's constants on top, and
++<out>/dispatched.txt. Rules for some releases only: "region USA <rule>", "region EUR,JPN <rule>"; they are resolved here.
++
++Stops with an error, writing nothing, when an address has no certain place in the other release, or when a source file
++of the runtime names an address of the game anywhere but in a GameAddr. --list shows every address and why it is sure.
++"""
++import argparse
++import glob
++import json
++import os
++import re
++import sys
++
++sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
++from match import Image, Map  # noqa: E402
++
++REGIONS = {'E': 'USA', 'P': 'EUR', 'J': 'JPN'}   # the last letter of the product code
++# numbers of the runtime's sources in the game's range that are not addresses: file -> numbers
++NOT_ADDRESSES = {'frontend.cpp': {0x110000}, 'profile.cpp': {0x100000, 0x400000, 0x800000}, 'partners.cpp': {0x100000, 0x400000},
++                 'kernel.cpp': {0x200000}, 'rt.h': {0x100000, 0x600000, 0x800000}}
++
++
++def region_of(folder):
++    info = json.load(open(os.path.join(folder, 'info.json')))
++    return REGIONS.get(info.get('product_code', '?')[-1])
++
++
++def tokens(line):
++    """The addresses a profile's line can hold: (start, end, number) of each hexadecimal number that is not compared
++    with something, set, or part of a word"""
++    code = re.sub(r'"[^"]*"', lambda m: ' ' * len(m.group()), line)   # (texts keep their length)
++    code = code.split('#')[0]
++    first = code.split()[:1]
++    for m in re.finditer(r'(?<![\w.])0x([0-9a-fA-F]+)(?![\w.])', code):
++        before = code[:m.start()].rstrip()
++        # a colour or a value: "tsky < 0x100000", "x in 0x580000..0xff3838" (the dots are ruled out above)
++        if re.search(r'(<=|>=|==|!=|<|&)$', before) or first == ['set'] or re.search(r'\w\s*>$', before) and \
++                first != ['value']:
++            continue
++        yield m.start(), m.end(), int(m.group(1), 16)
++
++
++def strip_comments(text):
++    keep = lambda m: re.sub(r'[^\n]', ' ', m.group())   # noqa: E731  (lines keep their numbers)
++    return re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"', keep, text, flags=re.S)
++
++
++def runtime_addresses(folder, image, errors):
++    """The GameAddr constants of the runtime: address -> 'file:line'"""
++    out = {}
++    files = sorted(glob.glob(os.path.join(folder, '*.cpp')) + glob.glob(os.path.join(folder, '*.h')))
++    for path in files:
++        name = os.path.basename(path)
++        text = strip_comments(open(path, encoding='utf-8', errors='replace').read())
++        spans = [m.span() for m in re.finditer(r'\bGameAddr\s+\w+\s*\{[^;]*;', text)]
++        for m in re.finditer(r'\b0x([0-9a-fA-F]+)[uU]?\b', text):
++            v = int(m.group(1), 16)
++            if not image.is_addr(v):
++                continue
++            where = '%s:%d' % (name, text.count('\n', 0, m.start()) + 1)
++            if any(a <= m.start() < b for a, b in spans):
++                out.setdefault(v, where)
++            elif v not in NOT_ADDRESSES.get(name, ()):
++                errors.append('%s: 0x%x is an address of the game outside a GameAddr (runtime/gameaddr.h)' % (where, v))
++    return out
++
++
++def main():
++    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
++    ap.add_argument('game'), ap.add_argument('other'), ap.add_argument('profile'), ap.add_argument('dispatched')
++    ap.add_argument('out')
++    ap.add_argument('--runtime', default=os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../runtime'))
++    ap.add_argument('--list', action='store_true')
++    o = ap.parse_args()
++    a, b = Image(o.game), Image(o.other)
++    m = Map(a, b)
++    region, errors, seen = region_of(o.other), [], {}
++    if not region:
++        errors.append('the other release has no region in its product code')
++
++    def to(v, where):
++        if v not in seen:
++            seen[v] = m.to(v) + (where,)
++            if seen[v][0] is None:
++                errors.append('%s: 0x%x has no certain place there (%s)' % (where, v, seen[v][1]))
++        return seen[v][0] or 0
++
++    def convert(path):
++        out = []
++        for n, line in enumerate(open(path, encoding='utf-8').read().split('\n'), 1):
++            r = re.match(r'\s*region\s+(\S+)\s+(.*)', line)
++            if r:
++                if region not in r.group(1).split(','):
++                    continue
++                line = r.group(2)
++            for s, e, v in reversed(list(tokens(line))):
++                if a.is_addr(v):
++                    line = line[:s] + '0x%x' % to(v, '%s:%d' % (os.path.basename(path), n)) + line[e:]
++            out.append(line)
++        return out
++
++    profile = [x for x in convert(o.profile) if x.strip() and not x.lstrip().startswith('#')]
++    dispatched = [x.split('#')[0].strip() for x in convert(o.dispatched)]
++    code = runtime_addresses(o.runtime, a, errors)
++    relocate = ['relocate 0x%x 0x%x' % (v, to(v, w)) for v, w in sorted(code.items())]
++    if o.list:
++        for v, (r, why, where) in sorted(seen.items()):
++            print('0x%x -> %s  %s  (%s)' % (v, '0x%x' % r if r else '?', where, why))
++    if errors:
++        sys.exit('\n'.join(errors) + '\n%d errors: nothing written' % len(errors))
++    os.makedirs(o.out, exist_ok=True)
++    head = '# Made by tools/region/port_profile.py from the profile of %s for %s (%s): do not edit.' % (a.title, b.title, region)
++    with open(os.path.join(o.out, 'profile.txt'), 'w', encoding='utf-8', newline='\n') as f:
++        f.write('\n'.join([head, '# The runtime\'s own addresses of the game: here -> there.'] + relocate + profile) + '\n')
++    with open(os.path.join(o.out, 'dispatched.txt'), 'w', newline='\n') as f:
++        f.write('\n'.join([head] + sorted(set(filter(None, dispatched)))) + '\n')
++    print('%s (%s): %d addresses, %d of them the runtime\'s' % (b.title, region, len(seen), len(code)))
++
++
++if __name__ == '__main__':
++    main()

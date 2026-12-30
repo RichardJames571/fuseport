@@ -6,7 +6,6 @@ window icon, into builder/gui/. Run again after changing them (the pictures are 
 """
 import math
 import os
-import random
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
@@ -24,100 +23,53 @@ def glow(size, cx, cy, r, color, alpha):
 
 
 def background(w=1280, h=800):
-    rnd = random.Random(7)
-    im = Image.new("RGBA", (w, h), (9, 12, 26, 255))
-    # a vertical shade, lighter at the top
-    shade = Image.new("RGBA", (w, h))
-    sd = ImageDraw.Draw(shade)
-    for y in range(h):
-        t = y / h
-        sd.line([(0, y), (w, y)], fill=(18, 24, 48, int(150 * (1 - t))))
-    im = Image.alpha_composite(im, shade)
-    # energy: a big warm light at the right, a cool one at the top left
-    im = Image.alpha_composite(im, glow((w, h), int(w * 0.86), int(h * 0.62), 360, (255, 112, 24), 150))
-    im = Image.alpha_composite(im, glow((w, h), int(w * 0.92), int(h * 0.58), 150, (255, 196, 64), 150))
-    im = Image.alpha_composite(im, glow((w, h), int(w * 0.10), int(h * 0.05), 380, (40, 92, 255), 110))
-    # speed lines out of the warm light
-    lines = Image.new("RGBA", (w, h))
-    ld = ImageDraw.Draw(lines)
-    cx, cy = w * 0.88, h * 0.6
-    for _ in range(150):
-        a = rnd.uniform(0, 2 * math.pi)
-        r0 = rnd.uniform(120, 260)
-        r1 = r0 + rnd.uniform(140, 520)
-        width = rnd.choice((1, 1, 2, 2, 3))
-        alpha = rnd.randint(18, 60)
-        ld.line([(cx + r0 * math.cos(a), cy + r0 * math.sin(a)), (cx + r1 * math.cos(a), cy + r1 * math.sin(a))],
-                fill=(255, 190, 110, alpha), width=width)
-    im = Image.alpha_composite(im, lines.filter(ImageFilter.GaussianBlur(0.8)))
-    # a ring of light around it
-    ring = Image.new("RGBA", (w, h))
-    rd = ImageDraw.Draw(ring)
-    for r, a in ((210, 70), (300, 35)):
-        rd.ellipse((cx - r, cy - r, cx + r, cy + r), outline=(255, 210, 140, a), width=3)
-    im = Image.alpha_composite(im, ring.filter(ImageFilter.GaussianBlur(2.5)))
-    # sparks
-    sp = Image.new("RGBA", (w, h))
-    spd = ImageDraw.Draw(sp)
-    for _ in range(90):
-        x, y = rnd.uniform(0, w), rnd.uniform(0, h)
-        s = rnd.uniform(0.8, 2.2)
-        spd.ellipse((x - s, y - s, x + s, y + s), fill=(255, 230, 190, rnd.randint(30, 120)))
-    im = Image.alpha_composite(im, sp)
-    # the left side darker, where the text is
-    veil = Image.new("RGBA", (w, h))
-    vd = ImageDraw.Draw(veil)
-    for x in range(w):
-        t = max(0.0, 1 - x / (w * 0.62))
-        vd.line([(x, 0), (x, h)], fill=(8, 10, 22, int(170 * t ** 1.4)))
-    im = Image.alpha_composite(im, veil)
-    # fine grain
-    noise = Image.effect_noise((w, h), 18).convert("L")
-    grain = Image.merge("RGBA", (noise, noise, noise, Image.new("L", (w, h), 10)))
-    im = Image.alpha_composite(im, grain)
-    im.convert("RGB").save(os.path.join(OUT, "bg.jpg"), quality=90)
+    """what is behind the panel: a near-black red with wide rays and rings, from the side the gold disc is on (the
+    disc itself is drawn by builder.rcss, so it stays round at any window size)"""
+    k = 2
+    im = Image.new("RGB", (w * k, h * k), (30, 12, 15))
+    cx, cy = -160 * k, h * k * 0.5
+    rays = Image.new("L", im.size, 0)
+    d = ImageDraw.Draw(rays)
+    far = 2000 * k
+    for i in range(0, 72, 2):
+        a0, a1 = (math.radians(i * 5 + o) for o in (0, 2.5))
+        d.polygon([(cx, cy), (cx + far * math.cos(a0), cy + far * math.sin(a0)),
+                   (cx + far * math.cos(a1), cy + far * math.sin(a1))], fill=70)
+    for r, width in ((760, 26), (960, 8), (1130, 40), (1330, 10)):
+        d.ellipse([cx - r * k, cy - r * k, cx + r * k, cy + r * k], outline=120, width=width * k)
+    im.paste((86, 18, 24), mask=rays)
+    im = im.resize((w, h), Image.LANCZOS)
+    # darker to the right and at the bottom
+    shade = Image.new("L", (w, h))
+    shade.putdata([int(170 * min(1.0, 0.75 * x / w + 0.35 * y / h)) for y in range(h) for x in range(w)])
+    im.paste((12, 8, 10), mask=shade)
+    im.save(os.path.join(OUT, "bg.jpg"), quality=90)
 
 
-def logo():
-    font = ImageFont.truetype(os.path.join(FONTS, "InterDisplay-BlackItalic.otf"), 150)
-    text = "FUSEPORT"
-    l, t, r, b = font.getbbox(text)
-    pad = 40
-    w, h = r - l + pad * 2, b - t + pad * 2
-    mask = Image.new("L", (w, h), 0)
-    ImageDraw.Draw(mask).text((pad - l, pad - t), text, font=font, fill=255)
-    # the fill: yellow at the top to orange to red at the bottom
-    grad = Image.new("RGBA", (w, h))
-    gd = ImageDraw.Draw(grad)
-    stops = [(0.0, (255, 236, 120)), (0.45, (255, 168, 36)), (1.0, (232, 64, 20))]
-    for y in range(h):
-        t_ = min(1.0, max(0.0, (y - pad) / max(1, h - 2 * pad)))
-        for (p0, c0), (p1, c1) in zip(stops, stops[1:]):
-            if p0 <= t_ <= p1:
-                k = (t_ - p0) / (p1 - p0)
-                c = tuple(int(c0[i] + (c1[i] - c0[i]) * k) for i in range(3))
-                break
-        gd.line([(0, y), (w, y)], fill=c + (255,))
-    out = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    # outer glow, dark outline, then the fill
-    glow_ = Image.new("RGBA", (w, h), (255, 120, 20, 0))
-    glow_.putalpha(mask.filter(ImageFilter.MaxFilter(9)).filter(ImageFilter.GaussianBlur(14)).point(lambda v: v * 0.55))
-    out = Image.alpha_composite(out, glow_)
-    outline = Image.new("RGBA", (w, h), (20, 10, 30, 0))
-    outline.putalpha(mask.filter(ImageFilter.MaxFilter(11)))
-    out = Image.alpha_composite(out, outline)
-    fill = grad.copy()
-    fill.putalpha(mask)
-    out = Image.alpha_composite(out, fill)
-    # a shine across the top half
-    shine = Image.new("RGBA", (w, h), (255, 255, 255, 0))
-    sm = Image.new("L", (w, h), 0)
-    ImageDraw.Draw(sm).rectangle((0, 0, w, pad + (b - t) * 0.42), fill=70)
-    from PIL import ImageChops
-    shine.putalpha(ImageChops.multiply(sm, mask))
-    out = Image.alpha_composite(out, shine)
-    out = out.crop(out.getbbox())
-    out.save(os.path.join(OUT, "logo.png"))
+def star(d, cx, cy, r, turn, fill, inner=0.46):
+    d.polygon([(cx + q * math.cos(a), cy + q * math.sin(a))
+               for i in range(10) for a in (math.radians(turn + i * 36),) for q in (r if i % 2 == 0 else r * inner,)],
+              fill=fill)
+
+
+def logo(w=960, h=400):
+    """the name in white with a dark edge over a red star, as the port's menu has its title"""
+    k = 2
+    im = Image.new("RGBA", (w * k, h * k), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    cx, cy = 196 * k, 214 * k
+    for r, c in ((212, (255, 255, 255, 255)), (190, (255, 196, 32, 255)), (172, (222, 24, 34, 255))):
+        star(d, cx, cy, r * k, -100, c)
+    font = ImageFont.truetype(os.path.join(FONTS, "InterDisplay-BlackItalic.otf"), 164 * k)
+    l, t, r, b = font.getbbox("FUSEPORT", stroke_width=13 * k)
+    d.text((w * k - r - 4 * k, 226 * k - (t + b) / 2), "FUSEPORT", font=font, fill=(255, 255, 255, 255),
+           stroke_width=13 * k, stroke_fill=(16, 12, 14, 255))
+    # (kept small: the window draws it at about 240 points wide, and has no mipmaps)
+    im = im.resize((w, h), Image.LANCZOS)
+    im = im.crop(im.getbbox())
+    im = im.resize((720, round(im.height * 720 / im.width)), Image.LANCZOS)
+    im.save(os.path.join(OUT, "logo.png"), optimize=True)
+    print("logo.png", im.size)
 
 
 def icon():

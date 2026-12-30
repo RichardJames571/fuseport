@@ -6,7 +6,7 @@
 #
 # The player's files: FUSEPORT_GAME (the .3ds / .cci) and FUSEPORT_UPDATE (the 2.2.0 update .cia). Both left out:
 # built again from what the last build kept. FUSEPORT_HOME: where tools/ and fuseport/ go (default: the release folder).
-# FUSEPORT_TEXTURES, FUSEPORT_LANGUAGES, FUSEPORT_SAVE, FUSEPORT_BOOT9 and
+# FUSEPORT_TEXTURES, FUSEPORT_LANGUAGES, FUSEPORT_JAPANESE, FUSEPORT_SAVE, FUSEPORT_BOOT9, FUSEPORT_SEEDDB and
 # FUSEPORT_AESKEYS (the optional extras) are read by builder.py itself (EXTRAS).
 BUILDER=$(cd "$(dirname "$0")" && pwd)
 RELEASE=$(dirname "$BUILDER")

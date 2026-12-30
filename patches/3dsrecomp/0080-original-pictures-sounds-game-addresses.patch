@@ -1,0 +1,266 @@
+Addresses of the game that move with its release (gameaddr.h); the Japanese release's pictures and sounds (originals.*)
+
+diff --git a/runtime/gameaddr.h b/runtime/gameaddr.h
+new file mode 100644
+index 0000000..1e44df8
+--- /dev/null
++++ b/runtime/gameaddr.h
+@@ -0,0 +1,35 @@
++// The addresses of one game's functions and data that a feature names itself (gifts.cpp, look.cpp, portraits.cpp, ...).
++// They are those of the release the feature was written on; in another region's release the same code is elsewhere, and
++// the profile made for it (tools/region/port_profile.py) says where: "relocate <here> <there>" lines, read before
++// anything uses an address. tools/region/port_profile.py stops when an address has no place, or stands anywhere else.
++//   static GameAddr kStep{0x38b79c};   then used like a number (not in a constant expression, a static table or a case)
++#pragma once
++#include "rt.h"
++
++class GameAddr {
++public:
++    explicit GameAddr(u32 a) : here(a), there(a), next(first) { first = this; }
++    GameAddr(const GameAddr &) = delete;
++    GameAddr &operator=(const GameAddr &) = delete;
++    operator u32() const { return there; }
++
++    // a "relocate" line; and an address that no such line named (0: all have their place, or no line at all)
++    static void relocate(u32 from, u32 to) {
++        relocated = true;
++        for (GameAddr *g = first; g; g = g->next)
++            if (g->here == from) g->there = to, g->placed = true;
++    }
++    static u32 unplaced() {
++        for (const GameAddr *g = first; relocated && g; g = g->next)
++            if (!g->placed) return g->here;
++        return 0;
++    }
++
++private:
++    const u32 here;
++    u32 there;
++    bool placed = false;
++    GameAddr *const next;
++    static inline GameAddr *first = nullptr;
++    static inline bool relocated = false;
++};
+diff --git a/runtime/originals.cpp b/runtime/originals.cpp
+new file mode 100644
+index 0000000..aab5d76
+--- /dev/null
++++ b/runtime/originals.cpp
+@@ -0,0 +1,188 @@
++// The original versions of changed scenes (originals.h). Dragon Ball Fusions asks for "<scene>_<language>.jarc" and
++// takes the plain "<scene>.jarc" when there is none. Its US release has such files both for scenes whose swords became
++// wooden sticks and for scenes with lettering in them (the opening's logo, some attacks' names), whose plain files are
++// the Japanese ones: only the first kind may fall back. The function that gives the language's name is called there
++// only, with the scene's name (no ending) in the caller's frame: for the listed scenes it answers with a language no
++// file has.
++#include "originals.h"
++
++#include <algorithm>
++#include <cstdlib>
++#include <cstring>
++#include <map>
++#include <mutex>
++
++#include "cpu.h"
++#include "kernel.h"
++#include "loader.h"
++#include "settings.h"
++
++namespace originals {
++namespace {
++std::vector<std::string> list;
++u32 off, none;  // where the name is above sp; our language name in guest memory
++
++bool on() {
++    static const char *env = getenv("RECOMP_SWORDS");  // (tests: 0 or 1)
++    return env ? atoi(env) != 0 : g_settings.swords;
++}
++
++void hook(CPU *c) {
++    if (!on()) return;
++    const u32 at = c->r[13] + off;
++    if (!kernel::guest_readable(at, 64)) return;
++    char name[65] = {};
++    memcpy(name, gptr(at), 64);
++    const char *n = strrchr(name, '/');
++    if (std::find(list.begin(), list.end(), n ? n + 1 : name) == list.end()) return;
++    if (!none) {
++        none = mem::hle_alloc(16);
++        if (!none) return;
++        memcpy(gptr(none), "none", 5);
++    }
++    LOG("[originals] %s: the original scene\n", n ? n + 1 : name);
++    c->r[0] = none;
++    c->pc = c->r[14];
++}
++
++// ---- pictures and files
++using modfs::Bytes;
++struct Picture { u64 from, to; std::string where; };
++struct Whole { std::string path; u64 hash; };
++std::vector<Picture> pictures;
++std::vector<Whole> wholes;
++std::vector<std::string> places;
++
++u64 fnv(const u8 *p, size_t n, u64 h = 0xcbf29ce484222325ull) {
++    while (n--) h = (h ^ *p++) * 0x100000001b3ull;
++    return h;
++}
++u32 word(const Bytes &b, size_t at) {
++    u32 v;
++    memcpy(&v, &b[at], 4);
++    return v;
++}
++// a texture block: its size and format, and its pixels. (The rest of its head says how the model around it uses it.)
++constexpr size_t kHead = 0x80;
++u64 block_hash(const Bytes &b, size_t at, size_t n) { return fnv(&b[at + kHead], n - kHead, fnv(&b[at + 8], 8)); }
++template <class F> void each_block(const Bytes &b, F fn) {  // (fn: false ends it)
++    static const u8 magic[4] = {'j', 'I', 'M', 'G'};
++    for (auto it = b.begin();;) {
++        it = std::search(it, b.end(), magic, magic + 4);
++        const size_t at = (size_t)(it - b.begin()), left = b.size() - at;
++        if (left < kHead) return;
++        const u32 n = word(b, at + 4);
++        if (n <= kHead || n > left) {
++            it += 4;
++            continue;
++        }
++        if (!fn(at, (size_t)n)) return;
++        it += n;
++    }
++}
++
++std::string leaf(const std::string &s) { return s.substr(s.rfind('/') + 1); }
++bool from_folder(const std::string &where) { return !where.compare(0, 10, "originals/"); }
++bool read_own(const std::string &name, Bytes &out) {
++    const auto f = modfs::file_blob(g_game.dir + "/originals/" + name);
++    return f && f->size < (16u << 20) && f->all(out);
++}
++
++std::map<u64, Bytes> blocks;  // the original pictures, each looked for when it is first needed
++std::mutex blocks_m;
++const Bytes &original(modfs::Layer &layer, const Picture &p) {
++    const auto [it, first] = blocks.try_emplace(p.to);
++    if (!first) return it->second;
++    Bytes b;
++    if (from_folder(p.where) ? read_own(leaf(p.where), b) : layer.game_file(p.where, b))
++        each_block(b, [&](size_t at, size_t n) {  // (one file may have several of them)
++            const u64 h = block_hash(b, at, n);
++            for (const Picture &q : pictures)
++                if (q.where == p.where && q.to == h) blocks[h].assign(b.begin() + at, b.begin() + at + n);
++            return true;
++        });
++    if (it->second.empty()) LOG("[originals] %s: no original picture %016llx in it\n", p.where.c_str(), (unsigned long long)p.to);
++    return it->second;
++}
++void put_back(modfs::Layer &layer, const std::string &path, Bytes &b) {
++    std::lock_guard<std::mutex> l(blocks_m);
++    int done = 0;
++    each_block(b, [&](size_t at, size_t n) {
++        const u64 h = block_hash(b, at, n);
++        for (const Picture &p : pictures) {
++            if (p.from != h) continue;
++            const Bytes &o = original(layer, p);
++            if (o.size() != n) continue;
++            memcpy(&b[at + kHead], &o[kHead], n - kHead);
++            // (its number at +0x20 stays: every file with a use of this picture gets the same one, and none is left
++            // with the changed one)
++            done++;
++            break;
++        }
++        return true;
++    });
++    LOG("[originals] %s: %d original pictures\n", path.c_str(), done);
++}
++}  // namespace
++
++bool configured() { return !list.empty(); }
++
++bool add(const std::vector<std::string> &t) {
++    const auto hash = [](const std::string &s, u64 &v) {
++        char *end;
++        v = strtoull(s.c_str(), &end, 16);
++        return s.size() == 16 && !*end;
++    };
++    if (t.size() > 1 && t[0] == "in") {
++        places.insert(places.end(), t.begin() + 1, t.end());
++        return true;
++    }
++    u64 a, b;
++    if (t.size() == 4 && t[0] == "picture" && hash(t[1], a) && hash(t[2], b)) return pictures.push_back({a, b, t[3]}), true;
++    if (t.size() == 3 && t[0] == "file" && hash(t[2], a)) return wholes.push_back({t[1], a}), true;
++    return false;
++}
++
++bool wanted() { return on() && ((!pictures.empty() && !places.empty()) || !wholes.empty()); }
++
++Parts folder() {
++    static const Parts known = [] {
++        bool missing = false, damaged = false;
++        const auto look = [&](const std::string &name, const std::function<bool(const Bytes &)> &good) {
++            Bytes b;
++            if (!read_own(name, b)) missing = true;
++            else if (!good(b)) damaged = true, LOG("[originals] originals/%s is damaged: not used\n", name.c_str());
++        };
++        for (const Picture &p : pictures)
++            if (from_folder(p.where))
++                look(leaf(p.where), [&](const Bytes &b) {
++                    bool ok = false;
++                    each_block(b, [&](size_t at, size_t n) { return !(ok = block_hash(b, at, n) == p.to); });
++                    return ok;
++                });
++        for (const Whole &w : wholes)
++            look(leaf(w.path), [&](const Bytes &b) { return fnv(b.data(), b.size()) == w.hash; });
++        return damaged ? DAMAGED : missing ? MISSING : ALL;
++    }();
++    return known;
++}
++
++void lay(modfs::Layer &layer) {
++    static const char *const said[] = {"all there", "not there, or not whole", "damaged"};
++    LOG("[originals] the files of the first release are %s\n", said[folder()]);
++    for (const Whole &w : wholes) {
++        Bytes b;
++        if (!read_own(leaf(w.path), b) || fnv(b.data(), b.size()) != w.hash) continue;
++        if (layer.lay(w.path, modfs::bytes_blob(std::move(b))))
++            layer.alter(w.path, [&w](Bytes &) { LOG("[originals] %s: the original file is read\n", w.path.c_str()); });
++    }
++    for (const std::string &path : places) layer.alter(path, [&layer, path](Bytes &b) { put_back(layer, path, b); });
++}
++
++void install(u32 locale, u32 name_off, std::vector<std::string> scenes) {
++    if (configured() || scenes.empty()) return;
++    list = std::move(scenes);
++    off = name_off;
++    rt_add_dispatch_hook(locale, hook);
++}
++}  // namespace originals
+diff --git a/runtime/originals.h b/runtime/originals.h
+new file mode 100644
+index 0000000..08f7b39
+--- /dev/null
++++ b/runtime/originals.h
+@@ -0,0 +1,23 @@
++// "Original scenes and signs": what a release changed, put back (games whose profile has "extra originals" lines).
++//   - scenes, played from the files the release kept of the original ones (at once)
++//   - pictures inside the game's files, told by their content, and whole files (from the next start). The original of a
++//     picture may still be in a file of the player's own game; the others are in the folder "originals" beside it, which
++//     the builder fills from the player's copy of the first release. They lie below the mods' changes: a mod's own
++//     picture or file is used.
++#pragma once
++#include <string>
++#include <vector>
++#include "modfiles.h"
++#include "rt.h"
++
++namespace originals {
++void install(u32 locale, u32 name_off, std::vector<std::string> scenes);
++bool configured();
++// the other lines: "picture <changed> <original> <file of the game that has it, or originals/<name>>", "in <file>..."
++// (files of the game with such pictures), "file <file> <its content>" (from originals/<name>). false: not understood
++bool add(const std::vector<std::string> &words);
++bool wanted();                  // the setting is on and there is something to lay over the game's files
++void lay(modfs::Layer &layer);  // (after the mods)
++enum Parts { ALL, MISSING, DAMAGED };
++Parts folder();                 // the folder's files, looked at once
++}  // namespace originals

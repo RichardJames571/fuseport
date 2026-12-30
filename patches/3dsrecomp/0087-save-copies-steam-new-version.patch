@@ -1,0 +1,1430 @@
+A copy of each save, thinned with age; Add to Steam; the line about a newer release
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 47f3108..7cce56c 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -170,7 +170,7 @@ elseif(WIN32)
+   find_path(HARFBUZZ_INCLUDE hb.h PATH_SUFFIXES harfbuzz REQUIRED)
+   find_library(HARFBUZZ_LIB harfbuzz REQUIRED)
+   target_include_directories(${APP} PRIVATE ${HARFBUZZ_INCLUDE})
+-  target_link_libraries(${APP} PRIVATE SDL3::SDL3 ${HARFBUZZ_LIB} freetype Threads::Threads)
++  target_link_libraries(${APP} PRIVATE SDL3::SDL3 ${HARFBUZZ_LIB} freetype Threads::Threads winhttp)
+   target_include_directories(${APP} BEFORE PRIVATE runtime/win32)
+   target_compile_options(${APP} PRIVATE -include ${CMAKE_SOURCE_DIR}/runtime/win32/compat.h)
+   target_compile_definitions(${APP} PRIVATE _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
+diff --git a/runtime/newversion.cpp b/runtime/newversion.cpp
+new file mode 100644
+index 0000000..88d7080
+--- /dev/null
++++ b/runtime/newversion.cpp
+@@ -0,0 +1,194 @@
++// The new-version notice (newversion.h). The last answer is kept in <save root>/update.txt ("<when asked> <tag>").
++//
++// Tests: RECOMP_UPDATE_URL=<url> asks that address instead, and also in a scripted run.
++#include "newversion.h"
++
++#include <algorithm>
++#include <chrono>
++#include <cstdlib>
++#include <ctime>
++#include <filesystem>
++#include <fstream>
++#include <mutex>
++#include <thread>
++#include <vector>
++
++#include <SDL3/SDL.h>
++
++#ifdef _WIN32
++#include <windows.h>
++#include <winhttp.h>
++#else
++#include "cloud_http.h"
++#endif
++
++#include "lang.h"
++#include "loader.h"
++#include "menu.h"
++#include "profile.h"
++#include "rt.h"
++#include "settings.h"
++
++namespace kernel {
++std::string save_root();  // (kernel.h clashes with MacTypes.h)
++bool deterministic();
++}
++
++namespace newversion {
++namespace {
++
++constexpr time_t kEvery = 24 * 3600;
++constexpr int kTimeout = 5;       // seconds
++constexpr int kTitleFor = 30;      // host frames the title has been up before the line is shown
++
++std::string repo, current;
++int title = -2;  // the profile's condition
++std::mutex m;
++std::string latest;  // (m) the newest release's tag, as last answered
++bool started, told;
++int on_title;
++
++std::string record_path() { return kernel::save_root() + "/update.txt"; }
++
++// digits and dots, as in "v0.6.4" (anything else from outside is not shown)
++bool is_version(const std::string &v) {
++    return !v.empty() && v.size() < 24 && v.find_first_not_of("v0123456789.") == std::string::npos &&
++           v.find_first_of("0123456789") != std::string::npos;
++}
++std::vector<long> numbers(const std::string &v) {
++    std::vector<long> n;
++    for (const char *p = v.c_str(); *p;) {
++        if (*p < '0' || *p > '9') {
++            p++;
++            continue;
++        }
++        char *end;
++        n.push_back(strtol(p, &end, 10));
++        p = end;
++    }
++    n.resize(std::max<size_t>(n.size(), 3));
++    return n;
++}
++
++// the answer's body ("" on any error)
++std::string get(const std::string &url) {
++#ifdef _WIN32
++    const std::wstring w(url.begin(), url.end());  // (plain ASCII)
++    URL_COMPONENTS u{};
++    wchar_t host[256], path[1024];
++    u.dwStructSize = sizeof u;
++    u.lpszHostName = host, u.dwHostNameLength = 256;
++    u.lpszUrlPath = path, u.dwUrlPathLength = 1024;
++    if (!WinHttpCrackUrl(w.c_str(), 0, 0, &u)) return "";
++    std::string body;
++    HINTERNET s = WinHttpOpen(L"fuseport", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nullptr, nullptr, 0);
++    if (s) WinHttpSetTimeouts(s, kTimeout * 1000, kTimeout * 1000, kTimeout * 1000, kTimeout * 1000);
++    HINTERNET c = s ? WinHttpConnect(s, host, u.nPort, 0) : nullptr;
++    HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", path, nullptr, nullptr, nullptr,
++                                         u.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
++                    : nullptr;
++    if (r && WinHttpSendRequest(r, L"Accept: application/vnd.github+json\r\n", (DWORD)-1, nullptr, 0, 0, 0) &&
++        WinHttpReceiveResponse(r, nullptr))
++    {
++        DWORD status = 0, size = sizeof status, got = 0;
++        WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &status, &size, nullptr);
++        char buf[4096];
++        while (status == 200 && body.size() < 1 << 20 && WinHttpReadData(r, buf, sizeof buf, &got) && got) body.append(buf, got);
++    }
++    if (r) WinHttpCloseHandle(r);
++    if (c) WinHttpCloseHandle(c);
++    if (s) WinHttpCloseHandle(s);
++    return body;
++#else
++    const CloudResp r = cloud_http_send("GET", url, {{"accept", "application/vnd.github+json"}, {"user-agent", "fuseport"}},
++                                        "", kTimeout, true, {});
++    return r.status == 200 ? r.body : "";
++#endif
++}
++
++std::string tag_of(const std::string &json) {
++    size_t at = json.find("\"tag_name\"");
++    if (at == std::string::npos) return "";
++    at = json.find('"', json.find(':', at + 10));
++    if (at == std::string::npos) return "";
++    const size_t end = json.find('"', at + 1);
++    return end == std::string::npos ? "" : json.substr(at + 1, end - at - 1);
++}
++
++// a test run, or a launcher that installs releases itself (the builder's rule: it must not be updated by hand)
++bool stays_quiet() {
++    std::error_code ec;
++    const char *l = getenv("RECOMPLAUNCHER");
++    if ((l && std::string(l) == "1") || std::filesystem::is_directory("../recompdata", ec)) return true;
++    if (getenv("RECOMP_UPDATE_URL")) return false;
++    if (kernel::deterministic()) return true;
++    for (const char *v : {"RECOMP_INPUT", "RECOMP_LIVE", "RECOMP_FRAMES", "RECOMP_SHOT", "RECOMP_WINSHOT",
++                          "RECOMP_CALL_AT", "RECOMP_NOINPUT"})
++        if (getenv(v)) return true;
++    return false;
++}
++
++void start() {
++    std::ifstream v(g_game.dir + "/version.txt");
++    if (!(v >> current) || !is_version(current) || stays_quiet()) return;
++    time_t asked = 0;
++    std::string tag;
++    {
++        std::ifstream f(record_path());
++        long long t = 0;
++        if (f >> t) asked = (time_t)t, f >> tag;
++    }
++    if (is_version(tag)) {
++        std::lock_guard<std::mutex> g(m);
++        latest = tag;
++    }
++    const time_t now = time(nullptr);
++    if (asked && now >= asked && now - asked < kEvery) return;
++    std::ofstream(record_path()) << (long long)now << " " << tag << "\n";  // (also when no answer comes: once a day)
++    const char *test = getenv("RECOMP_UPDATE_URL");
++    const std::string url = test ? test : "https://api.github.com/repos/" + repo + "/releases/latest";
++    std::thread([url, now, path = record_path()] {
++        const std::string got = tag_of(get(url));
++        if (!is_version(got)) {
++            LOG("[update] no answer about new releases\n");
++            return;
++        }
++        LOG("[update] the newest release is %s\n", got.c_str());
++        std::ofstream(path) << (long long)now << " " << got << "\n";
++        std::lock_guard<std::mutex> g(m);
++        latest = got;
++    }).detach();
++}
++
++}  // namespace
++
++void configure(const std::string &repository, int title_cond) { repo = repository, title = title_cond; }
++bool configured() { return !repo.empty(); }
++
++std::string newer() {
++    if (!g_settings.update_check || current.empty()) return "";
++    std::lock_guard<std::mutex> g(m);
++    if (latest.empty() || numbers(latest) <= numbers(current)) return "";
++    return repo.substr(repo.find('/') + 1) + " " + latest;
++}
++
++void update() {
++    if (!configured() || !g_settings.update_check) return;
++    if (!started) started = true, start();
++    if (told) return;
++    on_title = profile::cond(title) ? on_title + 1 : 0;
++    if (on_title < kTitleFor) return;
++    const std::string v = newer();
++    if (v.empty()) return;
++    told = true;
++    menu::notice(lang::fmt("%s is out", v.c_str()), 6000);
++    LOG("[update] notice: %s is out (this is %s)\n", v.c_str(), current.c_str());
++}
++
++bool open_page() {
++    const std::string url = "https://github.com/" + repo + "/releases/latest";
++    LOG("[update] opening %s\n", url.c_str());
++    return SDL_OpenURL(url.c_str());
++}
++
++}  // namespace newversion
+diff --git a/runtime/newversion.h b/runtime/newversion.h
+new file mode 100644
+index 0000000..d6e93e7
+--- /dev/null
++++ b/runtime/newversion.h
+@@ -0,0 +1,15 @@
++// The notice that a newer release is out (profile "update <owner>/<repository> when <condition>"), shown as a line
++// on the title screen (while the condition holds) and as a row at the top of the menu: once a day at most, the
++// public GitHub releases API is asked, on a thread of its own, with nothing about the player or the computer. The
++// running release is <game dir>/version.txt (major.minor.patch); without it nothing is asked. Silent when offline,
++// never in scripted runs, off with the menu's "Check for new versions". Nothing is downloaded or installed.
++#pragma once
++#include <string>
++
++namespace newversion {
++void configure(const std::string &repository, int title_cond);
++bool configured();
++void update();            // once per host frame
++std::string newer();      // "fuseport v0.7.0" while a newer release is known (and the setting on), else ""
++bool open_page();         // the release page in the system's browser
++}  // namespace newversion
+diff --git a/runtime/savecopy.cpp b/runtime/savecopy.cpp
+new file mode 100644
+index 0000000..db74df9
+--- /dev/null
++++ b/runtime/savecopy.cpp
+@@ -0,0 +1,268 @@
++// Copies of the save (savecopy.h).
++#include "savecopy.h"
++
++#include <cstring>
++#include <algorithm>
++#include <atomic>
++#include <filesystem>
++#include <fstream>
++#include <map>
++#include <mutex>
++#include <thread>
++#include <vector>
++
++#include "mods.h"
++#include "rt.h"
++#include "savethin.h"
++#include "settings.h"
++
++void save_lock();  // (runtime/services/fs.cpp: held while the game writes its save)
++void save_unlock();
++namespace fs = std::filesystem;
++
++namespace savecopy {
++namespace {
++
++// Frames of play without a write before the save counts as done (3 seconds: all the files written within them are
++// one save). Frames, not time: a save cut in two by the menu's pause is not taken for finished.
++constexpr unsigned long long kQuiet = 180;
++constexpr unsigned long long kQuietAtQuit = 60;
++
++std::atomic<unsigned long long> frames{0}, last_write{0};
++std::atomic<unsigned> writes{0};  // counts the game's changes
++unsigned copied_writes = 0;       // (UI thread) ...up to which they are copied, or given up
++std::atomic<bool> busy{false};
++std::thread worker;
++bool held;  // (UI thread) see hold()
++std::mutex disk_m;  // the backups folder (taken after save_lock where both are held)
++
++struct Snapshot {
++    std::map<std::string, std::string> files;  // "savedata/..." -> bytes
++    std::vector<std::string> dirs;
++};
++
++fs::path upath(const std::string &s) { return fs::path(std::u8string(s.begin(), s.end())); }
++std::string ustr(const fs::path &p) {
++    const std::u8string u = p.generic_u8string();
++    return std::string(u.begin(), u.end());
++}
++
++// savedata/ and extdata/ under dir, read whole; false on any error
++bool read_tree(const fs::path &dir, Snapshot &s) {
++    for (const char *part : {"savedata", "extdata"}) {
++        std::error_code ec;
++        if (!fs::exists(dir / part, ec)) continue;
++        s.dirs.push_back(part);
++        for (auto it = fs::recursive_directory_iterator(dir / part, ec); !ec && it != fs::recursive_directory_iterator();
++             it.increment(ec))
++        {
++            const std::string rel = ustr(it->path().lexically_relative(dir));
++            if (it->is_directory(ec)) {
++                s.dirs.push_back(rel);
++            } else if (it->is_regular_file(ec)) {
++                std::ifstream in(it->path(), std::ios::binary);
++                std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
++                if (!in && !in.eof()) return false;
++                if (bytes.size() != it->file_size(ec) || ec) return false;
++                s.files[rel] = std::move(bytes);
++            }
++        }
++        if (ec) return false;
++    }
++    std::sort(s.dirs.begin(), s.dirs.end());
++    return true;
++}
++
++fs::path backups() { return upath(mods::data_root()) / "backups"; }
++
++// (disk_m held) the snapshot as backups/<time><suffix>: written beside it and renamed
++bool write_copy(const Snapshot &s, const std::string &suffix, bool only_if_changed) {
++    std::error_code ec;
++    fs::create_directories(backups(), ec);
++    std::vector<std::string> names;
++    for (auto &e : fs::directory_iterator(backups(), ec))
++        if (e.is_directory(ec) && ustr(e.path().filename())[0] != '.') names.push_back(ustr(e.path().filename()));
++    if (only_if_changed && !names.empty()) {  // (the newest copy of any kind holds the same: none made)
++        Snapshot last;
++        const std::string newest = *std::max_element(names.begin(), names.end());
++        if (read_tree(backups() / upath(newest), last) && last.files == s.files) return false;
++    }
++    time_t t = time(nullptr);
++    fs::path dst;
++    for (;; t++) {  // (two copies in one second)
++        char ts[64];
++        strftime(ts, sizeof ts, "%Y-%m-%d %H.%M.%S", localtime(&t));
++        dst = backups() / upath(ts + suffix);
++        if (!fs::exists(dst, ec)) break;
++    }
++    const fs::path tmp = backups() / ".tmp";
++    fs::remove_all(tmp, ec);  // (left by a copy cut short)
++    fs::create_directories(tmp, ec);
++    bool ok = !ec;
++    for (const auto &d : s.dirs)
++        if (ok) fs::create_directories(tmp / upath(d), ec), ok = !ec;
++    for (const auto &[rel, bytes] : s.files) {
++        if (!ok) break;
++        std::ofstream out(tmp / upath(rel), std::ios::binary);
++        out.write(bytes.data(), (std::streamsize)bytes.size());
++        out.close();
++        ok = !out.fail();
++    }
++    if (ok) fs::rename(tmp, dst, ec), ok = !ec;
++    if (!ok) {
++        LOG("[saves] backup failed%s%s\n", ec ? ": " : "", ec ? ec.message().c_str() : "");
++        fs::remove_all(tmp, ec);
++        return false;
++    }
++    LOG("[saves] backed up to %s\n", ustr(dst).c_str());
++    if (suffix == " auto") {
++        names.push_back(ustr(dst.filename()));
++        for (const auto &old : thin(names, time(nullptr))) {
++            fs::remove_all(backups() / upath(old), ec);
++            LOG("[saves] thinned %s\n", old.c_str());
++        }
++    }
++    return true;
++}
++
++// the save as it is, unless the game changed it since "expect" (null: whatever it is)
++bool snapshot(Snapshot &s, const unsigned *expect) {
++    save_lock();
++    const bool ok = (!expect || writes.load() == *expect) && read_tree(upath(mods::data_root()), s);
++    save_unlock();
++    return ok && !s.dirs.empty();
++}
++
++void start(unsigned w) {
++    if (worker.joinable()) worker.join();  // (done: not busy)
++    busy = true;
++    worker = std::thread([w] {
++        Snapshot s;
++        // (else the game wrote again: copied once that is done. A save just formatted, with no file yet: none)
++        if (snapshot(s, &w) && !s.files.empty()) {
++            std::lock_guard<std::mutex> g(disk_m);
++            write_copy(s, " auto", true);
++        }
++        busy = false;
++    });
++}
++
++}  // namespace
++
++bool settled() { return !writes.load() || !last_write.load() || frames - last_write >= kQuietAtQuit; }
++void hold() {
++    if (worker.joinable()) worker.join();  // (before the save lock is taken: the worker needs it)
++    held = true;
++}
++void release() { held = false; }
++
++fs::path beside(const fs::path &p, const char *suffix) { return p.parent_path() / (p.filename().u8string() + std::u8string(suffix, suffix + strlen(suffix))); }
++
++// a copy of the folder from (which must hold files) at to (which must not exist yet), every file checked for its
++// size; false (why says why) on any error
++bool copy_checked(const fs::path &from, const fs::path &to, std::string &why) {
++    std::error_code ec;
++    if (fs::exists(to, ec)) {
++        why = "the temporary folder " + ustr(to) + " is in the way";
++        return false;
++    }
++    std::vector<std::pair<fs::path, uintmax_t>> files;
++    for (auto it = fs::recursive_directory_iterator(from, ec); !ec && it != fs::recursive_directory_iterator();
++         it.increment(ec))
++    {
++        std::error_code fe;
++        if (!it->is_regular_file(fe) || fe) continue;
++        const uintmax_t size = it->file_size(fe);
++        if (fe) {
++            ec = fe;
++            break;
++        }
++        files.push_back({fs::relative(it->path(), from, fe), size});
++        if (fe) {
++            ec = fe;
++            break;
++        }
++    }
++    if (ec || files.empty()) {
++        why = ec ? "cannot read " + ustr(from) + ": " + ec.message() : ustr(from) + " holds no files";
++        return false;
++    }
++    fs::create_directories(to.parent_path(), ec);
++    if (!ec) fs::copy(from, to, fs::copy_options::recursive, ec);
++    if (ec) {
++        why = "cannot copy " + ustr(from) + " to " + ustr(to) + ": " + ec.message();
++        return false;
++    }
++    for (auto &[rel, size] : files) {
++        const uintmax_t n = fs::file_size(to / rel, ec);
++        if (ec || n != size) {
++            why = "the copy of " + ustr(rel) + " is not whole";
++            return false;
++        }
++    }
++    return true;
++}
++
++// tmp takes dest's place: dest -> dest.old, tmp -> dest, dest.old removed; dest stays as it was if a rename fails
++bool swap_in(const fs::path &tmp, const fs::path &dest, std::string &why) {
++    std::error_code ec;
++    const fs::path old = beside(dest, ".old");
++    fs::remove_all(old, ec);
++    if (ec) {
++        why = "cannot clear " + ustr(old) + ": " + ec.message();
++        return false;
++    }
++    const bool had = fs::exists(dest, ec);
++    if (had) fs::rename(dest, old, ec);
++    if (ec) {
++        why = "cannot move " + ustr(dest) + " aside: " + ec.message();
++        return false;
++    }
++    fs::rename(tmp, dest, ec);
++    if (ec) {
++        why = "cannot move " + ustr(tmp) + " into place: " + ec.message();
++        std::error_code back;
++        if (had) fs::rename(old, dest, back);
++        return false;
++    }
++    fs::remove_all(old, ec);  // (a leftover is cleared the next time)
++    return true;
++}
++
++void written() {
++    last_write = frames.load();
++    writes++;
++}
++
++void update(bool game_ran) {
++    if (game_ran) frames++;
++    const unsigned w = writes.load();
++    if (held || w == copied_writes || busy.load() || frames - last_write < kQuiet) return;
++    copied_writes = w;
++    if (g_settings.auto_backup) start(w);
++}
++
++void forget() {
++    writes++;
++    copied_writes = writes.load();
++}
++
++void flush() {
++    if (worker.joinable()) worker.join();
++    if (held) return;  // (the save lock is held to the end: nothing could be read)
++    const unsigned w = writes.load();
++    if (w != copied_writes && g_settings.auto_backup && frames - last_write >= kQuietAtQuit) {
++        copied_writes = w;
++        start(w);
++        worker.join();
++    }
++}
++
++bool copy_now(const std::string &suffix, bool only_if_changed) {
++    Snapshot s;
++    if (!snapshot(s, nullptr)) return false;
++    std::lock_guard<std::mutex> g(disk_m);
++    return write_copy(s, suffix, only_if_changed);
++}
++
++}  // namespace savecopy
+diff --git a/runtime/savecopy.h b/runtime/savecopy.h
+new file mode 100644
+index 0000000..198d9cd
+--- /dev/null
++++ b/runtime/savecopy.h
+@@ -0,0 +1,23 @@
++// Copies of the save into <save root>/backups/: by hand and before a restore (settings.h's save_backup_now), and the
++// automatic ones (" auto"): when the game starts and each time it has finished writing its save, thinned by age
++// (savethin.h). A copy is read from the save while the game cannot write it, written to a folder of another name and
++// renamed, so a listed copy is always whole.
++#pragma once
++#include <filesystem>
++#include <string>
++
++namespace savecopy {
++void written();             // the game changed its save (services/fs.cpp; any thread)
++void update(bool game_ran); // once per host frame: copies, on a thread of its own, once the writes have stopped
++void forget();              // the save was replaced by hand: what the game wrote before is not copied any more
++void flush();               // quitting: a copy under way or due is finished first
++bool copy_now(const std::string &suffix, bool only_if_changed);  // on this thread; false: nothing made
++bool settled();             // the game has written nothing for a while: the save on disk is whole
++void hold();                // the save is about to be replaced: a copy under way is finished, no other starts (UI thread)
++void release();             // ...it was not replaced after all
++
++// a folder put in another's place, so that one of them is whole at any moment
++std::filesystem::path beside(const std::filesystem::path &p, const char *suffix);  // the same path, its name longer
++bool copy_checked(const std::filesystem::path &from, const std::filesystem::path &to, std::string &why);
++bool swap_in(const std::filesystem::path &tmp, const std::filesystem::path &dest, std::string &why);
++}  // namespace savecopy
+diff --git a/runtime/savethin.h b/runtime/savethin.h
+new file mode 100644
+index 0000000..d3c0695
+--- /dev/null
++++ b/runtime/savethin.h
+@@ -0,0 +1,48 @@
++// Which automatic save copies to drop (runtime/savecopy.cpp). Only names that are a time followed by " auto" are
++// looked at, so copies made by hand, "before restore" and the like are never touched. Kept: the newest 6 (the last
++// hour's), the newest of each hour for a day, the newest of each day for two weeks, at most 40 in all.
++#pragma once
++#include <algorithm>
++#include <cstdio>
++#include <ctime>
++#include <functional>
++#include <set>
++#include <string>
++#include <vector>
++
++namespace savecopy {
++
++constexpr int kRecent = 6, kMostAuto = 40;
++constexpr double kHourlyFor = 24 * 3600, kDailyFor = 14 * 24 * 3600;
++
++// "2026-10-27 19.42.03..." as a local time (0: not such a name)
++inline time_t name_time(const std::string &name) {
++    tm t{};
++    if (name.size() < 19 || sscanf(name.c_str(), "%4d-%2d-%2d %2d.%2d.%2d", &t.tm_year, &t.tm_mon, &t.tm_mday,
++                                   &t.tm_hour, &t.tm_min, &t.tm_sec) != 6)
++        return 0;
++    t.tm_year -= 1900, t.tm_mon -= 1, t.tm_isdst = -1;
++    const time_t v = mktime(&t);
++    return v == (time_t)-1 ? 0 : v;
++}
++
++inline bool is_auto(const std::string &name) { return name.size() == 24 && !name.compare(19, 5, " auto") && name_time(name); }
++
++// the names to delete
++inline std::vector<std::string> thin(std::vector<std::string> names, time_t now) {
++    std::sort(names.begin(), names.end(), std::greater<std::string>());  // (newest first)
++    std::set<std::string> hours, days;
++    std::vector<std::string> drop;
++    int seen = 0, kept = 0;
++    for (const auto &n : names) {
++        if (!is_auto(n)) continue;
++        const double age = difftime(now, name_time(n));
++        const bool first_of_hour = hours.insert(n.substr(0, 13)).second, first_of_day = days.insert(n.substr(0, 10)).second;
++        const bool keep = seen++ < kRecent || (first_of_hour && age < kHourlyFor) || (first_of_day && age < kDailyFor);
++        if (keep && kept < kMostAuto) kept++;
++        else drop.push_back(n);
++    }
++    return drop;
++}
++
++}  // namespace savecopy
+diff --git a/runtime/steam.cpp b/runtime/steam.cpp
+new file mode 100644
+index 0000000..7068af0
+--- /dev/null
++++ b/runtime/steam.cpp
+@@ -0,0 +1,326 @@
++#include "steam.h"
++
++#include <algorithm>
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <ctime>
++#include <filesystem>
++#include <system_error>
++
++#ifdef _WIN32
++#include <windows.h>
++#include <tlhelp32.h>
++#include <fcntl.h>
++#include <io.h>
++#include <sys/stat.h>
++#else
++#include <unistd.h>
++#endif
++
++#include "platform.h"
++
++namespace steam {
++namespace {
++
++namespace fs = std::filesystem;
++
++bool on, packaged_run;
++std::vector<std::string> args;
++
++// (paths are UTF-8 strings everywhere; Windows' narrow file calls would take them for its code page)
++#ifdef __cpp_char8_t
++fs::path path_of(const std::string &s) { return fs::path(std::u8string(s.begin(), s.end())); }
++#else
++fs::path path_of(const std::string &s) { return fs::u8path(s); }
++#endif
++std::string text_of(const fs::path &p) {
++    const auto u = p.u8string();
++    return std::string(u.begin(), u.end());
++}
++
++FILE *open_file(const fs::path &p, const char *mode) {
++#ifdef _WIN32
++    wchar_t m[8] = {};
++    for (int i = 0; mode[i] && i < 7; i++) m[i] = (wchar_t)mode[i];
++    return _wfopen(p.c_str(), m);
++#else
++    return fopen(p.c_str(), mode);
++#endif
++}
++
++bool read_all(const fs::path &p, std::string &out) {
++    out.clear();
++    std::error_code ec;
++    if (!fs::exists(p, ec)) return !ec;  // (no file yet: empty)
++    FILE *f = open_file(p, "rb");
++    if (!f) return false;
++    char buf[65536];
++    size_t n;
++    while ((n = fread(buf, 1, sizeof buf, f)) > 0 && out.size() < (64u << 20)) out.append(buf, n);
++    const bool ok = !ferror(f) && feof(f);
++    fclose(f);
++    return ok;
++}
++
++// a new file (never over one), on the disk when this returns
++bool write_new(const fs::path &p, const std::string &data) {
++#ifdef _WIN32
++    const int fd = _wopen(p.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
++    FILE *f = fd < 0 ? nullptr : _fdopen(fd, "wb");
++    if (!f && fd >= 0) _close(fd);
++#else
++    FILE *f = open_file(p, "wbx");
++#endif
++    if (!f) return false;
++    bool ok = fwrite(data.data(), 1, data.size(), f) == data.size() && !fflush(f);
++#ifdef _WIN32
++    ok = ok && !_commit(_fileno(f));
++#else
++    ok = ok && !fsync(fileno(f));
++#endif
++    ok = !fclose(f) && ok;
++    std::error_code ec;
++    if (!ok) fs::remove(p, ec);
++    return ok;
++}
++
++bool replace(const fs::path &from, const fs::path &to) {
++#ifdef _WIN32
++    return MoveFileExW(from.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
++#else
++    return !rename(from.c_str(), to.c_str());
++#endif
++}
++
++bool backup(const fs::path &file, const std::string &data) {
++    char stamp[32];
++    const time_t now = time(nullptr);
++    strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", localtime(&now));
++    std::error_code ec;
++    for (int i = 0; i < 100; i++) {
++        fs::path to = file;
++        to += std::string(".bak-") + stamp + (i ? "-" + std::to_string(i) : "");
++        if (!fs::exists(to, ec)) return write_new(to, data);
++    }
++    return false;
++}
++
++Result write_one(const std::string &config_dir, const steamvdf::Shortcut &s) {
++    fs::path file = path_of(config_dir) / "shortcuts.vdf";
++    std::error_code ec;
++    if (fs::is_symlink(file, ec))  // (the file a link leads to is the one replaced, and the link stays)
++        if (const fs::path real = fs::canonical(file, ec); !ec) file = real;
++    std::string old, next;
++    if (!read_all(file, old)) return Result::Failed;
++    const steamvdf::Result r = steamvdf::put(old, s, next);
++    if (r == steamvdf::Result::Same) return Result::Already;
++    if (r == steamvdf::Result::Unreadable) return Result::Unreadable;
++    const bool existed = fs::exists(file, ec);
++    if (existed && !backup(file, old)) return Result::Failed;
++    fs::path tmp = file;
++    tmp += ".new";
++    fs::remove(tmp, ec);  // (left by a run that was cut off)
++    if (!write_new(tmp, next)) return Result::Failed;
++    if (existed) fs::permissions(tmp, fs::status(file, ec).permissions(), ec);
++    std::string now;  // (changed by someone else meanwhile: left to them)
++    if (!read_all(file, now) || now != old || !replace(tmp, file)) {
++        fs::remove(tmp, ec);
++        return Result::Failed;
++    }
++    return r == steamvdf::Result::Added ? Result::Added : Result::Updated;
++}
++
++#ifdef _WIN32
++std::string utf8(const wchar_t *w) {
++    const int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
++    if (n <= 1) return "";
++    std::string s(n - 1, 0);
++    WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
++    return s;
++}
++std::string reg_string(HKEY root, const wchar_t *key, const wchar_t *value) {
++    wchar_t buf[2048];
++    DWORD bytes = sizeof buf - sizeof(wchar_t);
++    if (RegGetValueW(root, key, value, RRF_RT_REG_SZ, nullptr, buf, &bytes) != ERROR_SUCCESS) return "";
++    return utf8(buf);
++}
++#endif
++
++// where Steam may be installed
++std::vector<std::string> roots() {
++    std::vector<std::string> r;
++#ifdef _WIN32
++    r.push_back(reg_string(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamPath"));
++    r.push_back(reg_string(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Valve\\Steam", L"InstallPath"));
++    r.push_back(reg_string(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Valve\\Steam", L"InstallPath"));
++    for (const wchar_t *v : {L"ProgramFiles(x86)", L"ProgramFiles"})
++        if (const wchar_t *p = _wgetenv(v)) r.push_back(utf8(p) + "/Steam");
++#else
++    if (const char *h = getenv("HOME"); h && *h) {
++        const std::string home = h;
++        for (const char *p : {"/.steam/steam", "/.steam/root", "/.steam/debian-installation", "/.local/share/Steam",
++                              "/.var/app/com.valvesoftware.Steam/.local/share/Steam",
++                              "/.var/app/com.valvesoftware.Steam/data/Steam", "/.var/app/com.valvesoftware.Steam/.steam/steam",
++                              "/snap/steam/common/.local/share/Steam"})
++            r.push_back(home + p);
++    }
++#endif
++    r.erase(std::remove(r.begin(), r.end(), std::string()), r.end());
++    return r;
++}
++
++// Steam holds the library in memory and writes the file again as it goes
++bool running() {
++#ifdef _WIN32
++    const HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
++    if (snap == INVALID_HANDLE_VALUE) return false;
++    PROCESSENTRY32W e{};
++    e.dwSize = sizeof e;
++    bool found = false;
++    for (BOOL ok = Process32FirstW(snap, &e); ok && !found; ok = Process32NextW(snap, &e))
++        found = !_wcsicmp(e.szExeFile, L"steam.exe");
++    CloseHandle(snap);
++    return found;
++#else
++    std::error_code ec;
++    for (fs::directory_iterator it("/proc", ec), end; !ec && it != end; it.increment(ec)) {
++        const std::string pid = it->path().filename().string();
++        if (pid.empty() || pid.find_first_not_of("0123456789") != std::string::npos) continue;
++        char name[32] = {};
++        if (FILE *f = fopen((it->path() / "comm").c_str(), "r")) {
++            if (fgets(name, sizeof name, f) && !strcmp(name, "steam\n")) {
++                fclose(f);
++                return true;
++            }
++            fclose(f);
++        }
++    }
++    return false;
++#endif
++}
++
++// this program, as Steam should start it
++steamvdf::Shortcut shortcut(const std::string &name) {
++    steamvdf::Shortcut s;
++    s.name = name;
++#ifdef _WIN32
++    wchar_t buf[32768];
++    const DWORD n = GetModuleFileNameW(nullptr, buf, 32768);
++    if (n && n < 32768) s.exe = utf8(buf);
++#else
++    s.exe = platform::exe_path();
++    // (an AppImage runs from a mount that is gone afterwards: the file itself is what starts it. The variables are
++    // handed on to whatever an AppImage starts, so only when this program is inside that mount)
++    const char *image = getenv("APPIMAGE"), *dir = getenv("APPDIR");
++    if (image && *image && (!dir || !*dir || s.exe.rfind(dir, 0) == 0)) s.exe = image;
++#endif
++    if (s.exe.empty()) return s;
++    std::error_code ec;
++    if (packaged_run) {
++        s.start_dir = text_of(path_of(s.exe).parent_path());
++    } else {  // (run from a build folder: the game's files are found from the working folder and the arguments)
++        s.start_dir = text_of(fs::current_path(ec));
++        for (const std::string &a : args) s.options += (s.options.empty() ? "\"" : " \"") + a + "\"";
++    }
++    return s;
++}
++
++std::vector<std::string> targets() { return user_config_dirs(roots()); }
++
++}  // namespace
++
++std::vector<std::string> user_config_dirs(const std::vector<std::string> &dirs) {
++    struct User {
++        std::string dir;
++        fs::file_time_type used;
++    };
++    std::vector<User> users;
++    std::vector<fs::path> seen;  // (several of the usual places are links to one)
++    std::error_code ec;
++    for (const std::string &root : dirs) {
++        const fs::path data = path_of(root) / "userdata";
++        for (fs::directory_iterator it(data, ec), end; !ec && it != end; it.increment(ec)) {
++            const std::string id = text_of(it->path().filename());
++            if (id.empty() || id == "0" || id.find_first_not_of("0123456789") != std::string::npos) continue;
++            std::error_code e;
++            const fs::path config = fs::canonical(it->path() / "config", e);
++            if (e || !fs::is_directory(config, e) || std::find(seen.begin(), seen.end(), config) != seen.end()) continue;
++            seen.push_back(config);
++            auto used = fs::last_write_time(config / "localconfig.vdf", e);  // (written as that account plays)
++            if (e) used = fs::last_write_time(config, e);
++            users.push_back({text_of(config), used});
++        }
++    }
++    // everyone who used it within half a year of the last one to do so
++    fs::file_time_type newest = fs::file_time_type::min();
++    for (const User &u : users) newest = std::max(newest, u.used);
++    std::vector<std::string> out;
++    for (const User &u : users)
++        if (newest - u.used < std::chrono::hours(24 * 183)) out.push_back(u.dir);
++    return out;
++}
++
++Result add_to(const std::vector<std::string> &config_dirs, const steamvdf::Shortcut &s) {
++    bool added = false, updated = false, unreadable = false, failed = false;
++    for (const std::string &d : config_dirs) {
++        switch (write_one(d, s)) {
++        case Result::Added: added = true; break;
++        case Result::Updated: updated = true; break;
++        case Result::Unreadable: unreadable = true; break;
++        case Result::Failed: failed = true; break;
++        default: break;
++        }
++    }
++    if (config_dirs.empty()) return Result::NoSteam;
++    return failed ? Result::Failed : unreadable ? Result::Unreadable : added ? Result::Added : updated ? Result::Updated : Result::Already;
++}
++
++void set_launch(bool packaged, int argc, char **argv) {
++    packaged_run = packaged;
++    args.clear();
++    for (int i = 1; i < argc; i++)
++        if (strcmp(argv[i], "-v") && strcmp(argv[i], "-vv")) args.push_back(argv[i]);
++}
++
++void enable() { on = true; }
++bool configured() {
++#if defined(__APPLE__)
++    return false;
++#else
++    return on;
++#endif
++}
++
++static std::chrono::steady_clock::time_point read_at;
++static bool in_library;
++
++bool added(const std::string &name) {
++    const auto now = std::chrono::steady_clock::now();
++    if (read_at.time_since_epoch().count() && now - read_at < std::chrono::seconds(2)) return in_library;
++    read_at = now;
++    const steamvdf::Shortcut s = shortcut(name);
++    const std::vector<std::string> dirs = targets();
++    in_library = !dirs.empty() && !s.exe.empty();
++    for (const std::string &d : dirs) {
++        std::string file;
++        in_library = in_library && read_all(path_of(d) / "shortcuts.vdf", file) && !file.empty() &&
++                     steamvdf::check(file, s) == steamvdf::Result::Same;
++    }
++    return in_library;
++}
++
++Result add(const std::string &name) {
++    read_at = {};
++    const std::vector<std::string> dirs = targets();
++    if (dirs.empty()) return Result::NoSteam;
++    if (added(name)) return Result::Already;  // (nothing to write: fine while Steam runs too)
++    read_at = {};
++    if (running()) return Result::Running;
++    const steamvdf::Shortcut s = shortcut(name);
++    if (s.exe.empty()) return Result::Failed;
++    return add_to(dirs, s);
++}
++
++}  // namespace steam
+diff --git a/runtime/steam.h b/runtime/steam.h
+new file mode 100644
+index 0000000..d02e191
+--- /dev/null
++++ b/runtime/steam.h
+@@ -0,0 +1,25 @@
++// "Add to Steam" (the menu; a profile's "extra steam" line): this program as a non-Steam game in the Steam library of
++// this computer, for every Steam account used here lately. The file is Steam's own (steamvdf.h reads it): a copy is
++// kept first, it is written whole or not at all, and never while Steam runs, which would write over it.
++#pragma once
++#include <string>
++#include <vector>
++
++#include "steamvdf.h"
++
++namespace steam {
++
++void set_launch(bool packaged, int argc, char **argv);  // (main.cpp) how this run was started
++void enable();                                          // the profile's "extra steam"
++bool configured();
++
++enum class Result { Added, Updated, Already, Running, NoSteam, Unreadable, Failed };
++
++bool added(const std::string &name);  // (for the menu's row; read at most every 2 s)
++Result add(const std::string &name);
++
++// (the parts, for tests)
++Result add_to(const std::vector<std::string> &config_dirs, const steamvdf::Shortcut &s);
++std::vector<std::string> user_config_dirs(const std::vector<std::string> &roots);
++
++}  // namespace steam
+diff --git a/runtime/steamvdf.cpp b/runtime/steamvdf.cpp
+new file mode 100644
+index 0000000..8d84039
+--- /dev/null
++++ b/runtime/steamvdf.cpp
+@@ -0,0 +1,226 @@
++#include "steamvdf.h"
++
++#include <algorithm>
++#include <cstring>
++#include <vector>
++
++namespace steamvdf {
++namespace {
++
++enum : unsigned char { kMap = 0, kString = 1, kInt = 2, kFloat = 3, kPointer = 4, kWide = 5, kColor = 6, kUint64 = 7, kEnd = 8, kInt64 = 10 };
++
++struct Node {
++    unsigned char type = kMap;
++    std::string key;
++    size_t value = 0, end = 0;  // where the value starts and where it ends in the file (a map: at its closing byte)
++    std::vector<Node> kids;
++};
++
++struct Reader {
++    const std::string &d;
++    size_t at = 0;
++    bool cstr(std::string &s) {
++        const size_t e = d.find('\0', at);
++        if (e == std::string::npos) return false;
++        s.assign(d, at, e - at);
++        at = e + 1;
++        return true;
++    }
++    // a map's values up to its closing byte
++    bool map(Node &m, int depth) {
++        for (;;) {
++            if (at >= d.size()) return false;
++            const unsigned char type = (unsigned char)d[at];
++            if (type == kEnd) {
++                m.end = at++;
++                return true;
++            }
++            at++;
++            Node n;
++            n.type = type;
++            if (!cstr(n.key)) return false;
++            n.value = at;
++            std::string skip;
++            size_t fixed = 0;
++            switch (type) {
++            case kMap:
++                if (depth >= 8 || !map(n, depth + 1)) return false;
++                break;
++            case kString:
++                if (!cstr(skip)) return false;
++                n.end = at - 1;
++                break;
++            case kInt:
++            case kFloat:
++            case kPointer:
++            case kColor: fixed = 4; break;
++            case kUint64:
++            case kInt64: fixed = 8; break;
++            default: return false;  // (wide strings and anything unknown: not ours to guess at)
++            }
++            if (fixed) {
++                if (d.size() - at < fixed) return false;
++                at += fixed;
++                n.end = at;
++            }
++            m.kids.push_back(std::move(n));
++        }
++    }
++};
++
++bool same_key(const std::string &a, const char *b) {
++    if (a.size() != strlen(b)) return false;
++    for (size_t i = 0; i < a.size(); i++)
++        if ((a[i] | 32) != (b[i] | 32)) return false;
++    return true;
++}
++const Node *child(const Node &m, const char *key) {
++    for (const Node &n : m.kids)
++        if (same_key(n.key, key)) return &n;
++    return nullptr;
++}
++std::string str(const std::string &file, const Node *n) {
++    return n && n->type == kString ? file.substr(n->value, n->end - n->value) : std::string();
++}
++
++// the whole file: the root holds one map, "shortcuts", of maps, and nothing follows
++bool parse(const std::string &file, Node &root) {
++    Reader r{file};
++    if (!r.map(root, 0) || r.at != file.size()) return false;
++    if (root.kids.size() != 1 || root.kids[0].type != kMap || !same_key(root.kids[0].key, "shortcuts")) return false;
++    for (const Node &e : root.kids[0].kids)
++        if (e.type != kMap) return false;
++    return true;
++}
++
++std::string unquote(std::string s) {
++    if (s.size() >= 2 && s.front() == '"' && s.back() == '"') s = s.substr(1, s.size() - 2);
++    return s;
++}
++std::string quote(const std::string &s) { return "\"" + s + "\""; }
++std::string base_name(const std::string &p) {
++    const size_t at = p.find_last_of("/\\");
++    return at == std::string::npos ? p : p.substr(at + 1);
++}
++bool app_image(const std::string &p) { return p.size() > 9 && same_key(p.substr(p.size() - 9), ".appimage"); }
++
++// the entry of this program: at the same path (moved false), or under the same name a program of the same file name
++// (or both AppImages, whose names carry versions) somewhere else (moved true)
++const Node *find(const std::string &file, const Node &list, const Shortcut &s, bool &moved) {
++    moved = false;
++    for (const Node &e : list.kids)
++        if (unquote(str(file, child(e, "exe"))) == s.exe &&  // (options of the player's own are theirs to add)
++            (s.options.empty() || str(file, child(e, "LaunchOptions")) == s.options))
++            return &e;
++    for (const Node &e : list.kids) {
++        const std::string exe = unquote(str(file, child(e, "exe")));
++        if (str(file, child(e, "AppName")) == s.name && !exe.empty() &&
++            (base_name(exe) == base_name(s.exe) || (app_image(exe) && app_image(s.exe)))) {
++            moved = true;
++            return &e;
++        }
++    }
++    return nullptr;
++}
++
++void put_string(std::string &out, const char *key, const std::string &value) {
++    out += (char)kString;
++    out += key;
++    out += '\0';
++    out += value;
++    out += '\0';
++}
++void put_int(std::string &out, const char *key, uint32_t v) {
++    out += (char)kInt;
++    out += key;
++    out += '\0';
++    for (int i = 0; i < 4; i++) out += (char)(v >> (8 * i));
++}
++
++std::string entry(const std::string &index, const Shortcut &s) {
++    std::string e;
++    e += (char)kMap;
++    e += index;
++    e += '\0';
++    put_int(e, "appid", app_id(quote(s.exe), s.name));
++    put_string(e, "AppName", s.name);
++    put_string(e, "Exe", quote(s.exe));
++    put_string(e, "StartDir", quote(s.start_dir));
++    put_string(e, "icon", "");
++    put_string(e, "ShortcutPath", "");
++    put_string(e, "LaunchOptions", s.options);
++    put_int(e, "IsHidden", 0);
++    put_int(e, "AllowDesktopConfig", 1);
++    put_int(e, "AllowOverlay", 1);
++    put_int(e, "OpenVR", 0);
++    put_int(e, "Devkit", 0);
++    put_string(e, "DevkitGameID", "");
++    put_int(e, "DevkitOverrideAppID", 0);
++    put_int(e, "LastPlayTime", 0);
++    put_string(e, "FlatpakAppID", "");
++    e += (char)kMap;
++    e += "tags";
++    e += '\0';
++    e += (char)kEnd;
++    e += (char)kEnd;
++    return e;
++}
++
++bool usable(const std::string &s) { return s.find('\0') == std::string::npos; }
++
++}  // namespace
++
++uint32_t app_id(const std::string &quoted_exe, const std::string &name) {
++    uint32_t crc = 0xffffffffu;
++    for (const std::string *s : {&quoted_exe, &name})
++        for (unsigned char b : *s) {
++            crc ^= b;
++            for (int i = 0; i < 8; i++) crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1)));
++        }
++    return ~crc | 0x80000000u;
++}
++
++Result check(const std::string &file, const Shortcut &s) {
++    if (file.empty()) return Result::Added;
++    Node root;
++    if (!parse(file, root)) return Result::Unreadable;
++    bool moved;
++    if (!find(file, root.kids[0], s, moved)) return Result::Added;
++    return moved ? Result::Updated : Result::Same;
++}
++
++Result put(const std::string &file, const Shortcut &s, std::string &out) {
++    if (s.exe.empty() || s.name.empty() || !usable(s.exe) || !usable(s.name) || !usable(s.start_dir) || !usable(s.options))
++        return Result::Unreadable;
++    if (file.empty()) {
++        out = std::string(1, (char)kMap) + "shortcuts" + '\0' + entry("0", s) + (char)kEnd + (char)kEnd;
++        return Result::Added;
++    }
++    Node root;
++    if (!parse(file, root)) return Result::Unreadable;
++    const Node &list = root.kids[0];
++    bool moved;
++    Result res;
++    if (const Node *e = find(file, list, s, moved)) {
++        if (!moved) return Result::Same;
++        // only the program's path and folder (and the options, if it needs some) change, in place
++        std::vector<std::pair<const Node *, std::string>> set;
++        const Node *exe = child(*e, "exe"), *dir = child(*e, "StartDir"), *opt = child(*e, "LaunchOptions");
++        set.push_back({exe, quote(s.exe)});
++        if (dir && dir->type == kString) set.push_back({dir, quote(s.start_dir)});
++        if (opt && opt->type == kString && !s.options.empty()) set.push_back({opt, s.options});
++        std::sort(set.begin(), set.end(), [](const auto &a, const auto &b) { return a.first->value > b.first->value; });
++        out = file;
++        for (const auto &[n, v] : set) out.replace(n->value, n->end - n->value, v);
++        res = Result::Updated;
++    } else {
++        long next = 0;
++        for (const Node &k : list.kids) next = std::max(next, strtol(k.key.c_str(), nullptr, 10) + 1);
++        out = file.substr(0, list.end) + entry(std::to_string(next), s) + file.substr(list.end);
++        res = Result::Added;
++    }
++    Node again;  // (never written unless it reads back whole)
++    return parse(out, again) && check(out, s) == Result::Same ? res : Result::Unreadable;
++}
++
++}  // namespace steamvdf
+diff --git a/runtime/steamvdf.h b/runtime/steamvdf.h
+new file mode 100644
+index 0000000..1c5cc9b
+--- /dev/null
++++ b/runtime/steamvdf.h
+@@ -0,0 +1,32 @@
++// Steam's shortcuts.vdf (the library's non-Steam games) in its binary form: a map of numbered entries, each a map of
++// named values. Only reading and adding or re-pointing one entry: every other byte of the file is kept as it is, and
++// a file that does not read whole is left alone.
++#pragma once
++#include <cstdint>
++#include <string>
++
++namespace steamvdf {
++
++struct Shortcut {
++    std::string name;       // as the library shows it
++    std::string exe;        // the program, without quotes
++    std::string start_dir;  // its working folder, without quotes
++    std::string options;    // launch options ("" : none)
++};
++
++enum class Result {
++    Same,        // already there, nothing to change
++    Added,       // a new entry
++    Updated,     // the program's entry pointed at it anew (it had moved)
++    Unreadable,  // not a shortcuts file this reads: nothing may be written
++};
++
++// the file's contents (empty: no file yet) with the shortcut in it, into "out" (Added and Updated only)
++Result put(const std::string &file, const Shortcut &s, std::string &out);
++
++// whether the shortcut's program is in there: Same, Added (no), Updated (it is, at an old place) or Unreadable
++Result check(const std::string &file, const Shortcut &s);
++
++uint32_t app_id(const std::string &quoted_exe, const std::string &name);
++
++}  // namespace steamvdf
+diff --git a/tests/savethin_test.cpp b/tests/savethin_test.cpp
+new file mode 100644
+index 0000000..d9cf02b
+--- /dev/null
++++ b/tests/savethin_test.cpp
+@@ -0,0 +1,73 @@
++// The thinning of automatic save copies (runtime/savethin.h) with made-up dates:
++//   c++ -std=c++17 -Iruntime tests/savethin_test.cpp -o /tmp/savethin_test && /tmp/savethin_test
++#include <cstdlib>
++#include <map>
++
++#include "savethin.h"
++
++using namespace savecopy;
++
++static int fails;
++#define CHECK(c) do { if (!(c)) printf("FAILED line %d: %s\n", __LINE__, #c), fails++; } while (0)
++
++static std::string at(time_t t, const char *suffix = " auto") {
++    char b[64];
++    strftime(b, sizeof b, "%Y-%m-%d %H.%M.%S", localtime(&t));
++    return std::string(b) + suffix;
++}
++static void apply(std::set<std::string> &have, time_t now) {
++    for (const auto &n : thin({have.begin(), have.end()}, now)) have.erase(n);
++}
++
++int main() {
++    const time_t start = name_time("2026-03-02 10.00.00");
++    CHECK(start && !name_time("notes") && is_auto(at(start)) && !is_auto(at(start, "")) && !is_auto(at(start, " from my auto")));
++
++    // 30 days, 3 hours of play each, a save every 2 minutes, thinned after every one as the game does
++    std::set<std::string> have;
++    const std::vector<std::string> hand = {"2026-01-01 08.00.00", "2026-01-01 08.00.01 before restore",
++                                           "2026-01-01 08.00.02 before delete", "2026-01-01 08.00.03 before quick load",
++                                           "2026-01-01 08.00.04 from my auto"};
++    have.insert(hand.begin(), hand.end());
++    time_t now = start;
++    for (int day = 0; day < 30; day++)
++        for (int i = 0; i < 90; i++) {
++            now = start + day * 86400 + i * 120;
++            have.insert(at(now));
++            apply(have, now);
++        }
++    for (const auto &h : hand) CHECK(have.count(h));
++    std::vector<std::string> autos;
++    for (const auto &n : have)
++        if (is_auto(n)) autos.push_back(n);
++    std::sort(autos.rbegin(), autos.rend());
++    printf("after 30 days: %zu automatic copies\n", autos.size());
++    for (const auto &n : autos) printf("  %s\n", n.c_str());
++    CHECK(autos.size() <= (size_t)kMostAuto);
++    for (int i = 0; i < 6; i++) CHECK(have.count(at(now - i * 120)));  // the newest 6
++    std::map<std::string, int> per_day;
++    for (const auto &n : autos) per_day[n.substr(0, 10)]++;
++    for (int d = 1; d < 14; d++) CHECK(per_day[at(start + (29 - d) * 86400).substr(0, 10)] == 1);  // one a day
++    CHECK(!per_day.count(at(start).substr(0, 10)));                                                // the first day is gone
++    CHECK(per_day.size() == 14);
++    // today: the hours played stay after they have aged past "the newest 6"
++    CHECK(have.count(at(start + 29 * 86400 + 29 * 120)));  // the last of 10:xx
++    CHECK(have.count(at(start + 29 * 86400 + 59 * 120)));  // the last of 11:xx
++
++    // a long break: the newest 6 stay however old; nothing else older than two weeks
++    now += 100 * 86400;
++    apply(have, now);
++    size_t left = 0;
++    for (const auto &n : have) left += is_auto(n);
++    CHECK(left == 6);
++
++    // the cap: more buckets than 40 allows
++    std::vector<std::string> many;
++    for (int i = 0; i < 200; i++) many.push_back(at(start - i * 1800));
++    CHECK(many.size() - thin(many, start).size() <= (size_t)kMostAuto);
++
++    // a clock set back (copies "from the future") deletes none of the newest
++    CHECK(thin({at(start + 86400), at(start + 90000)}, start).empty());
++    printf(fails ? "%d FAILED\n" : "all passed\n", fails);
++    return fails != 0;
++}
+diff --git a/tests/steamvdf_test.cpp b/tests/steamvdf_test.cpp
+new file mode 100644
+index 0000000..f7a13ea
+--- /dev/null
++++ b/tests/steamvdf_test.cpp
+@@ -0,0 +1,119 @@
++// runtime/steamvdf.cpp on made-up shortcuts files:
++//   c++ -std=c++20 -Iruntime tests/steamvdf_test.cpp runtime/steamvdf.cpp runtime/steam.cpp -o /tmp/steamvdf_test \
++//       && /tmp/steamvdf_test
++#include <cassert>
++#include <cstdio>
++#include <cstdlib>
++#include <filesystem>
++#include <fstream>
++#include <random>
++
++#include "platform.h"
++#include "steam.h"
++
++namespace platform {
++std::string exe_path() { return "/opt/x/run"; }  // (steam.cpp's only call into the rest)
++}
++using namespace steamvdf;
++namespace fs = std::filesystem;
++
++static std::string field(int type, const std::string &key, const std::string &value) {
++    std::string s(1, (char)type);
++    s += key;
++    s += '\0';
++    s += value;
++    if (type == 1) s += '\0';
++    return s;
++}
++static const std::string END(1, '\x08'), ZERO4(4, '\0'), ZERO8(8, '\0');
++static std::string map(const std::string &key, const std::string &body) { return field(0, key, body) + END; }
++static std::string root(const std::string &entries) { return map("shortcuts", entries) + END; }
++static std::string read(const fs::path &p) {
++    std::ifstream f(p, std::ios::binary);
++    return {std::istreambuf_iterator<char>(f), {}};
++}
++
++int main() {
++    // another game's entry, with what this code never writes: odd key case, an unknown field, wide integers, tags
++    const std::string other = map("0", field(2, "appid", std::string("\x12\x34\x56\x87", 4)) + field(1, "appname", "Éther 2") +
++                                           field(1, "exe", "\"/opt/games/ether two/run\"") + field(1, "StartDir", "\"/opt/games\"") +
++                                           field(1, "LaunchOptions", "-windowed \"a b\"") + field(1, "Custom", "\x08\x01\x7f") +
++                                           field(7, "big", ZERO8) + field(10, "big2", ZERO8) + field(3, "f", ZERO4) +
++                                           map("tags", field(1, "0", "favorite")));
++    const std::string file = root(other);
++    const Shortcut s{"Game Ünï", "/opt/p/My Games/ünï/Game-1.0.AppImage", "/opt/p/My Games/ünï", ""};
++    std::string out, again;
++
++    assert(check(file, s) == Result::Added);
++    assert(put(file, s, out) == Result::Added);
++    assert(out.compare(0, file.size() - 2, file, 0, file.size() - 2) == 0);  // everything that was there, unchanged
++    assert(out.substr(out.size() - 2) == END + END);
++    assert(out.find(field(0, "1", "")) != std::string::npos);
++    assert(check(out, s) == Result::Same);
++    assert(put(out, s, again) == Result::Same);
++
++    Shortcut moved = s;
++    moved.exe = "/mnt/disk/Game-1.1.AppImage", moved.start_dir = "/mnt/disk";
++    assert(check(out, moved) == Result::Updated);
++    assert(put(out, moved, again) == Result::Updated);
++    assert(again.compare(0, file.size() - 2, file, 0, file.size() - 2) == 0);
++    assert(check(again, moved) == Result::Same && again.find("Game-1.0") == std::string::npos);
++    assert(again.find(field(0, "2", "")) == std::string::npos);  // still one entry of ours
++
++    assert(put("", s, out) == Result::Added && check(out, s) == Result::Same);
++    assert(put(root(""), s, out) == Result::Added && check(out, s) == Result::Same);
++    assert(app_id("123456789", "") == 0xcbf43926u);  // (CRC-32's check value)
++
++    // cut off or damaged files: refused, or (where it still reads whole) every old byte kept
++    for (size_t n = 1; n < file.size(); n++) assert(put(file.substr(0, n), s, out) == Result::Unreadable);
++    assert(put(file + 'x', s, out) == Result::Unreadable);
++    assert(put("not a vdf", s, out) == Result::Unreadable);
++    std::mt19937 rng(1);
++    int took = 0;
++    for (int i = 0; i < 200000; i++) {
++        std::string bad = file;
++        for (int k = rng() % 4 + 1; k > 0; k--) {
++            const size_t at = rng() % bad.size();
++            switch (rng() % 4) {
++            case 0: bad[at] = (char)rng(); break;
++            case 1: bad.erase(at, rng() % 9 + 1); break;
++            case 2: bad.insert(at, 1, (char)(rng() % 12)); break;
++            default: bad.resize(at + 1); break;
++            }
++            if (bad.empty()) bad = "?";
++        }
++        const Result r = put(bad, s, out);
++        if (r != Result::Added) continue;
++        took++;
++        size_t pre = 0;
++        while (pre < bad.size() && bad[pre] == out[pre]) pre++;
++        assert(out.size() > bad.size() && out.compare(out.size() - (bad.size() - pre), std::string::npos, bad, pre) == 0);
++    }
++
++    // the files themselves: a backup first, nothing written on a damaged one, the recent accounts only
++    char tmp[] = "/tmp/steamvdfXXXXXX";
++    assert(mkdtemp(tmp));
++    const fs::path steam_dir = fs::path(tmp) / "Steam ü";
++    for (const char *id : {"111", "222", "333", "0", "anonymous"}) {
++        fs::create_directories(steam_dir / "userdata" / id / "config");
++        std::ofstream(steam_dir / "userdata" / id / "config" / "localconfig.vdf") << "x";
++    }
++    fs::last_write_time(steam_dir / "userdata/333/config/localconfig.vdf",
++                        fs::file_time_type::clock::now() - std::chrono::hours(24 * 400));
++    fs::create_directory_symlink(steam_dir, fs::path(tmp) / "link");
++    auto dirs = steam::user_config_dirs({steam_dir.string(), (fs::path(tmp) / "link").string(), "/nowhere"});
++    assert(dirs.size() == 2);
++    const fs::path one = steam_dir / "userdata/111/config/shortcuts.vdf";
++    std::ofstream(one, std::ios::binary) << file;
++    assert(steam::add_to(dirs, s) == steam::Result::Added);
++    assert(check(read(one), s) == Result::Same && check(read(steam_dir / "userdata/222/config/shortcuts.vdf"), s) == Result::Same);
++    int backups = 0;
++    for (const auto &e : fs::directory_iterator(one.parent_path()))
++        if (e.path().filename().string().rfind("shortcuts.vdf.bak-", 0) == 0) backups++, assert(read(e.path()) == file);
++    assert(backups == 1 && !fs::exists(one.string() + ".new"));
++    assert(steam::add_to(dirs, s) == steam::Result::Already);
++    std::ofstream(one, std::ios::binary | std::ios::trunc) << file.substr(0, 20);
++    assert(steam::add_to(dirs, s) == steam::Result::Unreadable && read(one) == file.substr(0, 20));
++    fs::remove_all(tmp);
++    printf("steamvdf: ok (%d damaged files still read whole, all kept)\n", took);
++}

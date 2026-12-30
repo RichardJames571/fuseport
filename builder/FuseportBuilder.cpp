@@ -91,6 +91,12 @@ static bool linux_ui() { return false; }
 static const char *cc_about() { return linux_ui() ? "Zig's clang, about 85 MB" : "llvm-mingw, about 170 MB"; }
 static const char *module_name() { return linux_ui() ? "dof.so" : "dof.dll"; }
 
+// The developer's Ko-fi page (nothing is unlocked by it). Empty: no button is shown.
+#ifndef FUSEPORT_SUPPORT_URL
+#define FUSEPORT_SUPPORT_URL "https://ko-fi.com/richardjames571"
+#endif
+static const char *SUPPORT_URL = FUSEPORT_SUPPORT_URL;
+
 // the texture pack the Texture pack tab points to (it is not ours: the player downloads it from its page)
 static const char *PACK_URL = "https://videogamemods.com/dbfusions/dragon-ball-fusions/mods/dragon-ball-fusions-4k-textures";
 
@@ -209,6 +215,7 @@ struct Ui {
     Rml::String screen = "game";
     bool solo = false;  // the pack or saves page opened on its own from "ready" (Done goes back to it)
     Rml::String version;
+    bool support = *SUPPORT_URL != 0;  // (the Ko-fi button)
     // the quiet line in the foot (getting Python, checking for updates)
     Rml::String status;
     bool status_busy = false, status_retry = false;
@@ -222,8 +229,11 @@ struct Ui {
     Rml::String new_version, update_msg;
     bool update_in_game = false;  // the game file picked already has the 2.2.0 update in it (builder.py --probe)
     bool game_needs_update = false;  // ... or is the 1.0 game alone: the update must be chosen too
-    Rml::String need_key;  // the key file an encrypted dump needs ("boot9.bin", "aes_keys.txt"), from builder.py
-    bool updating = false;
+    Rml::String game_release;  // the release of the game file picked: "US", "European", "Japanese", "other", or empty
+    Rml::String file_problem;  // why the files picked cannot be used (builder.py --check-files), or empty
+    bool eu_built = false;     // the game that is built is the European release (builder.py --release)
+    Rml::String need_key;  // the key file an encrypted dump needs ("boot9.bin", "aes_keys.txt", "seeddb.bin"), from builder.py
+    bool updating = false, update_failed = false;  // (failed: the strip says why, without its title)
     // the work screen
     Rml::String work_title, detail, elapsed, bar_width = "0%", log_rml;
     int percent = 0;
@@ -238,6 +248,9 @@ struct Ui {
     // more languages (from the European release's update)
     bool lang_more = false, lang_busy = false;
     Rml::String lang_names = "English", lang_msg, lang_msg_kind;
+    // the original signs and sounds (from the Japanese game)
+    bool jp_there = false, jp_busy = false;
+    Rml::String jp_msg, jp_msg_kind;
     // saves
     std::vector<Save> saves;
     int save_sel = -1;
@@ -263,7 +276,9 @@ static bool extracted() {
 
 // (the update may be left out: a game file that already has the 2.2.0 update in it, or one the probe could not
 // read, encrypted say, which builder.py then decides; not the 1.0 game alone)
-static bool have_game() { return ui.extracted || (!ui.game.empty() && (!ui.update.empty() || !ui.game_needs_update)); }
+static bool wrong_release() { return !ui.game.empty() && (ui.game_release == "Japanese" || ui.game_release == "other"); }
+static bool wrong_files() { return !ui.game.empty() && !ui.file_problem.empty(); }
+static bool have_game() { return !wrong_release() && !wrong_files() && (ui.extracted || (!ui.game.empty() && (!ui.update.empty() || !ui.game_needs_update))); }
 static bool can_build() { return ui.ready && !ui.busy && have_game(); }
 static bool can_next() { return !ui.busy && have_game(); }
 
@@ -363,38 +378,66 @@ static std::string short_name(const std::string &path) {
     return name.substr(0, at[keep_start]) + "\xE2\x80\xA6" + name.substr(at[at.size() - keep_end]);
 }
 
+// builder.py's arguments for something that goes with the game (a pack, a save): the game file picked, so that it goes
+// with the release that will be built (its folders are named after it)
+static std::vector<std::string> for_game(std::vector<std::string> args) {
+    if (!ui.game.empty() && host::exists(ui.game)) args.insert(args.end(), {"--base", ui.game});
+    return args;
+}
+
 static int g_probe_gen = 0;  // (a newer pick makes an older probe's answer stale)
 
-// whether the game file has the update in it already (a moment: builder.py reads its headers); the update's box
-// then greys out. Needs Python, so it waits for the startup; an empty game clears it.
+// whether the game file has the update in it already, and its release (a moment: builder.py reads its headers); the update's box
+// then greys out. Then whether the files can be used at all, said before anything is added or built. Needs Python, so it
+// waits for the startup.
 static void probe_game() {
     const int gen = ++g_probe_gen;
     ui.update_in_game = false;
     ui.game_needs_update = false;
-    if (ui.game.empty() || !ui.ready) return;
-    const std::string game = ui.game;
-    work([gen, game] {
+    ui.game_release = "";
+    ui.file_problem = "";
+    if ((ui.game.empty() && ui.update.empty()) || !ui.ready) return;
+    const std::string game = ui.game, update = ui.update;
+    work([gen, game, update] {
         host::Stop stop;
-        std::string what;
-        builder({"--probe", game}, [&](const std::string &l) {
-            if (!trim(l).empty()) what = trim(l);
+        std::string what, problem;
+        if (!game.empty())
+            builder({"--probe", game}, [&](const std::string &l) {
+                if (!trim(l).empty()) what = trim(l);
+            }, stop);
+        std::vector<std::string> args = {"--check-files"};
+        if (!game.empty()) args.insert(args.end(), {"--base", game});
+        if (!update.empty() && what.substr(0, what.find(' ')) != "merged") args.insert(args.end(), {"--update", update});
+        builder(args, [&](const std::string &l) {
+            const std::string t = trim(l);
+            const size_t at = starts(t, "wrong ") ? t.find(' ', 6) : std::string::npos;  // "wrong update <why>"
+            if (at != std::string::npos && at + 1 < t.size()) problem = t.substr(at + 1);
         }, stop);
-        post([gen, what] {
+        post([gen, what, problem] {
             if (gen != g_probe_gen) return;
-            ui.update_in_game = what == "merged";
-            ui.game_needs_update = what == "base";
+            ui.file_problem = problem;
+            if (!ui.file_problem.empty()) {
+                ui.file_problem[0] = (char)toupper((unsigned char)ui.file_problem[0]);
+                ui.file_problem += ".";
+                host::log("files refused: " + problem);
+            }
+            const std::string kind = what.substr(0, what.find(' '));
+            ui.update_in_game = kind == "merged";
+            ui.game_needs_update = kind == "base";
+            if (kind.size() < what.size()) ui.game_release = what.substr(kind.size() + 1);
+            if (ui.game_release == "other" && kind == "unknown") ui.game_release = "";  // (builder.py says what it is)
             if (ui.update_in_game) host::log("the game file already has the 2.2.0 update in it");
         });
     });
 }
 
 static void set_files(const std::string &game, const std::string &update) {
-    const bool new_game = game != ui.game;
+    const bool changed = game != ui.game || update != ui.update;
     ui.game = game;
     ui.update = update;
     ui.game_name = short_name(game);
     ui.update_name = short_name(update);
-    if (new_game) probe_game();
+    if (changed) probe_game();
 }
 
 // --- startup: Python, then what is there already, then a newer release ----------------------------------------------
@@ -459,7 +502,11 @@ static void start_startup() {
         const bool more_langs = builder({"--languages"}, [&](const std::string &l) {
                                     if (!trim(l).empty()) langs = trim(l);
                                 }, stop) == 0;
-        post([built, has_pack, pack, more_langs, langs] {
+        const bool japanese = builder({"--japanese"}, ignore, stop) == 0;
+        bool eu = false;
+        builder({"--release"}, [&](const std::string &l) { eu = eu || trim(l) == "European"; }, stop);
+        post([built, has_pack, pack, more_langs, langs, japanese, eu] {
+            ui.eu_built = eu;
             ui.ready = true;
             probe_game();
             ui.built = built;
@@ -468,6 +515,7 @@ static void start_startup() {
             if (!built && ui.screen == "ready") ui.screen = "game";
             ui.pack_installed = has_pack;
             ui.pack_name = pack.empty() ? "A texture pack is installed" : sentence(pack);
+            ui.jp_there = japanese;
             ui.lang_more = more_langs;
             ui.lang_names = more_langs && !langs.empty() ? langs : "English";
             ui.status = "Checking for updates\xE2\x80\xA6";
@@ -609,7 +657,10 @@ static void build_line(const std::string &line) {
     update_progress();
 }
 
-static void build_finished(int r, bool built) {
+static void build_finished(int r, bool built, bool eu = false, const std::string &langs = "") {
+    ui.eu_built = eu;
+    ui.lang_more = !langs.empty();
+    ui.lang_names = langs.empty() ? "English" : langs;
     ui.busy = false;
     ui.cancelling = false;
     ui.built = built;
@@ -632,7 +683,7 @@ static void build_finished(int r, bool built) {
         for (auto it = prog.log.rbegin(); it != prog.log.rend() && last.empty(); ++it) last = trim(*it);
         ui.screen = "error";
         ui.work_title = "The build did not finish";
-        ui.error = !prog.error.empty() ? prog.error
+        ui.error = !prog.error.empty() ? sentence(prog.error)
                    : r == -1           ? "Could not start Python (" + python() + ")."
                    : !last.empty()     ? last
                                        : "builder.py stopped with code " + std::to_string(r) + ".";
@@ -744,7 +795,13 @@ static void start_build() {
         if (r == 0) r = builder(args, [](const std::string &l) { post([l] { build_line(l); }); }, g_stop);
         host::Stop again;
         const bool built = r == 0 || builder({"--status"}, ignore, again) == 0;
-        post([r, built] { build_finished(r, built); });
+        bool eu = false;
+        std::string langs;
+        builder({"--release"}, [&](const std::string &l) { eu = eu || trim(l) == "European"; }, again);
+        if (builder({"--languages"}, [&](const std::string &l) {
+                if (!trim(l).empty()) langs = trim(l);
+            }, again) != 0) langs = "";
+        post([r, built, eu, langs] { build_finished(r, built, eu, langs); });
     });
 }
 
@@ -753,6 +810,7 @@ static void start_update() {
     if (ui.busy || !ui.ready) return;
     ui.busy = true;
     ui.updating = true;
+    ui.update_failed = false;
     ui.update_msg = "Downloading the new version\xE2\x80\xA6";
     host::log("--- updating to " + ui.new_version);
     work([] {
@@ -779,7 +837,9 @@ static void start_update() {
             } else {
                 ui.busy = false;
                 ui.updating = false;
-                ui.update_msg = "The update did not install" + (last.empty() ? std::string() : " (" + last + ")") +
+                ui.update_failed = true;
+                // (without the sums a damaged download is told by: they fill the strip, and builder.log has them)
+                ui.update_msg = "The update did not install" + (last.empty() ? std::string() : ": " + last.substr(0, last.find(" (SHA-256"))) +
                                 ". You can keep using this version.";
             }
         });
@@ -794,16 +854,16 @@ static void start_add_pack(const std::string &path) {
     ui.pack_msg = "Adding " + host::file_name(path) + "\xE2\x80\xA6";
     ui.pack_msg_kind = "";
     host::log("--- adding the texture pack " + path);
-    work([path] {
+    work([add = for_game({"--add-pack", path}), status = for_game({"--pack-status"})] {
         host::Stop stop;
         std::string last, name;
-        const int r = builder({"--add-pack", path}, [&](const std::string &l) {
+        const int r = builder(add, [&](const std::string &l) {
             const std::string t = trim(l);
             if (t.empty()) return;
             last = t;
             post([t] { ui.pack_msg = sentence(t); });
         }, stop);
-        const bool has = builder({"--pack-status"}, [&](const std::string &l) {
+        const bool has = builder(status, [&](const std::string &l) {
             if (!trim(l).empty()) name = trim(l);
         }, stop) == 0;
         post([r, last, has, name] {
@@ -812,7 +872,7 @@ static void start_add_pack(const std::string &path) {
             ui.pack_installed = has;
             ui.pack_name = name.empty() ? "A texture pack is installed" : sentence(name);
             if (r == 0) {
-                ui.pack_msg = "Texture pack added. Turn it off and on in the game's settings (Graphics), or with F4.";
+                ui.pack_msg = "Texture pack added. Turn it off and on in the game's settings (Esc, Picture) or with F4.";
                 ui.pack_msg_kind = "ok";
             } else {
                 ui.pack_msg = last.empty() ? "The texture pack could not be added." : sentence(last);
@@ -850,12 +910,41 @@ static void start_add_languages(const std::string &path) {
             ui.lang_more = more;
             ui.lang_names = more && !names.empty() ? names : "English";
             if (r == 0) {
-                ui.lang_msg = "Languages added. Choose one in the game's settings (Esc, Language); it applies from the next start.";
+                ui.lang_msg = "Languages added. Choose one in the game's settings (Esc, Game); it applies from the next start.";
                 ui.lang_msg_kind = "ok";
             } else {
                 ui.lang_msg = last.empty() ? "The languages could not be added." : sentence(last);
                 ui.lang_msg_kind = "bad";
             }
+        });
+    });
+}
+
+// --- the Japanese copy --------------------------------------------------------------------------------------------
+static const char *const kJapaneseAdded = "Added. The game shows them from its next start; its setting \"Original scenes and signs\" turns them off.";
+static void start_add_japanese(const std::string &path) {
+    if (ui.busy || !ui.ready || path.empty()) return;
+    ui.busy = true;
+    ui.jp_busy = true;
+    ui.jp_msg = "Reading " + host::file_name(path) + "\xE2\x80\xA6";
+    ui.jp_msg_kind = "";
+    host::log("--- adding the original signs and sounds from " + path);
+    work([path] {
+        host::Stop stop;
+        std::string last;
+        const int r = builder({"--add-japanese", path}, [&](const std::string &l) {
+            const std::string t = trim(l);
+            if (t.empty() || starts(t, "need-key:")) return;  // (as for the languages)
+            last = t;
+            post([t] { ui.jp_msg = sentence(t); });
+        }, stop);
+        const bool there = builder({"--japanese"}, [](const std::string &) {}, stop) == 0;
+        post([r, last, there] {
+            ui.busy = false;
+            ui.jp_busy = false;
+            ui.jp_there = there;
+            ui.jp_msg = r == 0 ? kJapaneseAdded : last.empty() ? "The Japanese copy could not be added." : sentence(last);
+            ui.jp_msg_kind = r == 0 ? "ok" : "bad";
         });
     });
 }
@@ -881,10 +970,10 @@ static void start_find_saves() {
     ui.save_busy = true;
     ui.save_msg = "Looking for saves\xE2\x80\xA6";
     ui.save_msg_kind = "";
-    work([] {
+    work([args = for_game({"--find-saves"})] {
         host::Stop stop;
         std::vector<std::string> found;  // (one folder per line; anything else it says is not a candidate)
-        builder({"--find-saves"}, [&](const std::string &l) {
+        builder(args, [&](const std::string &l) {
             if (looks_like_path(trim(l))) found.push_back(trim(l));
         }, stop);
         post([found] {
@@ -906,10 +995,10 @@ static void start_import_save(const std::string &folder) {
     ui.save_msg = "Bringing the save over\xE2\x80\xA6";
     ui.save_msg_kind = "";
     host::log("--- importing the save from " + folder);
-    work([folder] {
+    work([folder, args = for_game({"--import-save", folder})] {
         host::Stop stop;
         std::string last;
-        const int r = builder({"--import-save", folder}, [&](const std::string &l) {
+        const int r = builder(args, [&](const std::string &l) {
             if (!trim(l).empty()) last = trim(l);
         }, stop);
         post([r, last, folder] {
@@ -937,6 +1026,9 @@ static void on_pick(host::Pick what) {
 }
 
 static void play() {
+    static Uint64 last;  // (a second press while the game starts must not start it twice)
+    if (last && SDL_GetTicks() - last < 4000) return;
+    last = SDL_GetTicks();
     if (!host::launch(game_exe(), rel("fuseport")))
         ui.status = linux_ui() ? "Could not start fuseport/fuseport.sh." : "Could not start fuseport\\fuseport.exe.";
 }
@@ -1039,6 +1131,7 @@ static void bind_model(Rml::Context *context) {
                                                                                        : "in the builder's folder");
     });
     c.Bind("version", &ui.version);
+    c.Bind("support", &ui.support);
     c.Bind("status", &ui.status);
     c.Bind("status_busy", &ui.status_busy);
     c.Bind("status_retry", &ui.status_retry);
@@ -1054,9 +1147,17 @@ static void bind_model(Rml::Context *context) {
     c.Bind("new_version", &ui.new_version);
     c.Bind("update_msg", &ui.update_msg);
     c.Bind("need_key", &ui.need_key);
+    c.Bind("game_release", &ui.game_release);
+    c.Bind("file_problem", &ui.file_problem);
+    c.Bind("eu_built", &ui.eu_built);
+    c.BindFunc("game_where", [](Rml::Variant &v) {
+        v = Rml::String(ui.game_release == "US" ? "USA" : ui.game_release == "European" ? "Europe"
+                        : ui.game_release == "Japanese" ? "Japan" : "USA or Europe");
+    });
     c.Bind("update_in_game", &ui.update_in_game);
     c.Bind("game_needs_update", &ui.game_needs_update);
     c.Bind("updating", &ui.updating);
+    c.Bind("update_failed", &ui.update_failed);
     c.Bind("work_title", &ui.work_title);
     c.Bind("detail", &ui.detail);
     c.Bind("elapsed", &ui.elapsed);
@@ -1074,6 +1175,10 @@ static void bind_model(Rml::Context *context) {
     c.Bind("pack_name", &ui.pack_name);
     c.Bind("pack_msg", &ui.pack_msg);
     c.Bind("pack_msg_kind", &ui.pack_msg_kind);
+    c.Bind("jp_there", &ui.jp_there);
+    c.Bind("jp_busy", &ui.jp_busy);
+    c.Bind("jp_msg", &ui.jp_msg);
+    c.Bind("jp_msg_kind", &ui.jp_msg_kind);
     c.Bind("lang_more", &ui.lang_more);
     c.Bind("lang_busy", &ui.lang_busy);
     c.Bind("lang_names", &ui.lang_names);
@@ -1137,6 +1242,14 @@ static void bind_model(Rml::Context *context) {
     on("add_languages", [] {
         if (!ui.busy && ui.ready) start_add_languages(host::pick_file(g_window, host::Pick::EuUpdate, ""));
     });
+    on("open_japanese_page", [] {
+        if (ui.busy) return;
+        ui.solo = true;
+        show_page("japanese");
+    });
+    on("add_japanese", [] {
+        if (!ui.busy && ui.ready) start_add_japanese(host::pick_file(g_window, host::Pick::JpGame, ""));
+    });
     on("open_saves_page", [] {
         if (ui.busy) return;
         ui.solo = true;
@@ -1151,6 +1264,7 @@ static void bind_model(Rml::Context *context) {
     on("update_now", start_update);
     on("retry_startup", start_startup);
     on("open_pack_link", [] { host::open(PACK_URL); });
+    on("open_support", [] { if (*SUPPORT_URL) host::open(SUPPORT_URL); });
     on("add_pack_zip", [] {
         if (!ui.busy && ui.ready) start_add_pack(host::pick_file(g_window, host::Pick::Pack, ""));
     });
@@ -1246,12 +1360,44 @@ static void set_window_icon(SDL_Window *window) {
 #ifdef FUSEPORT_DEMO
 // FUSEPORT_SHOT=out.png FUSEPORT_SHOT_SCREEN=<scene>: the window in one state, saved as a picture. The scenes set the
 // state directly; "live" runs the simulated startup and build instead and shoots after FUSEPORT_SHOT_DELAY seconds.
+// FUSEPORT_SHOT_MOUSE=x,y puts the mouse there first (in pixels; x,y,click presses it), and FUSEPORT_SHOT_KEYS presses
+// keys: t (Tab), e (Enter), l r u d (the arrows). FUSEPORT_SHOT_SET puts messages in place (demo_set).
+static void demo_input(Rml::Context *context) {
+    if (const char *m = getenv("FUSEPORT_SHOT_MOUSE")) {
+        int x = 0, y = 0;
+        char what[8] = "";
+        sscanf(m, "%d,%d,%7s", &x, &y, what);
+        context->ProcessMouseMove(x, y, 0);
+        if (what[0]) {
+            context->ProcessMouseButtonDown(0, 0);
+            context->ProcessMouseButtonUp(0, 0);
+        }
+    }
+    for (const char *k = getenv("FUSEPORT_SHOT_KEYS"); k && *k; k++) {
+        using namespace Rml::Input;
+        const KeyIdentifier key = *k == 't' ? KI_TAB : *k == 'e' ? KI_RETURN : *k == 'l' ? KI_LEFT : *k == 'r' ? KI_RIGHT
+                                  : *k == 'u' ? KI_UP : KI_DOWN;
+        context->ProcessKeyDown(key, 0);
+        context->ProcessKeyUp(key, 0);
+        g_model.DirtyAllVariables();
+        context->Update();
+    }
+}
+
 static void demo_scene(const std::string &scene) {
     ui.ready = true;
     ui.status = "";
     ui.status_busy = false;
     ui.screen = "game";
-    const bool files = scene != "game" && scene != "fresh" && scene != "game-merged";
+    const bool files = scene != "game" && scene != "fresh" && scene != "game-merged" &&
+                       scene != "game-european" && scene != "game-japanese";
+    if (scene == "game-european" || scene == "game-japanese") {
+        const bool eu = scene == "game-european";
+        set_files(eu ? "D:\\Dumps\\Dragon Ball Fusions (Europe) (Decrypted).3ds" : "D:\\Dumps\\Dragon Ball Fusions (Japan).3ds", "");
+        ++g_probe_gen;
+        ui.game_release = eu ? "European" : "Japanese";
+        ui.game_needs_update = eu;
+    }
     if (scene == "game-merged") {  // (a game file with the update in it: the update's box greyed out)
         set_files("D:\\Dumps\\Dragon Ball Fusions (USA) (v2.2.0) (Decrypted).3ds", "");
         ++g_probe_gen;  // (no probe in the demo)
@@ -1275,10 +1421,14 @@ static void demo_scene(const std::string &scene) {
         ui.status = "Getting Python (about 11 MB, once)\xE2\x80\xA6 42%";
         ui.status_busy = true;
     } else if (scene == "ready" || scene == "ready-all" || scene == "solo-pack" || scene == "solo-saves" ||
-               scene == "solo-langs" || scene == "solo-langs-on") {
+               scene == "solo-langs" || scene == "solo-langs-on" || scene == "solo-japanese" || scene == "solo-japanese-on" ||
+               scene == "ready-european") {
         ui.built = true;
         ui.extracted = true;
         ui.screen = "ready";
+        if (scene == "ready-european") {
+            ui.eu_built = ui.lang_more = true;
+        }
         if (scene == "ready-all") {
             with_pack();
             ui.save_done = true;
@@ -1294,13 +1444,21 @@ static void demo_scene(const std::string &scene) {
             ui.solo = true;
             ui.screen = "saves";
             with_saves();
+        } else if (scene == "solo-japanese" || scene == "solo-japanese-on") {
+            ui.solo = true;
+            ui.screen = "japanese";
+            if (scene == "solo-japanese-on") {
+                ui.jp_there = true;
+                ui.jp_msg = kJapaneseAdded;
+                ui.jp_msg_kind = "ok";
+            }
         } else if (scene == "solo-langs" || scene == "solo-langs-on") {
             ui.solo = true;
             ui.screen = "langs";
             if (scene == "solo-langs-on") {
                 ui.lang_more = true;
                 ui.lang_names = "English, French, German, Italian, Spanish";
-                ui.lang_msg = "Languages added. Choose one in the game's settings (Esc, Language); it applies from the next start.";
+                ui.lang_msg = "Languages added. Choose one in the game's settings (Esc, Game); it applies from the next start.";
                 ui.lang_msg_kind = "ok";
             }
         }
@@ -1311,7 +1469,7 @@ static void demo_scene(const std::string &scene) {
         ui.screen = "pack";
         if (scene == "pack-on") {
             with_pack();
-            ui.pack_msg = "Texture pack added. Turn it off and on in the game's settings (Graphics), or with F4.";
+            ui.pack_msg = "Texture pack added. Turn it off and on in the game's settings (Esc, Picture) or with F4.";
             ui.pack_msg_kind = "ok";
         }
     } else if (scene == "pack-busy") {
@@ -1372,6 +1530,27 @@ static void demo_scene(const std::string &scene) {
         ui.missing = true;
         ui.status = "The builder folder is missing: unpack the whole release first.";
         set_files("", "");
+    }
+}
+
+// FUSEPORT_SHOT_SET="file_problem=words;;jp_msg=words": any message in its place on the scene's page
+static void demo_set() {
+    std::string all = getenv("FUSEPORT_SHOT_SET") ? getenv("FUSEPORT_SHOT_SET") : "";
+    const std::pair<const char *, Rml::String *> fields[] = {
+        {"file_problem", &ui.file_problem}, {"status", &ui.status}, {"update_msg", &ui.update_msg}, {"new_version", &ui.new_version},
+        {"pack_msg", &ui.pack_msg}, {"pack_msg_kind", &ui.pack_msg_kind}, {"lang_msg", &ui.lang_msg}, {"lang_msg_kind", &ui.lang_msg_kind},
+        {"jp_msg", &ui.jp_msg}, {"jp_msg_kind", &ui.jp_msg_kind}, {"save_msg", &ui.save_msg}, {"save_msg_kind", &ui.save_msg_kind},
+        {"error", &ui.error}, {"work_title", &ui.work_title}, {"detail", &ui.detail}};
+    ++g_probe_gen;  // (the pretended check of the files takes nothing back)
+    while (!all.empty()) {
+        const size_t end = all.find(";;"), eq = all.find('=');
+        const std::string one = all.substr(0, end);
+        for (const auto &[name, at] : fields)
+            if (eq != std::string::npos && one.substr(0, eq) == name) *at = one.substr(eq + 1);
+        if (one == "status_retry") ui.status_retry = true;
+        if (one == "cancelling") ui.cancelling = true;
+        if (one == "update_failed") ui.update_failed = true;
+        all = end == std::string::npos ? "" : all.substr(end + 2);
     }
 }
 
@@ -1530,7 +1709,7 @@ static int run_app() {
         if (scene == "live-build")  // (the demo's made-up files, as if picked)
             set_files(host::pick_file(nullptr, host::Pick::Game, ""), host::pick_file(nullptr, host::Pick::Update, ""));
         if (!shot || starts(scene, "live")) start_startup();
-        else demo_scene(scene);
+        else demo_scene(scene), demo_set();
 #else
         start_startup();
 #endif
@@ -1566,7 +1745,7 @@ static int run_app() {
                     case SDL_EVENT_QUIT:
                         // (closing during a build stops it, which loses nothing; an update, a pack or a save being
                         // put in place is let finish first, so no folder is left half swapped)
-                        if (ui.updating || ui.pack_busy || ui.save_busy || ui.lang_busy) {
+                        if (ui.updating || ui.pack_busy || ui.save_busy || ui.lang_busy || ui.jp_busy) {
                             g_quit_pending = true;
                             ui.status = "Closing as soon as this is done\xE2\x80\xA6";
                             ui.status_busy = true;
@@ -1588,6 +1767,9 @@ static int run_app() {
                         break;
                     }
                     RmlSDL::InputEventHandler(context, g_window, ev);
+                    // (a click leaves no focus behind: Enter pressed later must not press that button again)
+                    if (ev.type == SDL_EVENT_MOUSE_BUTTON_UP)
+                        if (Rml::Element *f = context->GetFocusElement()) f->Blur();
                     if (ev.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED)
                         context->SetDensityIndependentPixelRatio(display_scale(g_window));
                 } while (SDL_PollEvent(&ev));
@@ -1595,7 +1777,7 @@ static int run_app() {
             // what the workers posted, the clock; then the whole model is refreshed (clicks change it directly too,
             // and it is small enough to compare every time)
             drain();
-            if (g_quit_pending && !ui.updating && !ui.pack_busy && !ui.save_busy && !ui.lang_busy) g_quit = true;
+            if (g_quit_pending && !ui.updating && !ui.pack_busy && !ui.save_busy && !ui.lang_busy && !ui.jp_busy) g_quit = true;
             if (ui.screen == "work") update_progress();
             g_model.DirtyAllVariables();
 
@@ -1618,6 +1800,7 @@ static int run_app() {
             renderer.EndFrame();
             frames++;
 #ifdef FUSEPORT_DEMO
+            if (shot && frames == 4) demo_input(context);
             if (scene == "live-build" && ui.ready && !live_build_started) {
                 live_build_started = true;
                 start_build();

@@ -1,0 +1,89 @@
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index 20905c1..0e86b89 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -2916,6 +2916,8 @@ static void poll_input_devices(u32 &buttons, s16 &cx, s16 &cy, bool &touch, u16
+         if (!bottom && top_at(mx, my, fx, fy) && (top_click || (pressed && profile::top_button_at(fx, fy)))) {
+             top_click = touch = true;
+             x = (int)std::floor(fx), y = (int)std::floor(fy);
++        } else if (!bottom && pressed && top_at(mx, my, fx, fy)) {
++            skip::click();
+         }
+         if (top_click && touch) {
+             tx = (u16)(s16)x;
+diff --git a/runtime/skip.cpp b/runtime/skip.cpp
+index d9523b3..1f4dd5f 100644
+--- a/runtime/skip.cpp
++++ b/runtime/skip.cpp
+@@ -33,6 +33,8 @@ constexpr int kHold = kRate * 7 / 10;         // held this long: skip
+ constexpr int kShow = kRate * 12 / 100;       // held this long: the ring shows (a tap shows nothing)
+ constexpr int kSeen = kRate * 3 / 10;         // a part counts as on this long after its last update
+ constexpr int kTapEvery = kRate / 5;          // A's taps through the notices
++constexpr int kClickable = kRate / 10;        // a line counts as up this long after the talk's last update
++constexpr int kClickTap = kRate / 10;         // a click's A: long enough for a slow frame to see it
+ 
+ enum { TALK = 1, SCENE = 2, NOTICES = 4 };
+ 
+@@ -40,6 +42,8 @@ bool on_;
+ // (written by the game's threads and the pad's, read by the picture's)
+ std::atomic<int> after_notices;  // refreshes left in which the picture still counts as theirs
+ std::atomic<int> seen[3];      // refreshes left in which the talk / the scene / the notices count as on
++std::atomic<int> clickable;    // refreshes left in which a click on the picture goes on with the talk
++std::atomic<int> click_tap;    // refreshes left of that click's A
+ std::atomic<int> skipping;     // what is being skipped (bits): that part to its end, more only while Start stays held
+ std::atomic<int> held;         // refreshes Start has been held with something to skip
+ std::atomic<bool> eat;         // a skip began in this press: the game does not see Start until it is let go
+@@ -67,11 +71,17 @@ u32 needed(u32 d, u32 line, u32 count) {
+     return line;
+ }
+ void hook(CPU *c) {
++    static std::atomic<u32> talking;  // the dialogue "clickable" is about
+     const u32 d = c->r[0];
+     if (!d) return;
+     const u32 state = r8(d + kState);
+-    if (!state || state > kWait) return;
++    if (!state || state > kWait) {
++        if (talking == d) clickable = 0;
++        return;
++    }
+     const u32 line = r32(d + kLine), count = r32(d + kCount);
++    talking = d;
++    clickable = line < count ? kClickable : 0;  // (not over the choices: those are buttons)
+     const bool waits = state == kWait;
+     if (waits && line >= count) {  // the choices are up: the answer is the player's
+         seen[0] = 0;
+@@ -163,6 +173,8 @@ u32 input(u32 buttons) {
+     for (int i = 0; i < 3; i++)
+         if (seen[i] > 0) seen[i]--, on |= 1 << i;
+     if (after_notices > 0) after_notices--;
++    if (clickable > 0) clickable--;
++    if (click_tap > 0) click_tap--, buttons |= kA;
+     if (!enabled()) {
+         skipping = 0, held = 0, eat = false;
+         return buttons;
+@@ -186,6 +198,10 @@ u32 input(u32 buttons) {
+     return buttons;
+ }
+ 
++void click() {
++    if (clickable > 0) click_tap = kClickTap;
++}
++
+ int prompt(float &progress) {
+     if (!enabled()) return 0;
+     if (skipping && (seen[0] > 0 || seen[1] > 0 || seen[2] > 0)) return 2;
+diff --git a/runtime/skip.h b/runtime/skip.h
+index bb06b6e..ca9c0b1 100644
+--- a/runtime/skip.h
++++ b/runtime/skip.h
+@@ -14,6 +14,10 @@ bool configured();
+ // until it is let go, so that it does nothing where the skip ends; A tapped through the new save's notices)
+ u32 input(u32 buttons);
+ 
++// a click on the picture that no button took: as the 3DS's bottom screen, tapped anywhere, it goes on with a
++// conversation (A for the player; nothing without one, or over its choices)
++void click();
++
+ // what the picture shows (frontend): 0 nothing, 1 the ring at "progress" (0..1), 2 skipping
+ int prompt(float &progress);
+ 

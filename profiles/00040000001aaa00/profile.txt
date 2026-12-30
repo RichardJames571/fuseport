@@ -1,0 +1,1659 @@
+# Made by tools/region/port_profile.py from the profile of 00040000001aa900 for 00040000001aaa00 (EUR): do not edit.
+# The runtime's own addresses of the game: here -> there.
+relocate 0x11442c 0x114644
+relocate 0x123f8c 0x1241a4
+relocate 0x1257f4 0x125a0c
+relocate 0x12abf0 0x12ae18
+relocate 0x12adf0 0x12b018
+relocate 0x13c9dc 0x13cc04
+relocate 0x13cbe0 0x13ce08
+relocate 0x13cc5c 0x13ce84
+relocate 0x156410 0x1566d0
+relocate 0x158e28 0x1590e8
+relocate 0x158ee0 0x1591a0
+relocate 0x170598 0x170858
+relocate 0x30089c 0x300920
+relocate 0x368fdc 0x36929c
+relocate 0x3697c0 0x369a80
+relocate 0x369ba0 0x369e60
+relocate 0x369c3c 0x369efc
+relocate 0x36a05c 0x36a31c
+relocate 0x36a7b0 0x36aa70
+relocate 0x36b084 0x36b344
+relocate 0x36b2a4 0x36b564
+relocate 0x3730f8 0x3733b8
+relocate 0x373194 0x373454
+relocate 0x3802e4 0x3805f8
+relocate 0x3860ec 0x386400
+relocate 0x387178 0x38748c
+relocate 0x38b79c 0x38bab0
+relocate 0x38bab4 0x38bdc8
+relocate 0x38bb14 0x38be28
+relocate 0x39d8fc 0x39dc10
+relocate 0x3abce0 0x3ac040
+relocate 0x3ca580 0x3ca8e0
+relocate 0x3e2118 0x3e24c4
+relocate 0x3e467c 0x3e4a28
+relocate 0x3e6630 0x3e69dc
+relocate 0x3eaba4 0x3eb184
+relocate 0x3eac74 0x3eb254
+relocate 0x3eaddc 0x3eb3bc
+relocate 0x3f2a54 0x3f3080
+relocate 0x3f2b68 0x3f3194
+relocate 0x3f48cc 0x3f4ef8
+relocate 0x3fdd18 0x3fe344
+relocate 0x3ff6c0 0x3ffcec
+relocate 0x3fff30 0x40055c
+relocate 0x400aa0 0x4010cc
+relocate 0x403e54 0x4044d0
+relocate 0x403ec4 0x404540
+relocate 0x407a20 0x40809c
+relocate 0x408210 0x40888c
+relocate 0x40889c 0x408f18
+relocate 0x4089a8 0x409024
+relocate 0x408a0c 0x409088
+relocate 0x409ef8 0x40a574
+relocate 0x409fbc 0x40a638
+relocate 0x40c8b4 0x40cf30
+relocate 0x40d460 0x40dadc
+relocate 0x40f91c 0x40ff98
+relocate 0x411220 0x41189c
+relocate 0x41ece8 0x41f364
+relocate 0x422ef0 0x42356c
+relocate 0x422f0c 0x423588
+relocate 0x4236f0 0x423d6c
+relocate 0x423dc8 0x424444
+relocate 0x42acdc 0x42b47c
+relocate 0x42b1e4 0x42b984
+relocate 0x42e778 0x42ef18
+relocate 0x42ea28 0x42f1c8
+relocate 0x42f640 0x42fde0
+relocate 0x42f6b0 0x42fe50
+relocate 0x42f700 0x42fea0
+relocate 0x476198 0x476938
+relocate 0x481eb0 0x482650
+relocate 0x485e14 0x4865b4
+relocate 0x4df924 0x4e00c4
+relocate 0x4f2b04 0x4f32a4
+relocate 0x501394 0x501b34
+relocate 0x503b50 0x5042f0
+relocate 0x518b20 0x519290
+relocate 0x54cd88 0x54d4f8
+relocate 0x587be4 0x588354
+relocate 0x588a28 0x589198
+relocate 0x588cc4 0x589434
+relocate 0x58a3e8 0x58ab58
+relocate 0x58ad00 0x58b470
+relocate 0x58bd74 0x58c4e4
+relocate 0x58cf8c 0x58d6fc
+relocate 0x58d1f0 0x58d960
+relocate 0x58eb68 0x58f2d8
+relocate 0x58ec2c 0x58f39c
+relocate 0x58ecb0 0x58f420
+relocate 0x58ecb8 0x58f428
+relocate 0x58eee0 0x58f650
+relocate 0x58efb0 0x58f720
+relocate 0x58f0d0 0x58f840
+relocate 0x58f264 0x58f9d4
+relocate 0x58fe18 0x590588
+relocate 0x58fecc 0x59063c
+relocate 0x58fff4 0x590764
+relocate 0x590348 0x590ab8
+relocate 0x5904f0 0x590c60
+relocate 0x5906cc 0x590e3c
+relocate 0x5908f0 0x591060
+relocate 0x590a70 0x5911e0
+relocate 0x590d30 0x5914a0
+relocate 0x590e88 0x5915f8
+relocate 0x591064 0x5917d4
+relocate 0x591994 0x592104
+relocate 0x595b10 0x596280
+relocate 0x5e1770 0x5e1770
+relocate 0x5e3490 0x5e3490
+relocate 0x5e3c58 0x5e3c58
+relocate 0x5e3c90 0x5e3c90
+relocate 0x6dc6a8 0x6dc6a8
+relocate 0x6dc6f0 0x6dc6f0
+relocate 0x6fbcdc 0x6fbcdc
+relocate 0x6fbd28 0x6fbd28
+relocate 0x6fbeec 0x6fbeec
+relocate 0x6fc140 0x6fc140
+relocate 0x6fc1d0 0x6fc1d0
+relocate 0x6fced8 0x6fced8
+relocate 0x6fd7e8 0x6fd7e8
+relocate 0x6fd80c 0x6fd80c
+relocate 0x6fd854 0x6fd854
+relocate 0x6fd868 0x6fd868
+relocate 0x6fdc04 0x6fdc04
+relocate 0x6fdd24 0x6fdd24
+relocate 0x6fdd2c 0x6fdd2c
+relocate 0x6fe430 0x6fe430
+relocate 0x6fe9b8 0x6fe9b8
+relocate 0x6fecdc 0x6fecdc
+relocate 0x6fed9c 0x6fed9c
+relocate 0x6fef00 0x6fef00
+relocate 0x7417dc 0x7417dc
+value mode = u32 0x6f4f8c
+value errapplet = runtime errapplet
+set mode = 1 when errapplet == 1 and mode == 10
+value wfield = u32 0x6fcea8
+value scene = u32 0x6fd868 > 0x464
+value world = 9 when wfield == 9 and scene != 33 and scene != 34 and scene != 35 and scene != 28 or scene == 36 or scene == 37
+value bdark = runtime bottom_dark
+value bblack = runtime bottom_black
+value bgreen = runtime bottom_green
+value helpbtn = runtime bottom_px_300_214
+value teamkey = runtime teamkey
+value gamepad = runtime gamepad
+value padkind = runtime padkind
+value choice = runtime uitop2   # (uitopN: the n-th "uitop" rule below, from 0: the choices are the third)
+value tmenu = runtime uitop9
+value smsg = runtime uitop13
+value smenu = runtime uitop12
+value quizb = runtime uitop63   # (the Quiz's questions)
+value learnm = runtime uitop99   # (the talk box with its disc on the right)
+value evlist = runtime uitop16
+value smlist = runtime uitop19
+value warp = runtime uitop20
+value charlist = runtime uitop24
+value trlist = runtime uitop26
+value opt = runtime uitop:option_b.bl   # (the pause menu's and the title's copy)
+value team = runtime uitop31
+value shop = runtime uitop32
+value shopl = runtime uitop35
+value gasha = runtime uitop38
+value gres = runtime uitop40
+value gasl = runtime uitop39
+value svcdepth = u32 0x6fdcac > 0x12c > 0x508
+value svcpend = u8 0x6fdcac > 0x12c > 0x520
+value svcmsg = 1 when svcdepth >= 3 or svcpend == 1
+value tedit = runtime uitop42
+value teditb = runtime uitop43
+value tsw = runtime uitop44
+value loc = runtime uitop45
+value loct = runtime uitop47
+value chg = runtime uitop48
+value chgl = runtime uitop50
+value chgc = runtime uitop52
+value bonus = runtime uitop54
+value bonusi = runtime uitop56
+value tips = runtime uitop57
+focus top when bblack >= 97
+focus top when world == 9 and choice == 1
+focus top when world == 9 and smenu == 1
+focus top when world == 9 and shop == 1 or world == 9 and shopl == 1
+focus top when world == 9 and chg == 1 or world == 9 and chgl == 1 or world == 9 and chgc == 1
+focus top when world == 9 and bonus == 1 or world == 9 and bonusi == 1
+value rexp = runtime uitop97
+value rexpc = runtime uitop98
+value zres = runtime uitop25
+focus top when world == 9 and rexp == 1 or world == 9 and rexpc == 1
+value rbl2 = runtime uitop119   # RESULTS-NATIVE
+value rbb = runtime uitop120   # RESULTS-NATIVE
+value rb02 = runtime uitop121   # RESULTS-NATIVE
+value rbat = u32 0x6fbcdc   # RESULTS-NATIVE
+focus top when world == 9 and tips == 1
+focus top when world == 9 and gasha == 1 or world == 9 and gasl == 1 or world == 9 and gres == 1
+focus top when world == 9 and tedit == 1 or world == 9 and teditb == 1 or world == 9 and tsw == 1
+value anote = runtime uitop108
+value letters = runtime letters   # (the keyboard for a name is up)
+focus top when anote == 1
+value tlogo1 = runtime top_px_92_52
+value tlogo2 = runtime top_px_196_68
+value tsky = runtime top_px_20_20
+value sg = runtime startgate
+value company = runtime company
+set mode = 1 when mode == 10 and scene == 35 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 and tsky >= 0x003000 and tsky < 0x100000
+startgate when mode == 1 and world != 9 and scene == 35 and company == 0 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 and tsky >= 0x003000 and tsky < 0x100000 or mode == 1 and world != 9 and scene == 35 and company == 0 and tlogo1 >= 0xf00000 and tlogo1 < 0xfff000 and tlogo2 >= 0xf00000 reset after 60 when mode == 10 or world == 9 or mode == 1 and world != 9 and scene == 35 and company == 0 and tmenu == 0 and opt == 0 and smsg == 0 and smenu == 0 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040
+focus top when sg == 1
+value notices = runtime notices
+focus top when notices == 1
+value skip = runtime skipintro
+autopress A every 20 until skip == 0 or sg == 1 or world == 9 or mode == 10 or tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 and tsky >= 0x003000 and tsky < 0x100000
+image ui/press_start_key.png for start at 137.7 173 124.6 when sg == 1 and gamepad == 0 or sg == 1 and padkind == 0
+image ui/press_start_xbox.png for pad start at 146.35 173 107.3 when sg == 1 and gamepad == 1 and padkind == 1
+image ui/press_start_playstation.png for pad start at 133.85 173 132.3 when sg == 1 and gamepad == 1 and padkind == 2
+image ui/press_start_nintendo.png for pad start at 146.35 173 107.3 when sg == 1 and gamepad == 1 and padkind == 3
+focus top when mode == 1 and world != 9 and tmenu == 1
+focus top when mode == 1 and world != 9 and smsg == 1
+focus top when mode == 1 and world != 9 and smenu == 1
+focus top when mode == 1 and world != 9 and opt == 1 and scene == 35
+focus top when mode == 1 and world != 9 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 and tsky >= 0x003000 and tsky < 0x100000 or mode == 1 and world != 9 and tlogo1 >= 0xf00000 and tlogo1 < 0xfff000 and tlogo2 >= 0xf00000
+value bback1 = runtime bottom_px_8_216
+value bback2 = runtime bottom_px_24_232
+value bback3 = runtime bottom_px_16_220
+image ui/back_label.png at 35 217.5 27.6 bottom when bback1 >= 0xb00000 and bback1 < 0xe81010 and bback2 >= 0xb00000 and bback2 < 0xe81010 and bback3 < 0x101010 or bback1 >= 0xc01818 and bback1 < 0xe03838 and bback3 >= 0xc01818 and bback3 < 0xe03838 and bback2 >= 0x901818 and bback2 < 0xb03030
+value ngrace = runtime uitop67
+value ngsex = runtime uitop69
+value ngpart = runtime uitop71
+value ngcos = runtime uitop73
+value ngcol = runtime uitop75
+focus top when mode == 1 and world != 9 and ngrace == 1 or mode == 1 and world != 9 and ngsex == 1 or mode == 1 and world != 9 and ngpart == 1 or mode == 1 and world != 9 and ngcos == 1 or mode == 1 and world != 9 and ngcol == 1
+value mproom = runtime uitop111
+value mplocal = runtime uitop112
+value mptitle = runtime uitop114
+value mpmet = runtime uitop117
+focus top when mode == 1 and world != 9 and mproom == 1 or mode == 1 and world != 9 and mplocal == 1
+focus top when mode == 1 and world != 9 and mptitle == 1 or mode == 1 and world != 9 and mpmet == 1
+value photob = runtime uitop125
+value photom = runtime uitop:photo04_t.bl
+focus top when mode == 1 and world != 9 and photob == 1 or mode == 1 and world != 9 and photom == 1
+value wroom = runtime uitop126
+value wlocal = runtime uitop127
+focus top when world == 9 and wroom == 1 or world == 9 and wlocal == 1
+value sortr = runtime uitop132
+value qrb = runtime uitop133
+focus top when sortr == 1 or qrb == 1
+value dlcp = runtime uitop135
+value dlcp2 = runtime uitop136
+value tlim = runtime uitop137
+value tlim2 = runtime uitop138
+value nlsel = runtime uitop140
+value nreq = runtime uitop142
+value nent = runtime uitop144
+value nrtry = runtime uitop146
+value nres = runtime uitop148
+value nrdy = runtime uitop150
+value nstg = runtime uitop152
+value nteam = runtime uitop:net_team_l2_b.bl   # (which team fights)
+value nwifi = runtime uitop154
+value ngp = runtime uitop156
+value ngpi = runtime uitop158
+focus top when dlcp == 1 or dlcp2 == 1 or tlim == 1 or tlim2 == 1 or nlsel == 1 or nreq == 1 or nent == 1 or nrtry == 1 or nres == 1
+focus top when nrdy == 1 or nstg == 1 or nwifi == 1 or ngp == 1 or ngpi == 1
+value tchar = runtime uitop24
+value tmove = runtime uitop100
+value tteach = runtime uitop122
+value trk = runtime uitop164
+value tpause = runtime uitop:adv_pause_b.bl
+value tlearn = runtime uitop:learn_b.bl
+value tpart = 1 when nlsel == 1 until mplocal == 1 or wlocal == 1 or mproom == 1 or wroom == 1 or tmenu == 1 or tpause == 1 or tlearn == 1
+value tafter = 1 when tteach == 1 and tpart == 1 until tchar == 1 or nrtry == 1 or nlsel == 1 or tpart == 0
+value tlist = 1 when tchar == 1 and tpart == 1 or tmove == 1 and tpart == 1 and tteach == 0 and tafter == 0 until tteach == 1 or nlsel == 1 or tpart == 0
+value tpick = 1 when tmove == 1 and tlist == 1
+value trade = 1 when tlist == 1 or trk == 1 or tafter == 1
+focus top when trade == 1
+focus top when mode == 1 and world != 9 and company == 1
+pip 50 side when mode == 1 and world != 9
+focus both when mode == 1 and world != 9
+value fctl = u8 0x6fe58b
+startas A after 90 when mode == 1 and world == 0 and smsg != 0 and smenu == 0 and tmenu == 0 or mode == 1 and world == 0 and fctl == 3 and tlogo1 == 0 and tsky == 0 and tmenu == 0 and smsg == 0 or mode == 1 and scene == 33 or mode == 1 and scene == 34
+minimap 160 106 106 below 25 when world == 9 and fctl == 1 and helpbtn == 0 and choice == 0 and rbat == 0 or world == 9 and fctl == 1 and helpbtn == 0 and choice == 0 and rbl2 == 0 and rbb == 0 and rb02 == 0
+bind back map
+map 0 0 320 204 tap 160 100 when world == 9 and fctl == 1 and helpbtn == 0 and choice == 0 and rbat == 0 or world == 9 and fctl == 1 and helpbtn == 0 and choice == 0 and rbl2 == 0 and rbb == 0 and rb02 == 0
+texcrop 49403f46503a597a 1ddcb116f6e9a88d 6 6 72 72 0 0 18 18 round
+texcrop 1c6bb2c6ea3e106e 1ddcb116f6e9a88d 90 6 72 72 0 0 18 18 round
+texcrop e71a5772d5da34d8 1ddcb116f6e9a88d 174 6 72 72 0 0 18 18 round
+texcrop a01b3b7374c81e90 1ddcb116f6e9a88d 6 90 72 72 0 0 18 18 round
+texcrop 6ef6e7116d497fc5 1ddcb116f6e9a88d 90 90 72 72 0 0 18 18 round
+texcrop 991d454c771603ee 1ddcb116f6e9a88d 174.25 90 72 72 0 0 18 18 round
+texcrop ed0b352f23f43a11 1ddcb116f6e9a88d 5.5 175.25 71.5 71.5 0 0 18 18 round
+value pmenu = runtime uitop123   # PAUSE-NATIVE
+value pa = runtime bottom_px_38_22
+value ps = runtime bottom_px_144_22
+value pade = runtime bottom_px_14_22
+value bf1 = u32 0x6fc14c
+value bf2 = u32 0x6fc150
+value bf3 = u32 0x6fbee8
+value bf4 = u32 0x6fc0f0
+value bptr = u32 0x6fbcdc
+focus top when world == 9 and bptr == 0 and smsg == 1 and fctl != 1
+value bphase = u32 0x6fbef4 > 0x62c
+value bobj = u32 0x6fbef4 > 0x628
+value amenu = runtime uitop3
+value smove = runtime uitop5
+focus top when world == 9 and pmenu == 1
+focus top when world == 9 and bptr == 0 and bgreen >= 90 and helpbtn != 0
+focus top when world == 9 and opt == 1 and fctl == 1 and pa in 0xf0a000..0xffff60 and ps in 0xf0a000..0xffff60
+focus top when world == 9 and bptr != 0 and bphase != 20
+uiwide transforms 0x53a3a8 0x53ad6c 0x53bf5c 0x53af50 0x53b658
+uiwide cull 0x7737e8 0x54879c 0x5478b4
+uiwide btl_map_b.bl Picture_map_back01 middle
+uiwide adventure_t.bl Null_search middle
+uiwide adventure_t.bl Null_look01 middle
+uiwide btl_order_b.bl Null_energy_efc middle
+uiwide adventure_t.bl Null_search02 middle
+uiwide adventure_t.bl Null_look02 middle
+uiwide btl_order_b.bl List_status_player01 left
+uiwide btl_order_b.bl List_status_enemy01 right
+uiwide btl_order_b.bl Part_btl_order_gauge_maxfusion01_player0 middle
+uiwide btl_order_b.bl Part_btl_order_gauge_maxfusion01_player01 middle
+uiwide btl_order_b.bl Part_btl_order_gauge_maxfusion01_enemy01 middle
+uiwide photo04_t.bl Null_model_char01 middle
+uiwide photo04_t.bl Null_model_char02 middle
+uiwide radar_ssid_t.bl Picture_radar_ssid_icon01 middle
+uipatch 0x3fad64 0x430 0x10 Picture_map_back01@btl_map_icon 0x78 0xb0000000
+uinode btl_map_b.bl Picture_map_back01 0 2000 0.01
+uinode btl_map_b.bl Picture_map_back01 -409.5 252 2.4 2.45 when teamkey == 1
+uinode btl_map_b.bl Picture_map 20.7 15.1 0.56 when teamkey == 1
+uinode btl_map_b.bl Null_icon 20.7 15.1 0.7 when teamkey == 1
+uitouch 0x544f84 0x54d444 0x55076c
+uitap msg_button01_b.bl
+uianswer msg_button_select02_b.bl msg_button_select01_b.bl
+uiround 0x5478b4 0x54879c
+uitop 0x3fd910 btl_map_b.bl 372 14 0.42 hide when bobj >= 0x14000000 and bphase < 3 or bobj >= 0x14000000 and bphase == 14 or bobj >= 0x14000000 and bphase == 16 or bobj >= 0x14000000 and bphase == 15 or bobj >= 0x14000000 and bphase == 18 or bobj >= 0x14000000 and bphase == 7 or bobj >= 0x14000000 and bphase == 10 or bobj >= 0x14000000 and bphase == 11 or bobj >= 0x14000000 and bphase == 12 or bobj >= 0x14000000 and bphase == 13 or bobj >= 0x14000000 and bphase == 20 or pmenu == 1 or bobj < 0x14000000 and amenu == 0 and smove == 0 and teamkey == 0
+uihide btl_map_b.bl Null_map_shadow   # the radar's corner shading: square, so it showed as a dark box beside the round radar
+uitop 0x3fd910 btl_order_b.bl 200 120 1 hide when bobj >= 0x14000000 and bphase < 3 or bobj >= 0x14000000 and bphase == 7 or bobj >= 0x14000000 and bphase == 16 or bobj >= 0x14000000 and bphase == 10 or bobj >= 0x14000000 and bphase == 11 or bobj >= 0x14000000 and bphase == 12 or bobj >= 0x14000000 and bphase == 13 or bobj >= 0x14000000 and bphase == 20 or pmenu == 1 or bobj < 0x14000000 and amenu == 0 and smove == 0 and teamkey == 0
+uinode btl_order_b.bl Null_status 0 600 0.85
+uinode btl_order_b.bl List_status_player01 -203 0
+uinode btl_order_b.bl List_status_enemy01 203 0
+uinode btl_order_b.bl Null_status 0 -15 0.74 when teamkey == 1
+uinode btl_order_b.bl Null_status 0 600 0.85 when teamkey == 0
+uihide btl_order_b.bl Text_maxfusion01
+uinode btl_order_b.bl Null_maxfusion01 52 -53 0.48
+uinode btl_order_b.bl Part_btl_order_gauge_maxfusion01_player0 -105 -120
+uinode btl_order_b.bl Part_btl_order_gauge_maxfusion01_player01 -105 -120
+uinode btl_order_b.bl Part_btl_order_gauge_maxfusion01_enemy01 105 -120
+uinode btl_order_b.bl Part_type_all01 52 -109 0.6
+uinode btl_order_b.bl HorizontalBar_btl_order_terms_back01 52 -600 0.5
+uinode btl_order_b.bl HorizontalBar_btl_order_terms_back01 52 -82 0.5 when teamkey == 1
+uinode btl_order_b.bl HorizontalBar_btl_order_terms_back01 52 -600 0.5 when teamkey == 0
+value radarup = runtime uitop:btl_map_b.bl
+image ui/radar_ring.png at 343.5 0 57 when radarup == 1 and teamkey == 0
+image ui/radar_ring.png at 360.55 0.05 39.9 when radarup == 1 and teamkey == 1
+value bhud = runtime uitop1
+image ui/teams_key.png key C for team at 346 57 52 when bhud == 1 and gamepad == 0 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18 and choice == 0 or bhud == 1 and padkind == 0 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18 and choice == 0
+image ui/teams_xbox.png for pad team at 346.5 57 51 when bhud == 1 and gamepad == 1 and padkind == 1 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18 and choice == 0
+image ui/teams_playstation.png for pad team at 346.5 57 51 when bhud == 1 and gamepad == 1 and padkind == 2 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18 and choice == 0
+image ui/teams_nintendo.png for pad team at 346.5 57 51 when bhud == 1 and gamepad == 1 and padkind == 3 and teamkey == 0 and bphase != 14 and bphase != 15 and bphase != 18 and choice == 0
+uitop 0x3fd910 msg_button_select01_b.bl
+uihide msg_button_select01_b.bl Part_msg_back01
+uinode msg_button_select01_b.bl Part_window_dra01 2000 2000
+uitext 0x541d48 0x6df178 0x6df4b4
+uitop 0x3fd910 btl_order02_tb.bl keep hide when teamkey == 1 and bhud == 1
+uitop 0x3fd910 btl_order02_l2_tb.bl keep hide when teamkey == 1 and bhud == 1
+uitop 0x3fd910 btl_finsel_tb.bl keep hide when teamkey == 1 and bhud == 1
+uitop 0x3fd910 btl_finsel_l2_tb.bl keep hide when teamkey == 1 and bhud == 1
+uitop 0x3fd910 btl_finsel_l3_tb.bl keep hide when teamkey == 1 and bhud == 1
+uitop 0x3fd910 btl_order_st_name01_tb.bl keep hide when teamkey == 1 and bhud == 1
+value lang = u8 0x6fe9bc
+value tname0 = u16 0x6fc1d0 > 0xc30 > 4 > 0x24
+value tname1 = u16 0x6fc1d0 > 0xc30 > 4 > 0x34
+value tname2 = u16 0x6fc1d0 > 0xc30 > 4 > 0x44
+value tname3 = u16 0x6fc1d0 > 0xc30 > 4 > 0x54
+value tname4 = u16 0x6fc1d0 > 0xc30 > 4 > 0x64
+value tname5 = u16 0x6fc1d0 > 0xc30 > 4 > 0x74
+value tname6 = u16 0x6fc1d0 > 0xc30 > 4 > 0x84
+value tname7 = u16 0x6fc1d0 > 0xc30 > 4 > 0x94
+text16 tname0 8 "Team A" from "Équipe A" "Equipo A" "Squad. A" when lang == 1 or lang == 4 or lang == 5
+text16 tname0 8 "Équipe A" from "Team A" "Equipo A" "Squad. A" when lang == 7
+text16 tname0 8 "Equipo A" from "Team A" "Équipe A" "Squad. A" when lang == 6
+text16 tname0 8 "Squad. A" from "Team A" "Équipe A" "Equipo A" when lang == 8
+text16 tname1 8 "Team B" from "Équipe B" "Equipo B" "Squad. B" when lang == 1 or lang == 4 or lang == 5
+text16 tname1 8 "Équipe B" from "Team B" "Equipo B" "Squad. B" when lang == 7
+text16 tname1 8 "Equipo B" from "Team B" "Équipe B" "Squad. B" when lang == 6
+text16 tname1 8 "Squad. B" from "Team B" "Équipe B" "Equipo B" when lang == 8
+text16 tname2 8 "Team C" from "Équipe C" "Equipo C" "Squad. C" when lang == 1 or lang == 4 or lang == 5
+text16 tname2 8 "Équipe C" from "Team C" "Equipo C" "Squad. C" when lang == 7
+text16 tname2 8 "Equipo C" from "Team C" "Équipe C" "Squad. C" when lang == 6
+text16 tname2 8 "Squad. C" from "Team C" "Équipe C" "Equipo C" when lang == 8
+text16 tname3 8 "Team D" from "Équipe D" "Equipo D" "Squad. D" when lang == 1 or lang == 4 or lang == 5
+text16 tname3 8 "Équipe D" from "Team D" "Equipo D" "Squad. D" when lang == 7
+text16 tname3 8 "Equipo D" from "Team D" "Équipe D" "Squad. D" when lang == 6
+text16 tname3 8 "Squad. D" from "Team D" "Équipe D" "Equipo D" when lang == 8
+text16 tname4 8 "Team E" from "Équipe E" "Equipo E" "Squad. E" when lang == 1 or lang == 4 or lang == 5
+text16 tname4 8 "Équipe E" from "Team E" "Equipo E" "Squad. E" when lang == 7
+text16 tname4 8 "Equipo E" from "Team E" "Équipe E" "Squad. E" when lang == 6
+text16 tname4 8 "Squad. E" from "Team E" "Équipe E" "Equipo E" when lang == 8
+text16 tname5 8 "Team F" from "Équipe F" "Equipo F" "Squad. F" when lang == 1 or lang == 4 or lang == 5
+text16 tname5 8 "Équipe F" from "Team F" "Equipo F" "Squad. F" when lang == 7
+text16 tname5 8 "Equipo F" from "Team F" "Équipe F" "Squad. F" when lang == 6
+text16 tname5 8 "Squad. F" from "Team F" "Équipe F" "Equipo F" when lang == 8
+text16 tname6 8 "Team G" from "Équipe G" "Equipo G" "Squad. G" when lang == 1 or lang == 4 or lang == 5
+text16 tname6 8 "Équipe G" from "Team G" "Equipo G" "Squad. G" when lang == 7
+text16 tname6 8 "Equipo G" from "Team G" "Équipe G" "Squad. G" when lang == 6
+text16 tname6 8 "Squad. G" from "Team G" "Équipe G" "Equipo G" when lang == 8
+text16 tname7 8 "Team H" from "Équipe H" "Equipo H" "Squad. H" when lang == 1 or lang == 4 or lang == 5
+text16 tname7 8 "Équipe H" from "Team H" "Equipo H" "Squad. H" when lang == 7
+text16 tname7 8 "Equipo H" from "Team H" "Équipe H" "Squad. H" when lang == 6
+text16 tname7 8 "Squad. H" from "Team H" "Équipe H" "Equipo H" when lang == 8
+uitop 0x3fd910 top_b.bl 387.5 113 0.75
+uitop 0x3fd910 top_l2_b.bl 387.5 113 0.75
+uinode top_l2_b.bl Null_0 -200 -103
+uinode top_l2_b.bl Null_0 -200 -103 0.86 when lang == 8
+uihide top_l2_b.bl Null_midasi_back
+uinode top_l2_b.bl Part_window_dra01 2000 2000
+uinode top_b.bl Part_button_back01 -303 -18
+uitop 0x3fd910 title_t.bl keep
+uinode title_t.bl Null_0 -78 -25 0.75 when tmenu == 1
+uinode title_t.bl Model_title_logo01 -72 -21.25 0.75 when tmenu == 1
+uitop 0x3fd910 msg_button_select02_b.bl 260 119 0.62
+uinode msg_button_select02_b.bl Part_window_dra01 2000 2000
+uitop 0x3fd910 msg_com02_left01_tb.bl 243 126 0.85
+value netq = 1 when world != 9 and tpart == 1 or world != 9 and company == 1 or world != 9 and mproom == 1 or world != 9 and mplocal == 1 or world != 9 and wroom == 1 or world != 9 and wlocal == 1
+value askr = 1 when world == 9 and smenu == 1 and quizb == 0 and pmenu == 0 or netq == 1 and smenu == 1
+value askt = 1 when world == 9 and quizb == 0 or netq == 1
+uinode msg_com02_left01_tb.bl PartRoot_0 -66 0 when askt == 1 and smsg == 1
+uinode msg_com02_left01_tb.bl Null_message 20 -3.9 0.85 when askt == 1 and smsg == 1 or askr == 1 and smsg == 1
+uinode msg_com02_left01_tb.bl Null_charname 30 0 when askt == 1 and smsg == 1 or askr == 1 and smsg == 1
+uinode msg_com02_right01_tb.bl PartRoot_0 66 0 when askt == 1 and learnm == 1
+uinode msg_com02_left01_tb.bl PartRoot_0 -94.5 20.3 0.87 when askr == 1 and smsg == 1
+uinode msg_com02_right01_tb.bl PartRoot_0 5.5 20.3 0.87 when askr == 1 and learnm == 1
+uinode msg_com02_right01_tb.bl HorizontalBar_0 -51 83 -1 1 when askr == 1 and learnm == 1
+uinode msg_com02_right01_tb.bl Null_message -60.7 -3.9 -0.85 0.85 when askr == 1 and learnm == 1
+uinode msg_com02_right01_tb.bl Null_charname -11 0 -1 1 when askr == 1 and learnm == 1
+uinode msg_button_select02_b.bl List_0 114.5 103.2 1.05 when askr == 1 and smsg == 1 or askr == 1 and learnm == 1
+uitop 0x3fd910 eventlist01_main01_t.bl keep
+uinode eventlist01_main01_t.bl Null_window01 -92 2 0.6
+uinode eventlist01_main01_t.bl Null_window02 -92 2 0.6
+uihide eventlist01_main01_t.bl Picture_midasi_back02 Picture_midasi_back03
+uinode eventlist01_main01_t.bl Text_lv_midasi01 33 -23.5 1.7
+uinode eventlist01_main01_t.bl Text_lv_midasi01 53.25 -23.5 2.15 1.6 when lang < 5
+uinode eventlist01_main01_t.bl HorizontalBar_obi03 40 -38
+uinode eventlist01_main01_t.bl Text_contents01 42 33 0.94
+uinode eventlist01_main01_t.bl Text_contents02 36.6 101 0.78
+uinode eventlist01_main01_t.bl Null_judge01_win01 47.5 -43 0.75
+uiwide eventlist01_main01_t.bl Null_window01 left
+uiwide eventlist01_main01_t.bl Null_window02 left
+uitop 0x3fd910 eventlist01_sub01_t.bl keep
+uinode eventlist01_sub01_t.bl Null_window01 -92 2 0.6
+uinode eventlist01_sub01_t.bl Null_window02 -92 2 0.6
+uihide eventlist01_sub01_t.bl Picture_midasi_back02 Picture_midasi_back03
+uinode eventlist01_sub01_t.bl Text_lv_midasi01 33 -23.5 1.7
+uinode eventlist01_sub01_t.bl Text_lv_midasi01 53.25 -23.5 2.15 1.6 when lang < 5
+uinode eventlist01_sub01_t.bl HorizontalBar_obi03 40 -38
+uinode eventlist01_sub01_t.bl Text_contents01 42 33 0.94
+uinode eventlist01_sub01_t.bl Text_contents02 36.6 101 0.78
+uinode eventlist01_sub01_t.bl Null_judge01_win01 47.5 -43 0.75
+uiwide eventlist01_sub01_t.bl Null_window01 left
+uiwide eventlist01_sub01_t.bl Null_window02 left
+uitop 0x3fd910 eventlist01_b.bl 200 120 1
+uinode eventlist01_b.bl List_0 113 -16.4 0.64
+uihide eventlist01_b.bl Text_short_help01
+image ui/back_label.png at 35 217.5 27.6 when evlist == 1 and smsg == 0
+uitop 0x3fd910 learn03_t.bl keep
+uinode learn03_t.bl Null_midasi -86.5 -74 0.6
+uinode learn03_t.bl midasi02_Picture_line_out01 0 0 0.84 1
+uinode learn03_t.bl List_0 -86.5 -12 0.6
+uitop 0x3fd910 fin_stock_l2_b.bl 200 120 1
+uihide fin_stock_l2_b.bl Picture_midasi_back02 Picture_midasi_back03
+uitop 0x3fd910 fin_stock_b.bl 200 120 1
+uinode fin_stock_b.bl List_0 103 -14 0.75
+uinode fin_stock_l2_b.bl HorizontalBar_mokuteki01_back01 60 105
+uinode fin_stock_l2_b.bl HorizontalBar_mokuteki01_back01 67 105 when lang >= 5
+image ui/back_label.png at 35 217.5 27.6 when smlist == 1 and smsg == 0
+uinode fin_stock_l2_b.bl HorizontalBar_mokuteki01_back01 60 2000 when smlist == 1 and smsg == 1
+uinode fin_stock_l2_b.bl Part_help01 0 2000 when smlist == 1 and smsg == 1
+uitop 0x3fd910 move_b.bl 200 120 1
+uitop 0x3fd910 move_l2_b.bl 200 120 1
+uihide move_l2_b.bl Picture_midasi_back02 Picture_midasi_back03
+uinode move_b.bl Part_button_tab_set01 -108 -71 0.64
+uinode move_b.bl Picture_icon_button_l01 -130 -1
+uinode move_b.bl Picture_icon_button_r01 130 -1
+uinode move_b.bl Text_name 111 0
+uinode move_b.bl List_0 -108 9 0.8
+value warpg = runtime top_px_200_20
+image ui/back_label.png at 35 217.5 27.6 when warp == 1 and smsg == 0 and sortr == 0 and warpg in 0x006000..0x30ff10
+image ui/warp_glass.png at 181 16 219 when warp == 1 and sortr == 0 and warpg in 0x006000..0x30ff10
+image ui/warp_glass_low.png at 181 16 219 when warp == 1 and smsg == 0 and sortr == 0 and warpg in 0x006000..0x30ff10
+uitop 0x3fd910 move_t.bl keep
+uitop 0x3fd910 adv_map_move_t.bl keep only when scene != 36
+uinode move_t.bl Null_map_waku 0 -1000 when warp == 1
+uinode move_t.bl Part_map_info01 -77 -1000 when warp == 1
+uinode move_t.bl Null_areamap -172 -1000 when warp == 1
+uinode adv_map_move_t.bl Part_adv_map_parts01 63.60 8.60 0.8 when warp == 1
+uinode adv_map_move_t.bl Picture_map_back01 -79.50 -10.75 1.2500 when warp == 1
+uinode adv_map_move_t.bl Null_map_shadow -79.50 -10.75 1.2500 when warp == 1
+uinode adv_map_move_t.bl Null_grid -79.50 -10.75 1.2500 when warp == 1
+uiwide move_b.bl Part_button_tab_set01 left
+uiwide move_b.bl List_0 left
+uiwide adv_map_move_t.bl Null_icon middle
+uiwide adv_map_move_t.bl Picture_map middle
+uitop 0x3fd910 zukan_b.bl 200 120 1
+uirows zukan_b.bl List_0 1 12
+uinode zukan_b.bl List_0 34 86 0.52
+uinode zukan_b.bl List_0 39 86 0.51 when lang == 5 or lang == 8
+uinode zukan_b.bl Part_scrollbar02 0 44 1.8 1.2
+uihide zukan_b.bl Text_short_help01
+image ui/back_label.png at 35 217.5 27.6 when charlist == 1 and smsg == 0 and learnm == 0 and anote == 0 or charlist == 1 and smsg == 0 and learnm == 0 and trade == 0
+uitop 0x3fd910 zukan_t.bl keep
+uinode zukan_t.bl Null_status -105.25 24 0.75 when team == 1
+uinode zukan_t.bl Null_finisher02 -105.25 46.5 0.75 when team == 1
+uinode zukan_t.bl Null_status -111.5 13 0.7 when charlist == 1
+uinode zukan_t.bl Null_finisher02 -111.5 34 0.7 when charlist == 1
+uidepth zukan_t.bl Model_char
+uinode zukan_t.bl Model_char 0 -2 0.7 when charlist == 1 or team == 1
+uinode zukan_t.bl Part_type_all01 181 -72 0.8 when charlist == 1 or team == 1
+uinode zukan_t.bl Null_fusion_info01 -194 33 when team == 1
+uinode zukan_t.bl Null_fusion_now01 32 -87 0.75 when team == 1
+uinode zukan_t.bl Null_fusion_info01 24 -115 0.66 when charlist == 1
+uinode zukan_t.bl Null_fusion_now01 27.5 -144 0.66 when charlist == 1
+uinode reward01_t.bl Null_status -91 11.5 0.85
+uitop 0x3fd910 reward01_b.bl 200 120 1
+uinode reward01_b.bl List_0 112 17 0.7
+value trb1 = runtime top_pxl_15_214
+value trb2 = runtime top_pxl_10_218
+value trb3 = runtime top_pxl_10_232
+value trb4 = runtime top_pxl_20_232
+image ui/back_label.png at 35 217.5 27.6 when trlist == 1 and smsg == 0 and sortr == 0 and trb1 in 0x580000..0xff3838 and trb2 in 0x580000..0xff3838 or trlist == 1 and smsg == 0 and sortr == 0 and trb3 in 0x2c2e34..0x505260 and trb4 in 0x2c2e34..0x505260
+uitop 0x3fd910 reward01_l2_b.bl 329 170.8 0.6
+uihide reward01_l2_b.bl Picture_midasi_back01 Picture_midasi_back02 Picture_midasi_back03
+uinode reward01_l2_b.bl Text_help_1 188.5 0 1.3 when lang < 5
+uiwide reward01_t.bl Null_status left
+uiwide reward01_l2_b.bl Null_0 right
+uitop 0x3fd910 option_b.bl 200 120 1 only when world == 9
+uitop 0x3fd910 option_l2_b.bl 200 120 1 only when world == 9
+uitop 0x3fd910 adv_pause_t.bl keep
+uihide option_b.bl Text_short_help01
+uinode option_l2_b.bl Text_help_0 137.5 4
+uinode option_l2_b.bl Text_help_1 145 4
+uinode option_b.bl Part_button_decide01 0 0
+image ui/back_label.png at 35 217.5 27.6 when world == 9 and opt == 1 and fctl == 1 and pa in 0xf0a000..0xffff60 and ps in 0xf0a000..0xffff60 and smsg == 0
+uinode adv_pause_t.bl Part_midasi01 0 2000 when opt == 1 and fctl == 1 and pa in 0xf0a000..0xffff60 and ps in 0xf0a000..0xffff60
+uinode adv_pause_t.bl Part_mokuteki01 0 2000 when opt == 1 and fctl == 1 and pa in 0xf0a000..0xffff60 and ps in 0xf0a000..0xffff60
+uinode option_b.bl@title List_0 0 -14
+uihide option_l2_b.bl@title Null_midasi_back
+uinode option_l2_b.bl@title Null_0 -108.8 -111.8
+uinode option_l2_b.bl@title Text_help_0 121 -4 0.88
+uinode option_l2_b.bl@title Text_help_1 127.6 -4 0.88
+uihide option_b.bl@title Text_short_help01
+uinode option_b.bl@title Part_button_decide01 -55.9 -30.6
+uinode option_b.bl@title Part_button_shortcut_x01 98.5 -131
+uinode option_b.bl@title Part_button_back01 76.7 -23.6
+image ui/back_label.png at 238 170.5 20 when world != 9 and opt == 1 and fctl == 1 and pa in 0xf0a000..0xffff60 and ps in 0xf0a000..0xffff60 and smsg == 0
+uinode title_t.bl Null_0 -78 -25 0.75 when mode == 1 and world != 9 and opt == 1 and scene == 35
+uinode title_t.bl Model_title_logo01 -72 -21.25 0.75 when mode == 1 and world != 9 and opt == 1 and scene == 35
+uitop 0x3fd910 nakama01_b.bl 200 120 1
+uinode nakama01_b.bl Part_team01 92 99 0.48
+uinode nakama01_b.bl Text_leader -106 51 1.25
+uihide nakama01_b.bl Null_obi Text_short_help01
+uinode nakama01_b.bl Null_cost01 -190 0
+image ui/back_label.png at 35 217.5 27.6 when team == 1 and smsg == 0
+uitop 0x3fd910 shop_cos_b.bl 320 88 0.6
+uitop 0x3fd910 shop_cos_l2_b.bl 320 88 0.6
+uitop 0x3fd910 shop_cos_l3_b.bl 320 88 0.6
+uitop 0x3fd910 shop_cos02_b.bl 320 88 0.6
+uitop 0x3fd910 shop_cos02_l2_b.bl 320 88 0.6
+uitop 0x3fd910 charamake_cos_t.bl keep
+uihide shop_cos_l3_b.bl Part_window_dra01
+uihide shop_cos_l2_b.bl Null_midasi_back Part_help01
+uihide shop_cos02_l2_b.bl Null_midasi_back
+uinode shop_cos_l2_b.bl Null_0 -83 -100
+uinode shop_cos_l2_b.bl Null_0 -44 -100 0.72 when lang == 7
+uinode shop_cos02_l2_b.bl Null_0 -83 -100
+uinode shop_cos02_l2_b.bl Null_0 -44 -100 0.72 when lang == 7
+uinode shop_cos02_l2_b.bl Null_0 -98 -100 when lang == 5
+uinode shop_cos02_l2_b.bl Null_0 -105 -100 when lang == 8
+uinode shop_cos_b.bl Part_button_back01 -200 53.333 1.666667
+uinode shop_cos02_b.bl Part_button_back01 -200 53.333 1.666667
+image ui/back_label.png at 35 217.5 27.6 when shop == 1 and smsg == 0 or shopl == 1 and smsg == 0 and smenu == 0 and anote == 0
+value buyq = 1 when shopl == 1 and smenu == 1 and smsg == 0
+uinode msg_button_select02_b.bl List_0 114.5 -95 1.05 when buyq == 1
+uinode shop_cos02_b.bl List_0 -10 2000 when buyq == 1
+uinode shop_cos02_b.bl Part_button_back01 -200 2000 1.666667 when buyq == 1
+uinode charamake_cos_t.bl Null_model_char -25 0 when shop == 1 or shopl == 1
+uinode gasya_t.bl Part_adv_pause_energy01 -38.2 -5.4 0.8
+uinode gasya_t.bl Part_gamecoin01 -56 4
+uitop 0x3fd910 gasya_b.bl 295 112 0.76 hide when gres == 1 or smsg == 1 or anote == 1 or gasl == 1 and svcmsg == 1
+uitop 0x3fd910 gasya_l2_b.bl 295 112 0.76 hide when gres == 1
+uihide gasya_l2_b.bl Part_window_dra01 Null_midasi_back
+uinode gasya_l2_b.bl Null_0 -111.4 -95
+uinode gasya_l2_b.bl Text_help_1 123.25 0 0.85
+uinode gasya_l2_b.bl Text_help_0 116.9 0 0.85
+uinode gasya_b.bl Part_button_back01 -125 10.526 1.315789
+uiwide gasya_b.bl Part_button_back01 left
+value mback = runtime top_px_9_217
+image ui/back_label.png at 35 217.5 27.6 when gasha == 1 and smsg == 0 and sortr == 0 and mback in 0x580000..0xff3838 or gasha == 1 and smsg == 0 and sortr == 0 and mback in 0x2c2e34..0x505260
+uitop 0x3fd910 gasya02_t.bl keep
+uinode msg_com02_left01_tb.bl PartRoot_0 -92.3 -134.9 0.88 when gasl == 1
+uinode msg_button_select02_b.bl List_0 114.5 -111.2 1.05 when gasl == 1 and smenu == 1
+uinode gasya_t.bl Part_adv_pause_energy01 -38.2 14.6 0.8 when gasl == 1 and smsg == 1
+uinode gasya_l2_b.bl Null_0 -111.4 2000 when gasl == 1 and smsg == 1 or gasl == 1 and anote == 1 or gasl == 1 and svcmsg == 1
+uitop 0x3fd910 arena_team_t.bl keep
+uinode arena_team_t.bl Part_team01 0 56.3 0.9 when tedit == 1 or teditb == 1
+uitop 0x3fd910 team01a_b.bl 315 76 0.58
+uitop 0x3fd910 team01b_b.bl 315 76 0.58
+uinode team01a_b.bl Part_button_back01 -198.276 75.862 1.724138
+uinode team01a_b.bl Part_button_shortcut_set01 -198.276 75.862 1.724138
+uinode team01a_b.bl Part_button_shortcut_a01 -198.276 75.862 1.724138
+uinode team01b_b.bl Part_button_back01 -198.276 75.862 1.724138
+uinode team01b_b.bl Part_button_shortcut_set01 -198.276 75.862 1.724138
+uihide team01a_b.bl Text_short_help01
+uihide team01b_b.bl Text_short_help01
+image ui/back_label.png at 35 217.5 27.6 when tedit == 1 and smsg == 0 and anote == 0 and letters == 0 or teditb == 1 and smsg == 0 and anote == 0 and letters == 0
+uitop 0x3fd910 team02_b.bl 298 185.6 0.7
+uihide team02_b.bl Null_obi Text_short_help01
+uinode team02_b.bl button_back01 -140 -93.714 1.428571
+uinode team02_b.bl Part_button_shortcut_set01 -140 -93.714 1.428571
+uinode team02_b.bl Null_deside01 -268.571 -405.857 1.428571
+uinode team02_b.bl Part_button_decide01 -377.857 -38 0.857143
+uinode team02_b.bl Part_button_decide01 -356.34 -26.21 0.75 when lang >= 5
+uinode team02_b.bl Null_cost01 -174.29 97
+uinode team02_b.bl Text_team01 -68 -50
+uinode team02_b.bl Part_help01 -18.5 -46
+image ui/back_label.png at 35 217.5 27.6 when tsw == 1 and smsg == 0
+uinode team02_b.bl list_nakama01 0 2000 0.9 when tsw == 1 and smsg == 1
+uinode team02_b.bl Part_button_decide01 -377.857 2000 0.857143 when tsw == 1 and smsg == 1
+uinode team02_b.bl Null_cost01 -174.29 2000 when tsw == 1 and smsg == 1
+uinode team02_b.bl button_back01 -140 2000 1.428571 when tsw == 1 and smsg == 1
+uinode zukan_t.bl Null_status -119 8.6 0.64 when tsw == 1
+uinode zukan_t.bl Null_finisher02 -119 28 0.64 when tsw == 1
+uinode zukan_t.bl Model_char 0 -25 0.52 when tsw == 1
+uinode team02_b.bl Part_team01 31 -33 0.9
+uinode team02_b.bl Part_team01 31 -42 0.9 when tsw == 1 and smsg == 1   # (G2: "Leader" clear of a question's box)
+uinode zukan_t.bl Part_type_all01 181 -72 0.8 when tsw == 1
+uinode zukan_t.bl Null_fusion_now01 27.5 -144 0.66 when tsw == 1
+uinode zukan_t.bl Null_fusion_info01 0 2000 when tsw == 1
+uitop 0x3fd910 location_b.bl 200 120 1
+uitop 0x3fd910 location_l2_b.bl 200 120 1
+uihide location_l2_b.bl Part_window_dra01 Picture_midasi_back02 Picture_midasi_back03
+uinode location_b.bl List_0 116 -8 0.62
+image ui/back_label.png at 35 217.5 27.6 when loc == 1 and smsg == 0
+uitop 0x3fd910 location_t.bl keep
+uinode location_t.bl Null_0 -82 -8 0.6 when loc == 1
+uinode location_t.bl Part_eventlist_text_parts01 -82 77 0.6 when loc == 1
+uinode location_t.bl Picture_0 136.7 0 1.68 1 when loc == 1
+uinode location_t.bl Text_0 -81.3 -3 0.595 1 when loc == 1
+uinode location_t.bl Picture_0 335 -141.7 0.675 12 when loc == 1 and anote == 1
+uinode location_t.bl Text_0 0 -8.1 1.333 0.075 when loc == 1 and anote == 1
+uinode location_t.bl Null_0 -112 -8 0.6 when loc == 1 and anote == 1
+uinode location_t.bl Picture_0 310 -141.7 0.8 12 when loc == 1 and anote == 1
+uinode location_t.bl Text_0 -33 -8.1 1.125 0.075 when loc == 1 and anote == 1
+uinode location_b.bl List_0 116 2000 0.62 when loc == 1 and anote == 1
+uinode location_b.bl Part_button_shortcut_a01 0 2000 when loc == 1 and anote == 1
+uitop 0x3fd910 charamake03_b.bl 320 88 0.6 only when world == 9
+uitop 0x3fd910 charamake03_l2_b.bl 320 88 0.6 only when world == 9
+uitop 0x3fd910 charamake04_b.bl 320 88 0.6 only when world == 9
+uitop 0x3fd910 charamake04_l2_b.bl 320 88 0.6 only when world == 9
+uirows charamake04_b.bl List_0 7
+uinode charamake04_b.bl List_0 -10 39
+uitop 0x3fd910 charamake05_b.bl 320 88 0.6 only when world == 9
+uitop 0x3fd910 charamake05_l2_b.bl 320 88 0.6 only when world == 9
+uihide charamake03_l2_b.bl Part_window_dra01 Null_midasi_back
+uihide charamake04_l2_b.bl Part_window_dra01 Null_midasi_back
+uihide charamake05_l2_b.bl Part_window_dra01 Null_midasi_back
+uinode charamake03_l2_b.bl Null_0 -83 -100
+uinode charamake04_l2_b.bl Null_0 -83 -100
+uinode charamake05_l2_b.bl Null_0 -83 -100
+uinode charamake05_l2_b.bl Null_0 -97 -100 when lang == 7
+uihide charamake03_b.bl Text_short_help01
+uihide charamake04_b.bl Text_short_help01
+uinode charamake03_b.bl Part_button_back01 -200 53.333 1.666667
+uinode charamake04_b.bl Part_button_back01 -200 53.333 1.666667
+uinode charamake05_b.bl Part_button_back01 -200 53.333 1.666667
+image ui/back_label.png at 35 217.5 27.6 when chg == 1 and smsg == 0 or chgl == 1 and smsg == 0 or chgc == 1 and smsg == 0
+uinode charamake03_b.bl Part_button_decide01 -70 116.67
+uinode charamake03_b.bl List_0 -2 2000 when chg == 1 and smenu == 1
+uinode charamake03_l2_b.bl Null_0 -83 2000 when chg == 1 and smenu == 1
+uinode charamake03_b.bl Part_button_decide01 -70 2000 when chg == 1 and smenu == 1
+uinode charamake03_b.bl Part_button_back01 -200 2000 when chg == 1 and smenu == 1
+uinode charamake_cos_t.bl Null_model_char -25 0 when chg == 1 or chgl == 1 or chgc == 1
+uinode charamake_cos_t.bl Text_nocos -25 10 when chg == 1 or chgl == 1 or chgc == 1
+uitop 0x3fd910 loginbonus_b.bl 166 106 0.6
+uitop 0x3fd910 loginbonus_l2_b.bl 166 106 0.6
+uihide loginbonus_l2_b.bl Part_window_dra01 Null_midasi_back
+uinode loginbonus_l2_b.bl Null_0 223.3 -153.3 1.1667
+uitop 0x3fd910 loginbonus_info01_tb.bl 200 120 1
+uitop 0x3fd910 loading_tipslist_b.bl 200 120 1
+uitop 0x3fd910 loading_tipslist_l2_b.bl 200 120 1
+uinode loading_tipslist_b.bl List_0 -1 60 0.6
+image ui/back_label.png at 35 217.5 27.6 when tips == 1 and smsg == 0
+uihide loading_tipslist_l2_b.bl Part_window_dra01 Null_midasi_back
+uinode loading_tipslist_l2_b.bl Null_0 -82 -9
+uinode loading_tipslist_l2_b.bl Text_help_1 123.25 0 0.85
+uinode loading_tipslist_l2_b.bl Text_help_0 116.9 0 0.85
+uitop 0x3fd910 loading_t.bl keep
+uinode loading_t.bl Part_window_obi01 0 -52 0.7 when tips == 1
+uinode loading_t.bl Null_window 0 -52 0.7 when tips == 1
+uinode loading_t.bl Picture_dragonball01 -96 -51 when tips == 1
+uinode loading_t.bl Text_midasi01 -65 -59 when tips == 1
+uinode loading_t.bl Text_midasi02 60 -61 when tips == 1
+uinode loading_t.bl Picture_dragonball01 -13 -51 when tips == 1 and lang >= 6
+uinode loading_t.bl Text_midasi01 18 -59 when tips == 1 and lang >= 6
+uinode loading_t.bl Text_midasi02 143 -61 when tips == 1 and lang >= 6
+uinode midasi01_tb.bl Picture_midasi_back02 0 2000 when tips == 1
+uinode midasi01_tb.bl Picture_midasi_back03 1 2000 when tips == 1
+value learnl = runtime uitop60
+value learnb = runtime uitop61
+uitop 0x3fd910 learn_l2_b.bl 200 120 1 hide when learnb == 0 and tpick == 0
+uitop 0x3fd910 learn_b.bl 200 120 1 only when world == 9
+uihide learn_l2_b.bl Part_window_dra01 Picture_midasi_back02 Picture_midasi_back03
+uinode learn_l2_b.bl HorizontalBar_mokuteki01_back01 60 105
+uinode learn_l2_b.bl HorizontalBar_mokuteki01_back01 67 105 when lang >= 5
+uinode learn_b.bl List_0 108.5 -20 0.75
+focus top when world == 9 and learnb == 1
+value repl = runtime uitop100
+focus top when world == 9 and repl == 1
+value lsel = runtime uitop122   # LEARN-NATIVE
+focus top when world == 9 and lsel == 1
+value quizl = runtime uitop62
+value quizban = runtime uitop64
+value quizm = runtime uitop65
+uitop 0x3fd910 quiz_l2_b.bl 200 120 1 only when world == 9
+uitop 0x3fd910 quiz_b.bl 200 120 1 only when world == 9
+uihide quiz_l2_b.bl Part_window_dra01
+uinode quiz_b.bl List_0 113 -28 0.64
+uinode quiz_l2_b.bl Part_help01 115.5 -25.2 0.64
+uinode quiz_l2_b.bl HorizontalBar_help01_back01 0 80 0.5 1
+uinode quiz_l2_b.bl Picture_mokuteki01_icon02 -242 0 2 1
+uinode quiz_l2_b.bl Text_help01_body 126 -2 2 1
+uinode quiz_b.bl Part_button_back01 325.5 0
+image ui/back_label.png at 360.5 217.5 27.6 when quizb == 1 and smsg == 0 and sortr == 0
+uinode quiz_b.bl List_0 113 2000 0.64 when quizb == 1 and choice == 1
+uinode quiz_l2_b.bl Part_help01 115.5 2000 0.64 when quizb == 1 and choice == 1
+value qsvc = u8 0x6fced8 > 0x10a1
+value fsvc = u32 0x6fced8 > 0x10b4
+value fsf0 = u32 0x6fced8 > 0x109c
+value fsf1 = u32 0x6fced8 > 0x10a0
+value fsf2 = u32 0x6fced8 > 0x10a4
+uitop 0x3fd910 midasi02_tb.bl 200 48 1 only when world == 9 and qsvc == 1 and fsvc >= 0x64
+uitop 0x3fd910 quiz02_b.bl 330 97 0.62 only when world == 9
+focus top when world == 9 and quizl == 1 or world == 9 and quizb == 1
+focus top when world == 9 and quizban == 1 or world == 9 and quizm == 1 and fctl != 1
+focus top when world == 9 and qsvc == 1 and fsvc >= 0x64
+focus top when world == 9 and fsvc == 0x70 and bptr == 0
+value rcorner = runtime bottom_px_10_10
+value tcorner = runtime top_px_10_10
+focus top when world == 9 and bptr != 0 and rbl2 == 1 or world == 9 and bptr != 0 and rbb == 1 or world == 9 and bptr != 0 and rb02 == 1
+value lcorner = runtime bottom_px_10_10
+focus top when world == 9 and bptr != 0 and bgreen < 20 and lcorner >= 0x006000 and lcorner < 0x300000
+focus top when world == 9 and bptr == 0 and zres == 1 and tcorner >= 0x007000 and tcorner < 0x300000 and lcorner >= 0x007000 and lcorner < 0x300000
+focus top when world == 9 and bptr == 0 and fctl != 1 and bgreen >= 45 and helpbtn == 0
+focus top when world == 9 and bptr == 0 and helpbtn == 0 and bgreen < 45 and rcorner >= 0x000100 and rcorner < 0x0f5c00
+focus top when world == 9 and helpbtn == 0 and bgreen < 20 and bblack >= 75
+value ttitle = runtime top_px_90_14
+value twhite = runtime top_px_100_12
+focus top when world == 9 and ttitle >= 0xc00000 and ttitle <= 0xd81818 and twhite >= 0xf0f0f0
+focus top when world == 9 and evlist == 1
+focus top when world == 9 and smlist == 1
+focus top when world == 9 and warp == 1
+focus top when world == 9 and charlist == 1
+focus top when world == 9 and trlist == 1
+focus top when world == 9 and team == 1
+focus top when world == 9 and loc == 1 or world == 9 and loct == 1 and fctl != 1
+value prof1 = runtime uitop78
+value prof2 = runtime uitop79
+value prof3 = runtime uitop82
+value proft = runtime top_px_110_12
+value arena02 = runtime uitop86
+value atnm = runtime uitop88
+value abtl = runtime uitop90
+value fav = runtime uitop91
+value ffu = runtime uitop92
+value fund = runtime uitop94
+value sfu = runtime uitop96
+focus top when world == 9 and prof1 == 1 or world == 9 and prof2 == 1 or world == 9 and prof3 == 1
+focus top when world == 9 and arena02 == 1 or world == 9 and atnm == 1 or world == 9 and abtl == 1
+focus top when world == 9 and fav == 1 or world == 9 and ffu == 1 or world == 9 and fund == 1 or world == 9 and sfu == 1
+value ngnote = runtime uitop101
+focus top when mode == 10 and world != 9 and ngpart == 1
+value trinfo = runtime uitop103
+value psel = runtime uitop104
+value wishl = runtime uitop106
+value wish = runtime uitop107
+focus top when world == 9 and trinfo == 1
+focus top when world == 9 and psel == 1
+value spm = runtime uitop168
+value spl = runtime uitop170
+focus top when spm == 1 or spl == 1
+value ssid = runtime uitop:radar_ssid_t.bl
+focus top when ssid == 1
+focus top when world == 9 and wishl == 1 or world == 9 and wish == 1
+value bar = runtime uitop109
+focus top when world == 9 and bar == 1
+value msgs = u32 0x6fe9b8 > 4 > 0
+msgword msgs "look down at the touch screen" "look at the screen" b219b2bd
+msgword msgs "in the upper-right corner of the\ntouch screen" "at the top of the\nscreen" 926c2edb
+msgword msgs "volti sul\ntouch screen" "volti\nsullo schermo" 0c08bb78
+msgword msgs "touch screen" "screen" 0c08bb78
+msgword msgs "bottom screen" "screen" 700e264e 861b9911
+msgword msgs "upper screen" "screen" c08ae3e2 056988a1 48771887 77c8cd7e c4a622ca
+msgword always msgs "Press </4><7=12><4=0.95,1> to return to HOME Menu." "You can close the game now." de3ebddb
+msgword msgs "oben rechts\nauf dem Touchscreen" "oben\nauf dem Bildschirm" 926c2edb
+msgword msgs "Touchscreen" "Bildschirm" b219b2bd 0c08bb78
+msgword msgs "unteren Bild" "Bild" 700e264e 861b9911
+msgword msgs "oberen Bildschirm" "Bildschirm" c08ae3e2 056988a1 48771887 77c8cd7e c4a622ca
+msgword always msgs "Drücke </4><7=12><4=0.7,1>, um zum HOME-Menü zurückzukehren." "Du kannst das Spiel jetzt beenden." de3ebddb
+msgword msgs "dans le coin supérieur droit\nde l'écran tactile" "en haut\nde l'écran" 926c2edb
+msgword msgs "écran tactile" "écran" b219b2bd 0c08bb78
+msgword msgs "écran inférieur" "écran" 700e264e 861b9911
+msgword msgs "écran supérieur" "écran" c08ae3e2 056988a1 48771887 77c8cd7e c4a622ca
+msgword always msgs "Appuie sur </4><7=12><4=0.7,1> pour retourner au Menu HOME." "Tu peux maintenant quitter le jeu." de3ebddb
+msgword msgs "de la esquina superior\nderecha de la pantalla táctil" "de la parte superior\nde la pantalla" 926c2edb
+msgword msgs "pantalla táctil" "pantalla" b219b2bd 0c08bb78 700e264e 861b9911
+msgword msgs "pantalla superior" "pantalla" c08ae3e2 056988a1 48771887 77c8cd7e c4a622ca
+msgword always msgs "Presiona </4><7=12><4=0.8,1> para volver al Menú HOME." "Ya puedes cerrar el juego." de3ebddb
+msgword msgs "In basso sul touch screen" "Sullo schermo" b219b2bd
+msgword msgs "nell'angolo in\nalto a destra del touch screen" "in\nalto sullo schermo" 926c2edb
+msgword msgs "schermo inferiore" "schermo" 700e264e 861b9911
+msgword msgs "schermo\nsuperiore per" "schermo\nper" c08ae3e2
+msgword msgs "schermo superiore" "schermo" 056988a1 48771887 77c8cd7e c4a622ca
+msgword always msgs "Premi </4><7=12><4=0.8,1> per ritornare al Menu HOME." "Ora puoi chiudere il gioco." de3ebddb
+msgword msgs "reeform" "reeform " 42eba43b 6780fbe7
+msgword msgs "onfirmation" "onfirmation " 6780fbe7
+msgword msgs "ovimiento" "ovimiento " 9ecd53b4
+msgword msgs "oup" "oup " 9ecd53b4
+msgword always msgs "Tap Touch Screen" "Click the Map" e6f7a299
+msgword always msgs "Touchscreen antippen" "Karte anklicken" e6f7a299
+msgword always msgs "Touche l'écran tactile pour" "Clique sur la carte pour" e6f7a299
+msgword always msgs "Tocar pantalla táctil" "Clic en el mapa" e6f7a299
+msgword always msgs "Tocca il touch screen" "Clicca sulla mappa" e6f7a299
+value ncos = runtime uitop37
+value nrew = runtime uitop102
+focus top when world == 9 and bptr == 0 and bgreen < 45 and ncos == 1 or world == 9 and bptr == 0 and bgreen < 45 and nrew == 1
+value nlearnm = runtime uitop99
+focus both after 120 when world == 9 and bgreen < 45 and pmenu == 0 and bblack < 75 and choice == 0 and smsg == 0 and smenu == 0 and evlist == 0 and smlist == 0 and warp == 0 and charlist == 0 and trlist == 0 and opt == 0 and team == 0 and shop == 0 and shopl == 0 and gasha == 0 and tedit == 0 and teditb == 0 and tsw == 0 and loc == 0 and chg == 0 and chgl == 0 and chgc == 0 and bonus == 0 and bonusi == 0 and tips == 0 and rexp == 0 and rexpc == 0 and anote == 0 and learnl == 0 and learnb == 0 and quizl == 0 and quizb == 0 and quizban == 0 and quizm == 0 and repl == 0 and lsel == 0 and prof1 == 0 and prof2 == 0 and prof3 == 0 and arena02 == 0 and atnm == 0 and abtl == 0 and fav == 0 and ffu == 0 and fund == 0 and sfu == 0 and trinfo == 0 and psel == 0 and wishl == 0 and wish == 0 and bar == 0 and wroom == 0 and wlocal == 0 and rbl2 == 0 and rbb == 0 and rb02 == 0 and nlearnm == 0
+focus top when world == 9 and bgreen < 45 and pmenu == 0
+pip 50 side when world == 9 and bgreen < 45 and pmenu == 0
+pip 50 side when mode == 10 and world != 9 and scene != 35
+focus both when mode == 10 and scene != 35 or world == 9
+value outl = runtime outlines
+skippost when outl == 0
+value fps60 = runtime fps60
+value rate = u32 0x6fed9c
+value pace = u32 0x6fe5a0
+value pstep = u32 0x6fe81c > 0xc8
+value pinv = u32 0x6fe81c > 0xcc
+value pn = u8 0x6fe81c > 0xd0
+value fx = u32 0x6fecb8
+value astep = u32 0x6fed74
+set rate = 60 when fps60 == 1 and mode == 10 or fps60 == 1 and world == 9
+set pace = 0 when fps60 == 1 and mode == 10 or fps60 == 1 and world == 9
+set pstep = 0x3f800000 when fps60 == 1 and mode == 10 or fps60 == 1 and world == 9
+set pinv = 0x3f800000 when fps60 == 1 and mode == 10 or fps60 == 1 and world == 9
+set pn = 1 when fps60 == 1 and mode == 10 or fps60 == 1 and world == 9
+set fx = 0x3f800000 when fps60 == 1 and mode == 10 and fx == 0x40000000 or fps60 == 1 and world == 9 and fx == 0x40000000
+set astep = 0x3f800400 when fps60 == 1 and mode == 10 or fps60 == 1 and world == 9
+set rate = 30 when fps60 == 0 or mode != 10 and world != 9
+set pace = 1 when fps60 == 0 or mode != 10 and world != 9
+set pstep = 0x40000000 when fps60 == 0 or mode != 10 and world != 9
+set pinv = 0x3f000000 when fps60 == 0 or mode != 10 and world != 9
+set pn = 2 when fps60 == 0 or mode != 10 and world != 9
+set fx = 0x40000000 when fx == 0x3f800000 and fps60 == 0 or fx == 0x3f800000 and mode != 10 and world != 9
+set astep = 0x3f800000 when fps60 == 0 or mode != 10 and world != 9
+scale 0x516910 r0 0x3c 3 50 when fps60 == 1 and mode == 10 or fps60 == 1 and world == 9
+value flight = runtime flight
+value fspd = u32 0x6fcb78 > 0x17b4
+set fspd = 0x41c80000 when flight == 0 and fspd == 0x42160000 or flight == 0 and fspd == 0x42480000
+set fspd = 0x42160000 when flight == 1 and fspd == 0x41c80000 or flight == 1 and fspd == 0x42480000
+set fspd = 0x42480000 when flight == 2 and fspd == 0x41c80000 or flight == 2 and fspd == 0x42160000
+extra turning 0x417aa8 0x6fed9c
+extra originals 0x56b5d4 0x88 spc_at_0020 spc_at_0250 spc_at_0270 spc_at_0640
+extra originals picture afb1af5c1458059f 45ae34554c5e93d0 adventure/field/stgim/stgi.vrm
+extra originals picture 80ceddbd24269006 458edda1a3d35e3a adventure/field/stgim/stgi.vrm
+extra originals picture 2839505413652373 b175d7a97d9c662c originals/satan_city_banner.jimg
+extra originals picture b1c1c00cd93b86f8 6d2d8d2fdcb4b3ac originals/satan_city_signs.jimg
+extra originals in adventure/field/stgb/dis_stgb_a_d_e.jmdl adventure/field/stgh/dis_stgh_a.jmdl adventure/field/stgi/dis_stgi_a.jmdl
+extra originals in pac/adv_stgbt.jarc pac/adv_stght.jarc pac/adv_stgit.jarc pac/cap_wkb0p.jarc battle/field/batb1/dis_battle.jmdl
+extra originals file ui/picture/stage_back_stgbb.jtex eb86d8e47f93ea62
+extra originals file sound/spc/spc_at_0020.acb 7f681d4859a31d3e
+extra originals file sound/spc/spc_at_0250.acb f0935fc226a5c990
+extra originals file sound/spc/spc_at_0270.acb a5931e9deaae76c1
+uitop 0x3fd910 charamake_t.bl keep only when mode == 1 and world != 9 or scene == 35 and world != 9
+uitop 0x3fd910 charamake_b.bl 320 88 0.6 only when mode == 1 and world != 9 or scene == 35 and world != 9
+uitop 0x3fd910 charamake_l2_b.bl 320 88 0.6 only when mode == 1 and world != 9 or scene == 35 and world != 9
+uitop 0x3fd910 charamake02_b.bl 326.4 109 0.8 only when mode == 1 and world != 9 or scene == 35 and world != 9
+uitop 0x3fd910 charamake02_l2_b.bl 320 88 0.6 only when mode == 1 and world != 9 or scene == 35 and world != 9
+uitop 0x3fd910 charamake03_b.bl 320 88 0.6 only when mode == 1 and world != 9 or scene == 35 and world != 9
+uitop 0x3fd910 charamake03_l2_b.bl 320 88 0.6 only when mode == 1 and world != 9 or scene == 35 and world != 9
+uitop 0x3fd910 charamake04_b.bl 320 88 0.6 only when mode == 1 and world != 9 or scene == 35 and world != 9
+uitop 0x3fd910 charamake04_l2_b.bl 320 88 0.6 only when mode == 1 and world != 9 or scene == 35 and world != 9
+uitop 0x3fd910 charamake05_b.bl 320 88 0.6 only when mode == 1 and world != 9 or scene == 35 and world != 9
+uitop 0x3fd910 charamake05_l2_b.bl 320 88 0.6 only when mode == 1 and world != 9 or scene == 35 and world != 9
+uihide charamake_l2_b.bl Part_window_dra01 Null_midasi_back
+uihide charamake02_l2_b.bl Part_window_dra01 Null_midasi_back
+uinode charamake_l2_b.bl Null_0 -83 -100
+uinode charamake02_l2_b.bl Null_0 -83 -100
+uinode charamake_b.bl List_0 -6.7 10
+uinode charamake_b.bl Part_button_back01 -321.2 120.3
+uinode charamake02_b.bl Part_button_back01 -248.9 64 0.75
+image ui/back_label.png at 35 217.5 27.6 when ngrace == 1 and smsg == 0 or ngsex == 1 and smsg == 0 or ngpart == 1 and smsg == 0 and ngnote == 0 or ngcos == 1 and smsg == 0 or ngcol == 1 and smsg == 0
+uinode charamake03_b.bl Part_button_shortcut_x01 -83.3 226.7 when ngpart == 1
+uinode charamake04_b.bl Part_button_shortcut_x01 -83.3 226.7 when ngcos == 1
+uinode charamake_t.bl Null_model_char -80 11 when ngrace == 1 or ngsex == 1 or ngpart == 1 or ngcos == 1 or ngcol == 1
+uinode charamake_t.bl HorizontalBar_obi01 85 40 0.72 when ngrace == 1 or ngsex == 1 or ngpart == 1 or ngcos == 1 or ngcol == 1
+uitop 0x3fd910 profile_card01_t.bl keep only when world == 9
+uitop 0x3fd910 profile01_b.bl 336.4 227.5 0.6 only when world == 9
+uitop 0x3fd910 profile02_b.bl 200 120 1 only when world == 9
+uitop 0x3fd910 profile02_l2_b.bl 200 120 1 only when world == 9
+uitop 0x3fd910 profile_card02_t.bl keep only when world == 9
+uitop 0x3fd910 profile03_b.bl 200 120 1 only when world == 9
+uitop 0x3fd910 profile03_l2_b.bl 200 120 1 only when world == 9
+uinode profile_card01_t.bl Part_profile_card_parts01 0 -25.5 0.78 when prof1 == 1
+uinode profile_card01_t.bl Part_profile_card_parts01 -84 4 0.58 when prof2 == 1
+uinode profile_card01_t.bl Picture_black01 0 2000 when prof1 == 1 or prof2 == 1
+uinode profile_card01_t.bl HorizontalBar_charaname 79 -60 0.9 when prof1 == 1 or prof2 == 1
+uinode profile_card01_t.bl Window_status01_window01 -2 32 0.9 1 when prof1 == 1 or prof2 == 1
+uinode profile_card02_t.bl PartRoot_0 -84 4 0.58 when prof3 == 1
+uinode profile_card02_t.bl Picture_black01 0 2000 when prof3 == 1
+uinode profile01_b.bl Part_button_back01 -227.33 -179.17 1.66667
+uinode profile02_b.bl List_0 113 0 0.64
+uinode profile03_b.bl List_0 113 0 0.64
+uihide profile02_l2_b.bl Picture_midasi_back02 Picture_midasi_back03
+uihide profile03_l2_b.bl Picture_midasi_back02 Picture_midasi_back03
+image ui/back_label.png at 35 217.5 27.6 when prof1 == 1 and smsg == 0 and rcorner in 0xc00000..0xff3030 and anote == 0 or prof2 == 1 and smsg == 0 and anote == 0 or prof3 == 1 and smsg == 0 and anote == 0
+uinode profile_card01_t.bl Window_frame_black 0 2000 when prof1 == 1
+uinode profile_card01_t.bl Null_color_line01 32 0 1.13 1 when prof1 == 1
+uinode profile_card01_t.bl Null_color_line02 32 0 1.13 1 when prof1 == 1
+uinode profile_card01_t.bl Null_model 34.4 0 when prof1 == 1
+uinode profile_card01_t.bl Null_model 88.3 0 when prof2 == 1
+uinode profile_card02_t.bl Null_model -88.3 0 when prof3 == 1
+uitop 0x3fd910 arena_tnm_t.bl keep only when world == 9
+uitop 0x3fd910 arena02_l2_b.bl 200 120 1 only when world == 9
+uitop 0x3fd910 arena02_b.bl 200 120 1 only when world == 9
+uitop 0x3fd910 arena_tnm_l2_b.bl 200 120 1 only when world == 9
+uitop 0x3fd910 arena_tnm_b.bl 200 120 1 only when world == 9
+uitop 0x3fd910 arena_btl_l2_b.bl 315 76 0.58 only when world == 9
+uitop 0x3fd910 arena_btl_b.bl 315 76 0.58 only when world == 9
+uihide arena02_l2_b.bl Part_window_dra01
+uinode arena_tnm_t.bl Part_tournament01 0 -30 0.74
+value tnmt = runtime uitop84
+uinode msg_com02_left01_tb.bl PartRoot_0 -94.5 20.3 0.87 when tnmt == 1 and smsg == 1
+uinode arena02_l2_b.bl List_0 -121 83 0.66
+uinode arena02_l2_b.bl List_1 85 83 0.66
+image ui/back_label.png at 35 217.5 27.6 when arena02 == 1 and smsg == 0
+uinode arena02_l2_b.bl List_0 -121 2000 0.66 when arena02 == 1 and smenu == 1
+uinode arena02_l2_b.bl List_1 85 2000 0.66 when arena02 == 1 and smenu == 1
+uinode arena02_b.bl Part_button_back01 0 2000 when arena02 == 1 and smenu == 1
+uinode arena02_b.bl Part_button_shortcut_a01 0 2000 when arena02 == 1 and smenu == 1
+uihide arena_tnm_l2_b.bl Null_midasi_back
+uinode arena_tnm_b.bl Part_tournament01 0 -26 0.735
+uinode arena_tnm_l2_b.bl Text_short_help01 -73 31 0.8
+uinode arena_tnm_b.bl Part_button_decide01 72 -172.2 0.62
+uinode arena_team_t.bl Part_team01 0 85 0.62 when atnm == 1
+uinode arena_team_t.bl Part_team01 0 2000 0.62 when atnm == 1 and smenu == 1
+uinode arena_tnm_b.bl button_back01 0 2000 when atnm == 1 and smenu == 1
+image ui/back_label.png at 35 217.5 27.6 when atnm == 1 and smsg == 0
+uihide arena_btl_l2_b.bl Part_window_dra01 Null_midasi_back
+uinode arena_btl_l2_b.bl Text_help_1 -206 42.7 1.38
+uinode arena_btl_l2_b.bl HorizontalBar_0 86.2 -103
+uinode arena_btl_b.bl Part_button_back01 -198.276 75.862 1.724138
+uinode arena_team_t.bl Part_team01 0 56.3 0.9 when abtl == 1
+image ui/back_label.png at 35 217.5 27.6 when abtl == 1 and smsg == 0
+uitop 0x3fd910 fusion01_avatar01_b.bl 200 120 1 hide when smsg == 1 only when world == 9
+uitop 0x3fd910 fusion01_b.bl 200 120 1 hide when smsg == 1 only when world == 9
+uitop 0x3fd910 fusion03_l2_b.bl 200 120 1 only when world == 9
+uitop 0x3fd910 fusion03_b.bl 200 120 1 only when world == 9
+uitop 0x3fd910 sure_fusion_top_l2_b.bl 200 120 1 only when world == 9
+uitop 0x3fd910 sure_fusion_top_b.bl 331.6 172.8 0.65 only when world == 9
+value favk = 1 when fav == 1 until zres == 0 or ffu == 1 or fund == 1 or sfu == 1 or charlist == 1
+value ffuk = 1 when ffu == 1 until zres == 0 or fav == 1 or fund == 1 or sfu == 1 or charlist == 1
+uinode zukan_t.bl Null_status -119 8.6 0.64 when ffu == 1 or fund == 1 or sfu == 1 or fav == 1 or favk == 1 or ffuk == 1
+uinode zukan_t.bl Null_finisher02 -119 28 0.64 when ffu == 1 or fund == 1 or sfu == 1 or fav == 1 or favk == 1 or ffuk == 1
+uinode zukan_t.bl Model_char -36 -2 0.7 when fav == 1 or favk == 1
+uirows fusion01_avatar01_b.bl List_0 1 10
+uinode fusion01_avatar01_b.bl Part_scrollbar02 0 36 1.4 1
+uinode zukan_t.bl Part_type_all01 181 -72 0.8 when fav == 1 or ffu == 1 or fund == 1 or sfu == 1 or favk == 1 or ffuk == 1
+uinode zukan_t.bl Null_fusion_info01 -196 33 0.95 when ffu == 1 or fund == 1 or sfu == 1
+uinode zukan_t.bl Null_fusion_now01 32 -87 0.75 when ffu == 1 or fund == 1 or sfu == 1
+uinode zukan_t.bl Null_fusion_info01 24 -115 0.66 when fav == 1 or favk == 1
+uinode zukan_t.bl Null_fusion_info01 -181 33 0.95 when ffu == 1 and lang >= 5   # (clear of the longer words for "Back")
+uinode zukan_t.bl Null_fusion_info01 -196 2000 0.95 when ffuk == 1 and smsg == 1
+uinode zukan_t.bl Null_fusion_now01 27.5 -144 0.66 when fav == 1 or ffu == 1 or favk == 1 or ffuk == 1
+uinode fusion01_avatar01_b.bl List_0 4.5 86 0.63
+uinode fusion01_avatar01_b.bl List_0 8.5 86 0.61 when lang == 5 or lang == 8
+uinode fusion01_avatar01_b.bl Part_fusion01_joken_parts01 81.2 41.8 0.6
+uinode fusion01_avatar01_b.bl Text_short_help01 -125 -99 0.7
+uinode fusion01_b.bl Scissor_0 70 55 0.6
+uinode fusion01_b.bl Null_tree_size 70 55 0.6
+uinode fusion01_b.bl Part_fusion01_joken_parts01 81.2 41.8 0.6
+uinode fusion01_b.bl Text_short_help01 -125 -99 0.7
+image ui/back_label.png at 35 217.5 27.6 when fav == 1 and smsg == 0 or ffu == 1 and smsg == 0 or fund == 1 and smsg == 0 and anote == 0 or sfu == 1 and smsg == 0 and learnm == 0
+uihide fusion03_l2_b.bl Part_window_dra01 Null_midasi_back
+uinode fusion03_l2_b.bl Null_0 61 2000 0.55
+uinode zukan_t.bl Part_midasi01 -72 -35.3 0.64 when fund == 1
+uinode fusion03_b.bl List_0 38 33 0.7
+uinode zukan_t.bl Null_fusion_now01 32 2000 0.75 when fund == 1
+uinode zukan_t.bl Null_fusion_info01 -181 33 0.95 when fund == 1 and lang >= 5   # (clear of the longer words for "Back")
+uinode zukan_t.bl Null_fusion_info01 -194 2000 when fund == 1 and smsg == 1
+uinode fusion03_b.bl Part_button_back01 0 2000 when fund == 1 and smsg == 1
+uinode fusion03_b.bl Part_button_shortcut_a01 0 2000 when fund == 1 and smsg == 1
+uihide sure_fusion_top_l2_b.bl Null_midasi_back
+uinode sure_fusion_top_l2_b.bl Null_0 61 2000 0.55
+uinode zukan_t.bl Null_fusion_info01 -214.5 21 0.85 when sfu == 1
+uinode zukan_t.bl Null_fusion_now01 32 2000 0.75 when sfu == 1
+uinode sure_fusion_top_l2_b.bl HorizontalBar_help01_back01 98 100 0.8
+uinode sure_fusion_top_l2_b.bl Picture_mokuteki01_icon02 -262 0
+uinode sure_fusion_top_l2_b.bl Text_help01_body -81.5 -2
+uinode sure_fusion_top_b.bl Part_button_back01 -202.5 -81.2 1.53846
+uinode sure_fusion_top_b.bl Part_button_shortcut_set01 -202.5 -81.2 1.53846
+uinode sure_fusion_top_l2_b.bl HorizontalBar_help01_back01 98 2000 0.8 when sfu == 1 and smsg == 1 or sfu == 1 and learnm == 1
+uinode sure_fusion_top_b.bl Part_button_back01 -202.5 2000 1.53846 when sfu == 1 and smsg == 1 or sfu == 1 and learnm == 1
+uinode zukan_b.bl List_0 106.5 2000 0.6 when charlist == 1 and learnm == 1
+uinode zukan_b.bl button_back01 0 2000 when charlist == 1 and learnm == 1
+uinode zukan_b.bl Part_button_shortcut_set01 0 -2000 when charlist == 1 and learnm == 1
+uitop 0x3fd910 btl_result_l2_b.bl 200 120 1 only when world == 9 and bptr == 0
+uitop 0x3fd910 btl_result02_b.bl 200 120 1 only when world == 9 and bptr == 0
+uinode btl_result_l2_b.bl Part_midasi01 0 2000
+uinode btl_result_l2_b.bl Part_window_dra01 2000 2000
+uinode btl_result_l2_b.bl HorizontalBar_obi02 0 -25 0.75
+uinode btl_result02_b.bl List_char01 0 67.4 0.7
+uinode btl_result02_b.bl Null_exp_member01 0 51.75 0.75
+uinode btl_result02_b.bl Part_button_shortcut_a01 0 -216
+uinode btl_result_l2_b.bl HorizontalBar_obi02 0 2000 0.75 when zres == 1
+uinode btl_result02_b.bl List_char01 0 2000 0.7 when zres == 1
+uinode btl_result02_b.bl Null_exp_member01 0 2000 0.75 when zres == 1
+uinode btl_result02_b.bl Part_button_shortcut_a01 50 24 0.75 when zres == 1
+uitop 0x3fd910 msg_com02_right01_tb.bl 157 126 0.85 only when world == 9 and learnb == 1 or world == 9 and charlist == 1 or world == 9 and sfu == 1 or world == 9 and psel == 1 or world == 9 and spm == 1 or world == 9 and spl == 1
+value learnq = 1 when learnb == 1 and smsg == 1 or learnb == 1 and learnm == 1 or learnb == 1 and anote == 1
+uinode learn_l2_b.bl Part_help01 0 2000 when learnq == 1
+uinode learn_l2_b.bl HorizontalBar_mokuteki01_back01 60 2000 when learnq == 1
+uinode learn_b.bl Part_button_back01 0 2000 when learnq == 1
+uinode learn02_b.bl Part_button_back01 0 2000 when world == 9 and smsg == 1
+image ui/back_label.png at 35 217.5 27.6 when learnb == 1 and learnq == 0
+uitop 0x3fd910 learn02_b.bl 200 120 1
+uihide learn02_b.bl Window_status01_window01 Picture_status01_kirikae_back01
+uinode learn02_b.bl List_0 118 19 0.72
+uinode zukan_t.bl Null_finisher02 -8 94 0.8 when repl == 1
+image ui/back_label.png at 35 217.5 27.6 when repl == 1 and smsg == 0 and anote == 0 or repl == 1 and smsg == 0 and trade == 0
+uinode charamake03_b.bl List_0 -2 2000 when ngpart == 1 and smenu == 1 or ngpart == 1 and ngnote == 1
+uinode charamake03_b.bl Part_button_shortcut_x01 -83.3 2000 when ngpart == 1 and smenu == 1 or ngpart == 1 and ngnote == 1
+uinode charamake03_b.bl Part_button_decide01 -70 2000 when ngpart == 1 and smenu == 1 or ngpart == 1 and ngnote == 1
+uinode charamake03_b.bl Part_button_back01 -321.2 2000 when ngpart == 1 and smenu == 1 or ngpart == 1 and ngnote == 1
+uinode charamake03_l2_b.bl Null_0 -83 2000 when ngpart == 1 and smenu == 1 or ngpart == 1 and ngnote == 1
+uinode charamake_t.bl HorizontalBar_obi01 85 2000 0.72 when ngpart == 1 and smenu == 1 or ngpart == 1 and ngnote == 1
+uinode charamake_t.bl Null_model_char -130 26 when ngpart == 1 and smenu == 1 or ngpart == 1 and ngnote == 1
+uitop 0x3fd910 msg_com01_tb.bl 297 110 0.62 only when mode == 10 and world != 9 and ngpart == 1
+uinode msg_com01_tb.bl Window_0 0 0 0.62 0.6 when ngpart == 1
+uinode msg_com01_tb.bl Picture_msg_com01_kazari02 -146 2000 when ngpart == 1
+uinode msg_button_select02_b.bl List_0 56.5 -95.5 when ngpart == 1 and smenu == 1
+uinode msg_com02_left01_tb.bl PartRoot_0 98.4 -14.6 0.7294 when ngpart == 1 and smenu == 1
+uitop 0x3fd910 reward02_t.bl keep only when world == 9
+uitop 0x3fd910 reward02_b.bl 200 120 1 only when world == 9
+uinode reward02_t.bl Null_window01 -92 2 0.6 when trinfo == 1
+uinode reward02_t.bl Null_window02 -92 2 0.6 when trinfo == 1
+uihide reward02_t.bl Picture_midasi_back02 Picture_midasi_back03
+uinode reward02_t.bl Part_midasi01 -20 -12 0.9 when trinfo == 1 and lang == 7
+uinode reward02_b.bl List_0 114 -16.4 0.6
+uihide reward02_b.bl Text_short_help01
+image ui/back_label.png at 35 217.5 27.6 when trinfo == 1 and smsg == 0
+uitop 0x3fd910 sure_fusion_select_b.bl 200 120 1 only when world == 9
+uitop 0x3fd910 sure_fusion_select_l2_b.bl 200 120 1 only when world == 9
+uinode zukan_t.bl Null_status -111.5 13 0.7 when psel == 1
+uinode zukan_t.bl Null_finisher02 -111.5 34 0.7 when psel == 1
+uinode zukan_t.bl Part_type_all01 181 -72 0.8 when psel == 1
+uinode zukan_t.bl Null_fusion_info01 -194 33 when psel == 1
+uinode zukan_t.bl Null_fusion_info01 -184 33 when psel == 1 and lang >= 5
+uinode zukan_t.bl Null_fusion_now01 32 -87 0.75 when psel == 1
+uinode sure_fusion_select_b.bl List_0 124 47 0.6
+uihide sure_fusion_select_b.bl Text_short_help01
+uihide sure_fusion_select_l2_b.bl Null_midasi_back
+uinode sure_fusion_select_l2_b.bl Null_0 61 2000 0.55
+uinode sure_fusion_select_b.bl List_0 124 2000 0.6 when psel == 1 and smsg == 1 or psel == 1 and learnm == 1
+uinode zukan_t.bl Null_fusion_info01 -194 2000 when psel == 1 and smsg == 1 or psel == 1 and learnm == 1
+uinode sure_fusion_select_b.bl Part_button_back01 0 2000 when psel == 1 and smsg == 1 or psel == 1 and learnm == 1
+image ui/back_label.png at 35 217.5 27.6 when psel == 1 and smsg == 0 and learnm == 0
+uitop 0x3fd910 dragon_l2_b.bl 200 120 1 only when world == 9
+uitop 0x3fd910 dragon_b.bl 200 120 1 only when world == 9
+uihide dragon_l2_b.bl Part_window_dra01
+uinode dragon_b.bl List_0 113 -28 0.64
+uinode dragon_l2_b.bl Part_help01 115.5 -25.2 0.64
+uinode dragon_l2_b.bl HorizontalBar_help01_back01 0 80 0.5 1
+uinode dragon_l2_b.bl Picture_mokuteki01_icon02 -242 0 2 1
+uinode dragon_l2_b.bl Text_help01_body 126 -2 2 1
+image ui/back_label.png at 35 217.5 27.6 when wish == 1 and smsg == 0
+uinode dragon_b.bl List_0 113 2000 0.64 when wish == 1 and smenu == 1
+uinode dragon_l2_b.bl Part_help01 115.5 2000 0.64 when wish == 1 and smenu == 1
+uitop 0x3fd910 msg_com01_tb.bl 200 116 0.6 only when bptr == 0 or bphase >= 20
+uinode msg_com01_tb.bl Window_0 0 2000 when ngpart == 0
+uinode msg_com01_tb.bl Button_0 0 40 1.0833 when ngpart == 0
+uinode msg_com01_tb.bl Part_cursor02 284.6 80 when ngpart == 0
+value spsv = u8 0x6fced8 > 0x10a0
+uinode msg_com01_tb.bl Button_0 0 153 1.25 when spsv == 1 and world == 9 or learnb == 1 and world == 9
+uinode msg_com01_tb.bl Part_cursor02 203 6 when spsv == 1 and world == 9 or learnb == 1 and world == 9
+uinode msg_com01_tb.bl Window_0 0 3 1.2 0.17 turn 0 when spsv == 1 and world == 9 or learnb == 1 and world == 9
+uinode msg_com01_tb.bl Picture_msg_com01_kazari02 0 9000 when spsv == 1 and world == 9 or learnb == 1 and world == 9
+uinode msg_com01_tb.bl Button_0 0 153 1.25 when zres == 1 and ngpart == 0
+uinode msg_com01_tb.bl Part_cursor02 203 6 when zres == 1 and ngpart == 0
+uinode msg_com01_tb.bl Window_0 0 3 1.2 0.17 turn 0 when zres == 1 and ngpart == 0
+uinode msg_com01_tb.bl Picture_msg_com01_kazari02 0 9000 when zres == 1 and ngpart == 0
+value ccos = runtime uitop37
+uinode msg_com01_tb.bl Button_0 0 153 1.25 when ccos == 1 and ngpart == 0
+uinode msg_com01_tb.bl Part_cursor02 203 6 when ccos == 1 and ngpart == 0
+uinode msg_com01_tb.bl Window_0 0 3 1.2 0.17 turn 0 when ccos == 1 and ngpart == 0
+uinode msg_com01_tb.bl Picture_msg_com01_kazari02 0 9000 when ccos == 1 and ngpart == 0
+uinode shop_cos02_b.bl Part_button_back01 -200 2000 1.666667 when shopl == 1 and anote == 1
+uinode msg_com01_tb.bl Button_0 175 3.33 0.9167 when gasl == 1 and ngpart == 0
+uinode msg_com01_tb.bl Part_cursor02 126 33 when gasl == 1 and ngpart == 0
+uinode msg_com01_tb.bl Window_0 0 3 0.67 0.33 turn 0 when gasl == 1 and ngpart == 0   # (G2: flat, as the panel elsewhere, and high enough for its three lines; the star right of the last)
+uinode msg_com01_tb.bl Picture_msg_com01_kazari02 -146 2000 when gasl == 1 and ngpart == 0
+uinode msg_com01_tb.bl Button_0 173.33 8.33 1.0833 when loc == 1 and anote == 1
+uinode msg_com01_tb.bl Button_0 146.67 6.67 0.9167 when loc == 1 and anote == 1 and lang >= 5
+uinode msg_com01_tb.bl Part_cursor02 128 118 when loc == 1 and anote == 1
+uitop 0x3fd910 barrier_b.bl 318 92 0.5 only when world == 9
+uihide barrier_b.bl Picture_black01 Model_barrier_efc01
+uinode barrier_b.bl Part_button_back01 -236 56 2
+image ui/back_label.png at 35 217.5 27.6 when bar == 1 and smsg == 0
+uitop 0x3fd910 profile_card01_t.bl keep only when mode == 1 and world != 9
+uitop 0x3fd910 net_top_l2_b.bl 200 120 1 only when mode == 1 and world != 9
+uitop 0x3fd910 net_top_local_l2_b.bl 200 120 1 only when mode == 1 and world != 9
+uitop 0x3fd910 net_top_b.bl 200 120 1 only when mode == 1 and world != 9
+uitop 0x3fd910 profile02_b.bl 200 120 1 only when mode == 1 and world != 9
+uitop 0x3fd910 profile02_l2_b.bl 200 120 1 only when mode == 1 and world != 9
+uitop 0x3fd910 profile_card02_t.bl keep only when mode == 1 and world != 9
+uitop 0x3fd910 profile03_b.bl 200 120 1 only when mode == 1 and world != 9
+uitop 0x3fd910 profile03_l2_b.bl 200 120 1 only when mode == 1 and world != 9
+uitop 0x3fd910 btl_result_l2_b.bl 200 120 1 only when world == 9 and bptr != 0
+uitop 0x3fd910 btl_result_b.bl 200 120 1 only when world == 9 and bptr != 0
+uitop 0x3fd910 btl_result02_b.bl 200 120 1 only when world == 9 and bptr != 0
+uitop 0x3fd910 learn_char_sel_b.bl 200 120 1
+uitop 0x3fd910 adv_pause_b.bl 282 146 0.88 only when world == 9
+uitop 0x3fd910 adv_pause_l2_b.bl 200 120 1 hide when prof1 == 1 and proft !in 0xd0a000..0xfff060 or prof1 == 0 and pa !in 0xa0a0a0..0xffffff and lang < 5 or prof1 == 0 and pa !in 0xa0a0a0..0xffffff and lang > 8 or prof1 == 0 and pade !in 0xa0a0a0..0xffffff and lang >= 5 and lang <= 8 only when world == 9
+uitop 0x3fd910 photo_b.bl 200 120 0.42 only when world != 9
+uitop 0x3fd910 net_top_l2_b.bl 200 120 1 only when world == 9
+uitop 0x3fd910 net_top_local_l2_b.bl 200 120 1 only when world == 9
+uitop 0x3fd910 net_top_b.bl 200 120 1 only when world == 9
+uinode profile_card01_t.bl Part_profile_card_parts01 -84 4 0.58 when wroom == 1 or wlocal == 1
+uinode profile_card01_t.bl Picture_black01 0 2000 when wroom == 1 or wlocal == 1
+uinode profile_card01_t.bl HorizontalBar_charaname 79 -60 0.9 when wroom == 1 or wlocal == 1
+uinode profile_card01_t.bl Window_status01_window01 -2 32 0.9 1 when wroom == 1 or wlocal == 1
+uinode profile_card01_t.bl Null_model 88.3 0 when wroom == 1 or wlocal == 1
+image ui/back_label.png at 35 217.5 27.6 when wroom == 1 and smsg == 0 and anote == 0 or wlocal == 1 and smsg == 0 and anote == 0
+uitop 0x3fd910 staffroll_t.bl keep
+uitop 0x3fd910 staffroll_b.bl 95 68 0.49
+uitop 0x3fd910 narrow_l2_b.bl 200 120 1
+uitop 0x3fd910 narrow_b.bl 200 120 1
+uitop 0x3fd910 qrcode_b.bl 200 120 1
+uinode qrcode_b.bl Part_button_back01 0 -203
+uinode qrcode_t.bl Text_help 0 103 0.7
+image ui/back_label.png at 35 14.5 27.6 when qrb == 1 and smsg == 0
+uitop 0x3fd910 dlc_t.bl keep
+uitop 0x3fd910 dlc_l2_b.bl 200 120 1
+uitop 0x3fd910 dlc_b.bl 200 120 1
+uitop 0x3fd910 team_limit_l2_b.bl 200 120 1
+uitop 0x3fd910 team_limit_b.bl 200 120 1
+uitop 0x3fd910 net_leaderselect_l2_b.bl 200 120 1
+uitop 0x3fd910 net_leaderselect_b.bl 200 120 1
+uitop 0x3fd910 wifi_request_l2_b.bl 200 120 1
+uitop 0x3fd910 wifi_request_b.bl 200 120 1
+uitop 0x3fd910 net_entry_l2_b.bl 200 120 1
+uitop 0x3fd910 net_entry_b.bl 200 120 1
+uitop 0x3fd910 net_retry_l2_b.bl 200 120 1
+uitop 0x3fd910 net_retry_b.bl 200 120 1
+uitop 0x3fd910 net_result_l2_b.bl 200 120 1
+uitop 0x3fd910 net_result_b.bl 200 120 1
+uitop 0x3fd910 net_ready_l2_b.bl 200 120 1
+uitop 0x3fd910 net_ready_b.bl 200 120 1
+uitop 0x3fd910 net_stageselect_l2_b.bl 200 120 1
+uitop 0x3fd910 net_stageselect_b.bl 200 120 1
+uitop 0x3fd910 net_top_wifi_l2_b.bl 200 120 1
+uitop 0x3fd910 net_top_wifi_b.bl 200 120 1
+uitop 0x3fd910 net_top_gp_l2_b.bl 200 120 1
+uitop 0x3fd910 net_top_gp_b.bl 200 120 1
+uitop 0x3fd910 net_top_gp_info_l2_b.bl 200 120 1
+uitop 0x3fd910 net_top_gp_info_b.bl 200 120 1
+uihide dlc_t.bl Null_window01 Null_window02
+uinode profile_card01_t.bl Part_profile_card_parts01 -84 4 0.58 when nlsel == 1 or nreq == 1 or nrtry == 1 or nres == 1
+uinode profile_card01_t.bl Picture_black01 0 2000 when nlsel == 1 or nreq == 1 or nrtry == 1 or nres == 1
+uinode profile_card01_t.bl HorizontalBar_charaname 79 -60 0.9 when nlsel == 1 or nreq == 1 or nrtry == 1 or nres == 1
+uinode profile_card01_t.bl Window_status01_window01 -2 32 0.9 1 when nlsel == 1 or nreq == 1 or nrtry == 1 or nres == 1
+uinode profile_card01_t.bl Null_model 88.3 0 when nlsel == 1 or nreq == 1 or nrtry == 1 or nres == 1
+uinode profile_card02_t.bl PartRoot_0 -84 4 0.58 when nrtry == 1 or nres == 1
+uinode profile_card02_t.bl Picture_black01 0 2000 when nrtry == 1 or nres == 1
+uinode profile_card02_t.bl Null_model -88.3 0 when nrtry == 1 or nres == 1
+uihide net_leaderselect_l2_b.bl Picture_midasi_back02 Picture_midasi_back03
+uihide wifi_request_l2_b.bl Picture_midasi_back02 Picture_midasi_back03
+uihide net_retry_l2_b.bl Picture_midasi_back02 Picture_midasi_back03
+uihide net_result_l2_b.bl Picture_midasi_back02 Picture_midasi_back03
+uinode net_leaderselect_b.bl List_0 115 4 0.64
+uinode net_retry_b.bl List_0 115 4 0.64
+uinode wifi_request_b.bl Null_button 115 -20 0.64
+uinode wifi_request_b.bl Part_button_decide01 33.4 -50.4 0.64
+uinode net_result_b.bl HorizontalBar_obi02 115 -42 0.64
+uinode net_result_b.bl List_0 115 14 0.64
+uitop 0x3fd910 net_ranking_t.bl keep
+uitop 0x3fd910 midasi01_tb.bl keep only when world == 9 and bptr == 0
+uitop 0x3fd910 msg_com02_left01_tb.bl@field keep
+uihide msg_com02_left01_tb.bl@field Part_msg_com_yajirusi01
+uinode msg_com02_left01_tb.bl@field Part_msg_com_yajirusi01 0 2000 when mode >= 0
+uitop 0x3fd910 msg_com02_right01_tb.bl@field keep
+uihide msg_com02_right01_tb.bl@field Part_msg_com_yajirusi01
+uinode msg_com02_right01_tb.bl@field Part_msg_com_yajirusi01 0 2000 when mode >= 0
+uinode net_ranking_t.bl Null_2d -84 4 0.58 when nwifi == 1
+uinode net_ranking_t.bl Window_frame_black 0 2000 when nwifi == 1
+uinode net_top_wifi_b.bl List_0 115 4 0.64
+uinode net_top_gp_b.bl List_0 115 4 0.64
+uinode net_stageselect_b.bl List_0 -100 0 0.64
+uinode net_stageselect_l2_b.bl Part_midasi01 0 24
+uinode net_leaderselect_l2_b.bl HorizontalBar_help01_back01 92 100 0.8
+uinode net_leaderselect_l2_b.bl Picture_mokuteki01_icon02 -262 0
+uinode net_leaderselect_l2_b.bl Text_help01_body -81.5 -2
+uinode wifi_request_l2_b.bl HorizontalBar_help01_back01 92 100 0.8
+uinode wifi_request_l2_b.bl Picture_mokuteki01_icon02 -262 0
+uinode wifi_request_l2_b.bl Text_help01_body -81.5 -2
+uinode net_retry_l2_b.bl HorizontalBar_help01_back01 92 100 0.8
+uinode net_retry_l2_b.bl Picture_mokuteki01_icon02 -262 0
+uinode net_retry_l2_b.bl Text_help01_body -81.5 -2
+uinode net_top_wifi_l2_b.bl HorizontalBar_help01_back01 92 100 0.8
+uinode net_top_wifi_l2_b.bl Picture_mokuteki01_icon02 -262 0
+uinode net_top_wifi_l2_b.bl Text_help01_body -81.5 -2
+uinode net_top_gp_l2_b.bl HorizontalBar_help01_back01 92 100 0.8
+uinode net_top_gp_l2_b.bl Picture_mokuteki01_icon02 -262 0
+uinode net_top_gp_l2_b.bl Text_help01_body -81.5 -2
+image ui/back_label.png at 35 217.5 27.6 when dlcp2 == 1 and smsg == 0 and anote == 0 or nlsel == 1 and smsg == 0 and anote == 0 or nreq == 1 and smsg == 0 and anote == 0 or nent == 1 and smsg == 0 and anote == 0 or nrdy == 1 and smsg == 0 and anote == 0 or nstg == 1 and smsg == 0 and anote == 0 or nwifi == 1 and smsg == 0 and anote == 0 or ngp == 1 and smsg == 0 and anote == 0 or ngpi == 1 and smsg == 0 and anote == 0
+uinode midasi01_tb.bl Text_midaisi_2 22 2000 when rexpc == 1 and lang == 1 or rexpc == 1 and lang == 4
+uinode midasi01_tb.bl Text_midaisi_3 36 -2000 when rexpc == 1 and lang == 1 or rexpc == 1 and lang == 4
+uinode zukan_t.bl Text_midaisi_2 22 2000 when rexpc == 1 and lang == 1 or rexpc == 1 and lang == 4
+uinode zukan_t.bl Text_midaisi_3 36 -2000 when rexpc == 1 and lang == 1 or rexpc == 1 and lang == 4
+image ui/back_label.png at 35 217.5 27.6 when sortr == 1 and smsg == 0 and charlist == 0 and evlist == 0 and smlist == 0 and team == 0 and tedit == 0 and teditb == 0 and lsel == 0 and psel == 0 and trinfo == 0 and learnb == 0 and repl == 0 and fav == 0 and ffu == 0 and fund == 0 and sfu == 0 and prof1 == 0 and prof2 == 0 and prof3 == 0 and mpmet == 0 and mptitle == 0 and mproom == 0 and mplocal == 0 and tsw == 0 and loc == 0 and shop == 0 and shopl == 0 and chg == 0 and chgl == 0 and chgc == 0 and tips == 0 and arena02 == 0 and atnm == 0 and abtl == 0 and wish == 0 and bar == 0 and wroom == 0 and wlocal == 0
+uinode staffroll_t.bl Null_pic 104 27 0.6
+uinode staffroll_t.bl Null_char 225 0
+uinode photo_b.bl Part_button_back01 0 -483.33 2.3810
+image ui/back_label.png at 35 14.5 27.6 when photob == 1 and smsg == 0
+uinode btl_result_l2_b.bl Part_midasi01 0 0 when bptr != 0 and zres == 0
+uinode btl_result_l2_b.bl HorizontalBar_obi02 -63 -92 1 when bptr != 0 and zres == 0
+uinode btl_result_b.bl HorizontalBar_obi02 -63 -92 1
+uinode btl_result_b.bl List_0 116 61 0.75
+uinode btl_result_b.bl Part_scrollbar01 104 0
+uinode btl_result_b.bl Part_button_shortcut_a01 49 -188 0.75
+uinode btl_result_b.bl HorizontalBar_obi02 -63 2000 1 when zres == 1
+uinode btl_result_b.bl List_0 116 2000 0.75 when zres == 1
+uinode btl_result_b.bl Part_button_shortcut_a01 49 2000 0.75 when zres == 1
+uinode btl_result02_b.bl List_char01 105 70 0.7 when bptr != 0 and zres == 0
+uinode btl_result02_b.bl Null_exp_member01 105 58.5 0.7 when bptr != 0 and zres == 0
+uinode btl_result02_b.bl Part_button_shortcut_a01 49 -188 0.75 when bptr != 0 and zres == 0
+uinode profile_card01_t.bl Part_profile_card_parts01 -84 4 0.58 when mproom == 1 or mplocal == 1 or mptitle == 1
+uinode profile_card01_t.bl Picture_black01 0 2000 when mproom == 1 or mplocal == 1 or mptitle == 1
+uinode profile_card01_t.bl HorizontalBar_charaname 79 -60 0.9 when mproom == 1 or mplocal == 1 or mptitle == 1
+uinode profile_card01_t.bl Window_status01_window01 -2 32 0.9 1 when mproom == 1 or mplocal == 1 or mptitle == 1
+uinode profile_card01_t.bl Null_model 88.3 0 when mproom == 1 or mplocal == 1 or mptitle == 1
+uinode profile_card02_t.bl PartRoot_0 -84 4 0.58 when mpmet == 1
+uinode profile_card02_t.bl Picture_black01 0 2000 when mpmet == 1
+uinode profile_card02_t.bl Null_model -88.3 0 when mpmet == 1
+uinode profile_card01_t.bl Part_profile_card_parts01 0 2000 when nent == 1
+uinode profile_card02_t.bl PartRoot_0 0 2000 when nent == 1
+uihide net_top_l2_b.bl Picture_midasi_back02 Picture_midasi_back03
+uihide net_top_local_l2_b.bl Picture_midasi_back02 Picture_midasi_back03
+uinode net_top_l2_b.bl HorizontalBar_help01_back01 92 100 0.8
+uinode net_top_l2_b.bl Picture_mokuteki01_icon02 -262 0
+uinode net_top_l2_b.bl Text_help01_body -81.5 -2
+uinode net_top_local_l2_b.bl HorizontalBar_help01_back01 92 100 0.8
+uinode net_top_local_l2_b.bl Picture_mokuteki01_icon02 -262 0
+uinode net_top_local_l2_b.bl Text_help01_body -81.5 -2
+uinode net_top_b.bl List_0 115 4 0.64
+uinode msg_com01_tb.bl Button_0 0 6.67 1.3333 when mproom == 1 or mpmet == 1 or prof3 == 1 or mplocal == 1 or wroom == 1 or wlocal == 1 or nlsel == 1 or nreq == 1 or nrtry == 1 or nres == 1 or nent == 1 or nrdy == 1 or nstg == 1 or nwifi == 1 or ngp == 1 or ngpi == 1 or trade == 1 and tafter == 0 or tafter == 1 and tteach == 1 or tafter == 1 and tmove == 1 or nteam == 1 or fund == 1
+uinode msg_com01_tb.bl Part_cursor02 215 110 when mproom == 1 or mpmet == 1 or prof3 == 1 or mplocal == 1 or wroom == 1 or wlocal == 1 or nlsel == 1 or nreq == 1 or nrtry == 1 or nres == 1 or nent == 1 or nrdy == 1 or nstg == 1 or nwifi == 1 or ngp == 1 or ngpi == 1 or trade == 1 and tafter == 0 or tafter == 1 and tteach == 1 or tafter == 1 and tmove == 1 or nteam == 1 or fund == 1
+uinode msg_com01_tb.bl Window_0 0 0 1.5625 1.5625 when mproom == 1 or mpmet == 1 or prof3 == 1 or mplocal == 1 or wroom == 1 or wlocal == 1 or nlsel == 1 or nreq == 1 or nrtry == 1 or nres == 1 or nent == 1 or nrdy == 1 or nstg == 1 or nwifi == 1 or ngp == 1 or ngpi == 1 or trade == 1 and tafter == 0 or tafter == 1 and tteach == 1 or tafter == 1 and tmove == 1 or nteam == 1 or fund == 1
+uinode msg_com01_tb.bl Picture_msg_com01_kazari02 -146 63 when mproom == 1 or mpmet == 1 or prof3 == 1 or mplocal == 1 or wroom == 1 or wlocal == 1 or nlsel == 1 or nreq == 1 or nrtry == 1 or nres == 1 or nent == 1 or nrdy == 1 or nstg == 1 or nwifi == 1 or ngp == 1 or ngpi == 1 or trade == 1 and tafter == 0 or tafter == 1 and tteach == 1 or tafter == 1 and tmove == 1 or nteam == 1 or fund == 1
+value evmain = runtime uitop14
+value evsub = runtime uitop15
+uinode msg_com01_tb.bl Button_0 195 116.67 1.25 when evmain == 1 and ngpart == 0 or evsub == 1 and ngpart == 0
+uinode msg_com01_tb.bl Part_cursor02 96 14.7 when evmain == 1 and ngpart == 0 or evsub == 1 and ngpart == 0
+image ui/back_label.png at 35 217.5 27.6 when mproom == 1 and smsg == 0 and anote == 0 or mplocal == 1 and smsg == 0 and anote == 0 or mptitle == 1 and smsg == 0 and anote == 0 or mpmet == 1 and smsg == 0 and anote == 0
+uinode zukan_t.bl Null_status -123 10 0.6 when lsel == 1
+uinode learn_char_sel_b.bl Part_waza01 -38 91 0.64
+uihide learn_char_sel_b.bl midasi02_Picture_black01 midasi02_Picture_line_top01 midasi02_Picture_line_bottom01
+uinode learn_char_sel_b.bl list_nakama01 155.5 93 0.66
+uinode learn_char_sel_b.bl Text_midasi02 97 45 0.6
+uinode learn_char_sel_b.bl Text_midasi02 95 45 0.6 when lang == 5
+uinode learn_char_sel_b.bl Text_midasi02 108 45 0.6 when lang == 6
+uinode learn_char_sel_b.bl Text_midasi02 121 45 0.52 when lang == 7
+uinode learn_char_sel_b.bl Text_midasi02 83 45 0.6 when lang == 8
+uinode zukan_t.bl Text_nolist 0 2000 when lsel == 1 or charlist == 1 or tsw == 1 or fav == 1
+uinode learn_char_sel_b.bl Part_button_shortcut_y01 113 -106 0.75
+uinode learn_char_sel_b.bl Part_button_shortcut_x01 113 -106 0.75
+uinode zukan_t.bl Part_midasi01 -50 -24.5 0.75 when lsel == 1 and lang == 7
+uinode zukan_t.bl Part_midasi01 -14 -6.9 0.93 when lsel == 1 and lang == 8
+uinode zukan_t.bl Part_midasi01 -34 -16.7 0.83 when tsw == 1 and lang == 7
+uinode zukan_t.bl Part_midasi01 -14 -6.9 0.93 when tsw == 1 and lang == 5
+uinode zukan_t.bl Part_midasi01 -10 -4.9 0.95 when tsw == 1 and lang == 8
+uiwide learn_char_sel_b.bl button_back01 left
+image ui/back_label.png at 35 217.5 27.6 when lsel == 1 and smsg == 0 and anote == 0 or lsel == 1 and smsg == 0 and trade == 0
+uinode adv_pause_t.bl Part_adv_pause_energy01 -59.5 -32 0.68
+uinode adv_pause_t.bl Part_dragonball01 -206 -1.1 0.72
+uinode adv_pause_t.bl Part_adv_pause_energy01 0 2000 when opt == 1 and fctl == 1 and pa in 0xf0a000..0xffff60 and ps in 0xf0a000..0xffff60
+uinode adv_pause_t.bl Part_dragonball01 0 2000 when opt == 1 and fctl == 1 and pa in 0xf0a000..0xffff60 and ps in 0xf0a000..0xffff60
+uinode adv_pause_b.bl Part_button_back01 -93.18 -29.55 1.13636
+image ui/back_label.png at 35 217.5 27.6 when world == 9 and pmenu == 1 and prof1 == 0 and smsg == 0 and smenu == 0 and pa in 0xa0a0a0..0xffffff and lang < 5 or world == 9 and pmenu == 1 and prof1 == 0 and smsg == 0 and smenu == 0 and pa in 0xa0a0a0..0xffffff and lang > 8 or world == 9 and pmenu == 1 and prof1 == 0 and smsg == 0 and smenu == 0 and pade in 0xa0a0a0..0xffffff and lang >= 5 and lang <= 8
+uinode adv_pause_l2_b.bl Part_help01 102 37 0.8
+uinode adv_pause_l2_b.bl Picture_mokuteki01_icon02 -262 0
+uinode adv_pause_l2_b.bl Text_help01_body -81.5 -2
+uinode adv_pause_l2_b.bl Part_help01 -36 35.8 0.79 when prof1 == 1
+uinode adv_pause_l2_b.bl HorizontalBar_help01_back01 0 80 0.434 1 when prof1 == 1
+uinode adv_pause_l2_b.bl Picture_mokuteki01_icon02 -252.2 0 2.304 1 when prof1 == 1
+uinode adv_pause_l2_b.bl Text_help01_body 158.9 -2 2.304 1 when prof1 == 1
+value qsadv = u32 0x6fcdf4
+value qsfield = u32 0x6fced8
+value qsparty = u32 0x6fcea0
+value qsindoor = u32 0x6fcb74
+quicksave request 0x46cb8c qsadv on 0x45ef28
+quicksave when qsfield != 0 and bptr == 0 and fctl == 1 and fsf0 == 0 and fsf1 == 0 and fsf2 == 0 and fsvc == 0 and smsg == 0 and smenu == 0 and choice == 0 and anote == 0 and learnb == 0 and repl == 0 and lsel == 0
+quicksave player 0x41aa3c qsparty 0xffffffff pos 0x28 angle 0x38
+quicksave spot place qsindoor when qsindoor == 0
+quicksave continue START,A every 45 until qsfield != 0
+value qspause = u32 0x6fd868 > 0x478
+autosave after qsfield != 0 and bptr != 0 or qsfield != 0 and fctl == 3 and qspause == 0
+autosave when qsfield != 0 and bptr == 0 and fctl == 1 and qspause == 0 and fsf0 == 0 and fsf1 == 0 and fsf2 == 0 and fsvc == 0 and smsg == 0 and smenu == 0 and choice == 0 and anote == 0 and learnb == 0 and repl == 0 and lsel == 0
+autosave settle 60
+autosave lasting 50
+autosave always bptr != 0
+autosave gap 7200
+value qsreq = u8 0x6fcdf4 > 0xd31c
+autosave pending qsreq != 0
+quicksave withdraw qsreq
+extra mods
+extra characters 0x591dc4 0x45ef28
+extra steam
+value e_red = u32 0x6fdc04 > 0x5100 > 0x147c
+value e_blue = u32 0x6fdc04 > 0x5100 > 0x1480
+value e_purple = u32 0x6fdc04 > 0x5100 > 0x1484
+value e_yellow = u32 0x6fdc04 > 0x5100 > 0x1488
+value e_green = u32 0x6fdc04 > 0x5100 > 0x148c
+value e_red_max = u32 0x6fdc04 > 0x5100 > 0x14a4
+value e_blue_max = u32 0x6fdc04 > 0x5100 > 0x14a8
+value e_purple_max = u32 0x6fdc04 > 0x5100 > 0x14ac
+value e_yellow_max = u32 0x6fdc04 > 0x5100 > 0x14b0
+value e_green_max = u32 0x6fdc04 > 0x5100 > 0x14b4
+cheat "Fill all Energy" e_red = e_red_max when scene != 25 and scene != 33 and scene != 34 and scene != 35
+cheat "Fill all Energy" e_blue = e_blue_max when scene != 25 and scene != 33 and scene != 34 and scene != 35
+cheat "Fill all Energy" e_purple = e_purple_max when scene != 25 and scene != 33 and scene != 34 and scene != 35
+cheat "Fill all Energy" e_yellow = e_yellow_max when scene != 25 and scene != 33 and scene != 34 and scene != 35
+cheat "Fill all Energy" e_green = e_green_max when scene != 25 and scene != 33 and scene != 34 and scene != 35
+cheat "Fill all Energy" note "Each colour filled up to what your team can carry (recruit more of a race to carry more)."
+extra gifts 0x45ef28
+value ugauge = u32 0x6fbf88 > 4
+value ugauge_max = u32 0x6fbf88 > 0x10
+cheat "Full Ultra Gauge" toggle ugauge = ugauge_max when ugauge_max != 0
+cheat "Full Ultra Gauge" note "Your side's Ultra Gauge stays full in battle."
+value nfight = u32 0x6fbd28 > 0x2c
+value fside1 = u8 0x6fbd28 > 0x4 > 0x2568
+value fki1 = u32 0x6fbd28 > 0x4 > 0x2588
+value fkimax1 = u32 0x6fbd28 > 0x4 > 0x258c
+value fhp1 = u32 0x6fbd28 > 0x4 > 0x256c
+cheat "Unlimited ki" toggle fki1 = fkimax1 when nfight >= 1 and fside1 == 0 and fhp1 != 0
+value fside2 = u8 0x6fbd28 > 0x8 > 0x2568
+value fki2 = u32 0x6fbd28 > 0x8 > 0x2588
+value fkimax2 = u32 0x6fbd28 > 0x8 > 0x258c
+value fhp2 = u32 0x6fbd28 > 0x8 > 0x256c
+cheat "Unlimited ki" toggle fki2 = fkimax2 when nfight >= 2 and fside2 == 0 and fhp2 != 0
+value fside3 = u8 0x6fbd28 > 0xc > 0x2568
+value fki3 = u32 0x6fbd28 > 0xc > 0x2588
+value fkimax3 = u32 0x6fbd28 > 0xc > 0x258c
+value fhp3 = u32 0x6fbd28 > 0xc > 0x256c
+cheat "Unlimited ki" toggle fki3 = fkimax3 when nfight >= 3 and fside3 == 0 and fhp3 != 0
+value fside4 = u8 0x6fbd28 > 0x10 > 0x2568
+value fki4 = u32 0x6fbd28 > 0x10 > 0x2588
+value fkimax4 = u32 0x6fbd28 > 0x10 > 0x258c
+value fhp4 = u32 0x6fbd28 > 0x10 > 0x256c
+cheat "Unlimited ki" toggle fki4 = fkimax4 when nfight >= 4 and fside4 == 0 and fhp4 != 0
+value fside5 = u8 0x6fbd28 > 0x14 > 0x2568
+value fki5 = u32 0x6fbd28 > 0x14 > 0x2588
+value fkimax5 = u32 0x6fbd28 > 0x14 > 0x258c
+value fhp5 = u32 0x6fbd28 > 0x14 > 0x256c
+cheat "Unlimited ki" toggle fki5 = fkimax5 when nfight >= 5 and fside5 == 0 and fhp5 != 0
+value fside6 = u8 0x6fbd28 > 0x18 > 0x2568
+value fki6 = u32 0x6fbd28 > 0x18 > 0x2588
+value fkimax6 = u32 0x6fbd28 > 0x18 > 0x258c
+value fhp6 = u32 0x6fbd28 > 0x18 > 0x256c
+cheat "Unlimited ki" toggle fki6 = fkimax6 when nfight >= 6 and fside6 == 0 and fhp6 != 0
+value fside7 = u8 0x6fbd28 > 0x1c > 0x2568
+value fki7 = u32 0x6fbd28 > 0x1c > 0x2588
+value fkimax7 = u32 0x6fbd28 > 0x1c > 0x258c
+value fhp7 = u32 0x6fbd28 > 0x1c > 0x256c
+cheat "Unlimited ki" toggle fki7 = fkimax7 when nfight >= 7 and fside7 == 0 and fhp7 != 0
+value fside8 = u8 0x6fbd28 > 0x20 > 0x2568
+value fki8 = u32 0x6fbd28 > 0x20 > 0x2588
+value fkimax8 = u32 0x6fbd28 > 0x20 > 0x258c
+value fhp8 = u32 0x6fbd28 > 0x20 > 0x256c
+cheat "Unlimited ki" toggle fki8 = fkimax8 when nfight >= 8 and fside8 == 0 and fhp8 != 0
+value fside9 = u8 0x6fbd28 > 0x24 > 0x2568
+value fki9 = u32 0x6fbd28 > 0x24 > 0x2588
+value fkimax9 = u32 0x6fbd28 > 0x24 > 0x258c
+value fhp9 = u32 0x6fbd28 > 0x24 > 0x256c
+cheat "Unlimited ki" toggle fki9 = fkimax9 when nfight >= 9 and fside9 == 0 and fhp9 != 0
+value fside10 = u8 0x6fbd28 > 0x28 > 0x2568
+value fki10 = u32 0x6fbd28 > 0x28 > 0x2588
+value fkimax10 = u32 0x6fbd28 > 0x28 > 0x258c
+value fhp10 = u32 0x6fbd28 > 0x28 > 0x256c
+cheat "Unlimited ki" toggle fki10 = fkimax10 when nfight >= 10 and fside10 == 0 and fhp10 != 0
+cheat "Unlimited ki" note "Your fighters' ki stays full in battle."
+cheat "Super Saiyan 2 and 3" feature
+cheat "Super Saiyan 2 and 3" remember
+cheat "Super Saiyan 2 and 3" note "In battle, your fighters who can turn Super Saiyan can also turn Super Saiyan 2 and 3. Nothing of it is saved."
+value pcoins = u16 0x6fe560
+cheat "Play Coins: 300" playcoins 300
+cheat "Play Coins: 300" pcoins = 300 when scene != 25 and scene != 33 and scene != 34 and scene != 35
+cheat "Play Coins: 300" note "The console's Play Coins, spent at the Special Move Learning Machine, set to the most a 3DS holds."
+cheat "Learn any Special Move" returns 0x58ab58 1 if r0 + 4 & 0xffffff == 0
+cheat "Learn any Special Move" returns 0x58ab94 1 if r0 + 0x30 == 0
+cheat "Learn any Special Move" remember
+cheat "Learn any Special Move" note "Your own character can learn and set every Special Move, whatever its race or level."
+cheat "Fuse without requirements" returns 0x5926dc 1
+cheat "Fuse without requirements" remember
+cheat "Fuse without requirements" note "Any two characters with an EX Fusion can fuse: no level or story requirement. Energy is still needed."
+extra skip 0x37a33c 0x499fc8 0x371110
+extra streetpass
+extra search 0x3805fc
+extra cardnumber 0x3addbc 0x3aebc0
+value cardnumber = runtime cardnumber
+uinode zukan_t.bl Text_nolist 95 -59.6 0.8 when cardnumber == 1
+extra portraits 0x371110
+extra look 0x4019a0
+value look = runtime look
+uinode charamake05_b.bl List_0 -19 2000 when look == 1
+partners "Solo Freeform Fusion" list 0x3a6520 0x761f38 5 0x3d180c
+partners "Solo Freeform Fusion" row 0x3eb50c 0x3d1858
+partners "Solo Freeform Fusion" pick 0x426404 0x3d1590
+partners "Solo Freeform Fusion" roster 0x42356c 0x308 0xffffffff 0x310 1
+partners "Solo Freeform Fusion" recruited 0x590764 0x6fc1d0 0x2fc 0xc 0xc30 0 16 0 0xffffffff
+partners "Solo Freeform Fusion" character 0x5911e0 0xf0ffffff
+partners "Solo Freeform Fusion" other 0x12ae18 0x6fd854 0x578 0x9c82d866
+partners "Solo Freeform Fusion" heap 0x773760 32 0x11a198 0xa000
+partners "Solo Freeform Fusion" linear 0x6ff088
+partners "Solo Freeform Fusion" level 0x58a960
+partners "Solo Freeform Fusion" met 0x507530 0x6fd7e4 5
+partners "Solo Freeform Fusion" moves 0x589434 0x589198 0 0 0
+partners "Solo Freeform Fusion" name 0x588354
+language 0x105074 r1 English=4 French=7 German=5 Italian=8 Spanish=6
+update RichardJames571/fuseport when mode == 1 and world != 9 and scene == 35 and tlogo1 >= 0xd00000 and tlogo1 < 0xff6060 and tlogo2 >= 0xd03000 and tlogo2 < 0xff8040 and tsky >= 0x003000 and tsky < 0x100000
+extra speedup 0x6fd868 0x519290 0x105990 0x10e410 0 0x10a500 0 0x10a52c 0 0x10d5d8 0 0x1186dc 0x6fef00 0x109e58 0x6fd850 0x6fe838
+extra battlecam 0x4f1070 0x51f1cc 0x4df344 0x4f720c 0x7737f4 0x6fed9c 0x6fbd34 0x594a88 0x1780b8
+extra battleforms 0x6fbd28 0x519290 0x6fbeec 0x40ceb8 0x476938 0x58f840 0x12 0x3c3b6ff1 0x84870894
+extra forms 0x519290 0x4df344
+uinode learn02_b.bl List_0 118 31 0.68 when tpick == 1
+uinode learn_l2_b.bl Picture_midasi_back01 0 2000 when tpick == 1
+uinode learn_l2_b.bl Text_help_1 106 61 0.8 when tpick == 1
+uitop 0x3fd910 trade_kakunin_l2_b.bl 200 120 1
+uitop 0x3fd910 trade_kakunin_b.bl 200 120 1
+uihide trade_kakunin_l2_b.bl Null_midasi_back
+uinode trade_kakunin_l2_b.bl Text_help_1 106 61 0.8
+uinode trade_kakunin_l2_b.bl Part_help01 0 -8
+uinode trade_kakunin_l2_b.bl Part_finisher_strength01_help01 0 -17
+uinode trade_kakunin_b.bl Null_0 0 26 0.68
+uinode trade_kakunin_b.bl Part_button_decide01 60.75 31 0.7
+uinode trade_kakunin_b.bl Part_button_shortcut_x01 113 -106 0.75
+uinode zukan_t.bl Null_status 0 2000 when trk == 1
+uinode zukan_t.bl Part_midasi01 -20 -9.8 0.9 when trk == 1 and lang == 7 or trk == 1 and lang == 8
+image ui/back_label.png at 35 217.5 27.6 when trk == 1 and smsg == 0 and anote == 0
+uitop 0x3fd910 midasi02_tb.bl 200 165 0.9 only when trade == 1
+uitop 0x3fd910 net_stageselect_t.bl keep
+uinode net_ready_b.bl Null_0 0 -29 0.8
+uinode net_stageselect_t.bl Null_map 112 -96 0.42 when nrdy == 1
+uinode net_stageselect_t.bl Text_midasi00 125 -2000 when nrdy == 1
+uinode net_stageselect_t.bl HorizontalBar_stagename 25 -76 0.62 when nrdy == 1
+uinode net_ready_l2_b.bl HorizontalBar_help01_back01 92 100 0.8
+uinode net_ready_l2_b.bl Picture_mokuteki01_icon02 -262 0
+uinode net_ready_l2_b.bl Text_help01_body -81.5 -2
+uitop 0x3fd910 net_team_l2_b.bl 200 120 1
+uihide net_team_l2_b.bl Null_midasi_back
+uinode net_team_l2_b.bl Part_midasi01 0 24
+uitop 0x3fd910 suretigai_top_b.bl 200 120 1
+uitop 0x3fd910 suretigai_top_l2_b.bl 200 120 1
+uitop 0x3fd910 suretigai_char_list_b.bl 200 120 1
+uitop 0x3fd910 suretigai_char_list_l2_b.bl 200 120 1
+uitop 0x3fd910 suretigai_top_t.bl keep
+uinode suretigai_top_t.bl List_0 -107 15 0.8
+uinode suretigai_top_b.bl List_0 107 21 0.72
+uinode suretigai_top_b.bl List_0 107 2000 0.72 when spm == 1 and smsg == 1 or spm == 1 and learnm == 1
+uihide suretigai_top_l2_b.bl Null_midasi_back
+uinode suretigai_top_l2_b.bl Part_midasi01 0 2000
+uinode suretigai_top_l2_b.bl HorizontalBar_help01_back01 98 100 0.8
+uinode suretigai_top_l2_b.bl Picture_mokuteki01_icon02 -262 0
+uinode suretigai_top_l2_b.bl Text_help01_body -81.5 -2
+uinode suretigai_top_l2_b.bl HorizontalBar_help01_back01 98 2000 0.8 when spm == 1 and smsg == 1 or spm == 1 and learnm == 1 or spm == 1 and anote == 1
+uinode suretigai_top_b.bl Part_button_back01 0 2000 when spm == 1 and smsg == 1 or spm == 1 and learnm == 1
+uinode suretigai_char_list_b.bl Part_button_back01 0 2000 when spl == 1 and smsg == 1 or spl == 1 and learnm == 1
+uinode suretigai_char_list_b.bl Part_button_shortcut_a01 0 2000 when spl == 1 and smsg == 1 or spl == 1 and learnm == 1
+uinode suretigai_top_t.bl List_0 -107 2000 0.8 when spm == 1 and anote == 1
+uinode suretigai_top_b.bl List_0 107 2000 0.72 when spm == 1 and anote == 1
+uinode msg_com01_tb.bl Button_0 0 6.67 1.3333 when spm == 1 or spl == 1
+uinode msg_com01_tb.bl Part_cursor02 215 110 when spm == 1 or spl == 1
+uinode msg_com01_tb.bl Window_0 0 0 1.5625 1.5625 when spm == 1 or spl == 1
+uinode msg_com01_tb.bl Picture_msg_com01_kazari02 -146 63 when spm == 1 or spl == 1
+value splk = 1 when spl == 1 until zres == 0
+uinode zukan_t.bl Null_status -111.5 13 0.7 when splk == 1
+uinode zukan_t.bl Null_finisher02 -111.5 34 0.7 when splk == 1
+uinode zukan_t.bl Part_type_all01 181 -72 0.8 when splk == 1
+uinode suretigai_char_list_b.bl List_0 132.5 49 0.55
+uinode suretigai_char_list_b.bl List_0 132.5 2000 0.55 when spl == 1 and smenu == 1
+uihide suretigai_char_list_l2_b.bl Null_midasi_back
+uinode suretigai_char_list_l2_b.bl Text_help_1 0 2000
+image ui/back_label.png at 35 217.5 27.6 when spm == 1 and smsg == 0 and learnm == 0 and anote == 0 or spl == 1 and smsg == 0 and learnm == 0 and anote == 0
+uitop 0x3fd910 radar_ssid_t.bl keep
+uitop 0x3fd910 adventure_t.bl keep
+uitop 0x3fd910 option_b.bl@title 300 120 0.68 only when world != 9
+uitop 0x3fd910 option_l2_b.bl@title 300 120 0.68 only when world != 9
+uitop 0x3fd910 qrcode_t.bl keep
+uitop 0x3fd910 photo04_t.bl keep
+uihide photo04_t.bl Picture_midasi_back02 Picture_midasi_back03
+uinode msg_com02_left01_tb.bl PartRoot_0 -65.9 0 when smsg == 1 and scene == 28
+uinode photo04_t.bl Null_model_char01 -155 0
+uinode photo04_t.bl Null_model_char02 73 0
+uitop 0x3fd910 fusion02_release01_t.bl keep
+uitop 0x3fd910 fusion02_release02_t.bl keep
+uinode fusion02_release01_t.bl Part_midasi01 -28 -16.5 0.84
+value fusdone = runtime uitop:fusion02_release02_t.bl
+uinode msg_com01_tb.bl Button_0 0 6.67 1.3333 when fusdone == 1
+uinode msg_com01_tb.bl Part_cursor02 215 110 when fusdone == 1
+uinode msg_com01_tb.bl Window_0 0 0 1.5625 1.5625 when fusdone == 1
+uinode msg_com01_tb.bl Picture_msg_com01_kazari02 -146 63 when fusdone == 1
+value zkk = u32 0x6fceb0 > 0x34c
+uinode adventure_t.bl Null_info01 -50 0 0.8 when world == 9 and zkk == 1
+extra together online when mplocal == 1 or wlocal == 1
+extra together streetpass when spm == 1
+extra company
+extra learners 0x3d00e0
+uitop 0x3fd910 reward01_t.bl keep
+uitop 0x3fd910 adv_map_move_t.bl@rift keep
+uinode adv_map_move_t.bl@rift Picture_icon_adv_map_player01 0 -1000
+uinode adv_map_move_t.bl@rift Part_adv_map_parts01 63.60 8.60 0.8 when warp == 1
+uinode adv_map_move_t.bl@rift Picture_map_back01 -79.50 -10.75 1.2500 when warp == 1
+uinode adv_map_move_t.bl@rift Null_map_shadow -79.50 -10.75 1.2500 when warp == 1
+uinode adv_map_move_t.bl@rift Null_grid -79.50 -10.75 1.2500 when warp == 1
+uinode title_t.bl Text_copyright 0 86 0.8 when tmenu == 1
+image ui/back_label.png at 35 171.5 27.6 when tmenu == 1 and smsg == 0
+value g1card = 1 when mproom == 1 or mplocal == 1 or mptitle == 1 or wroom == 1 or wlocal == 1 or nlsel == 1 or nreq == 1 or nrtry == 1 or nres == 1 or mpmet == 1 or prof2 == 1 or prof3 == 1
+uinode profile_card01_t.bl Window_frame_black 0 2000 when g1card == 1
+uinode profile_card02_t.bl Window_frame_black 0 2000 when g1card == 1
+uinode net_retry_l2_b.bl HorizontalBar_help01_back01 0 100 0.8
+uinode net_retry_l2_b.bl Picture_mokuteki01_icon02 -224 0
+uinode net_retry_l2_b.bl Text_help01_body -43.5 -2
+uihide net_entry_l2_b.bl Picture_midasi_back02 Picture_midasi_back03
+uinode net_entry_b.bl Text_avatarname01 8 -3
+uinode net_ready_b.bl Part_hukidasi_battle01 -42 49
+uinode trade_kakunin_l2_b.bl Text_help_1 118 61 0.8
+uinode zukan_t.bl Model_char 0 -60 0.38 when trk == 1
+value g1ask = 1 when tpick == 1 and smsg == 1
+value g1conf = 1 when trk == 1 and smsg == 1
+value g1teach = 1 when lsel == 1 and smsg == 1
+uinode learn02_b.bl List_0 112 6 0.62 when g1ask == 1
+uinode learn02_b.bl Part_button_back01 0 2000 when g1ask == 1
+uinode learn_l2_b.bl Text_help_1 106 2000 0.8 when g1ask == 1
+uinode learn_l2_b.bl Part_help01 0 2000 when g1ask == 1
+uinode learn_l2_b.bl Part_finisher_strength01_help01 0 2000 when g1ask == 1
+uinode trade_kakunin_l2_b.bl Part_help01 0 2000 when g1conf == 1
+uinode trade_kakunin_l2_b.bl Part_finisher_strength01_help01 0 2000 when g1conf == 1
+uinode trade_kakunin_b.bl Part_button_decide01 60.75 2000 0.7 when g1conf == 1
+uinode trade_kakunin_b.bl Part_button_back01 0 2000 when g1conf == 1
+uinode learn_char_sel_b.bl Part_waza01 -30 2000 0.7 when g1teach == 1
+uinode learn_char_sel_b.bl Part_button_shortcut_y01 113 -2000 0.75 when g1teach == 1
+uinode learn_char_sel_b.bl Part_button_shortcut_x01 113 -2000 0.75 when g1teach == 1
+uinode learn_char_sel_b.bl button_back01 0 2000 when g1teach == 1
+uitop 0x3fd910 battle_info01_t.bl keep hide when teamkey == 1 and bhud == 1
+uinode battle_info01_t.bl Null_top -30 -82 when company == 1
+uinode battle_info01_t.bl Part_battle_info_parts01 -30 -82 0.8 when company == 1
+uitop 0x3fd910 battle_skill_tb.bl keep hide when teamkey == 1 and bhud == 1
+uinode battle_skill_tb.bl List_player -125 52
+uinode battle_skill_tb.bl List_enemy 125 52
+uinode net_leaderselect_l2_b.bl Text_help_0 137.5 2000
+uinode net_top_l2_b.bl Part_help01 0 2000 when smsg == 1 or anote == 1
+uinode net_top_local_l2_b.bl Part_help01 0 2000 when smsg == 1 or anote == 1
+uinode net_leaderselect_l2_b.bl Part_help01 0 2000 when smsg == 1 or anote == 1
+uinode net_retry_l2_b.bl Part_help01 0 2000 when smsg == 1 or anote == 1
+uinode net_top_b.bl List_0 115 2000 0.64 when anote == 1
+uinode net_leaderselect_b.bl List_0 115 2000 0.64 when anote == 1
+uinode net_retry_b.bl List_0 115 2000 0.64 when anote == 1
+uinode profile03_b.bl List_0 113 2000 0.64 when anote == 1
+image ui/results_title.png at 11 9 150 when nres == 1 and smsg == 0 and anote == 0
+uinode team01a_b.bl List_adventure -14 -33
+uinode team01a_b.bl List_network -14 56
+uinode team01a_b.bl Null_0 -14 -35
+uinode team01b_b.bl List_adventure -14 -33
+uinode team01b_b.bl List_network -14 56
+uinode team01b_b.bl Null_0 -14 -35
+uitop 0x3fd910 gasya_t.bl keep
+uipatch 0x3fad64 0x430 0x10 Text_help_1@special01_l_d_ruby 0x114 file:special01_l_d_ruby.jtxs
+uipatch 0x3fad64 0x430 0x10 Text_help_1@special01_l_d_ruby 0x118 file:special01_l.jfnt
+uipatch 0x3fad64 0x430 0x10 Text_help_1@special01_l_d_ruby 0x11c file:special01_l_d_ruby_style.jtxs
+uipatch 0x3fad64 0x430 0x10 Text_help_1@special01_l_d_ruby 0x128 0x3f266666
+uipatch 0x3fad64 0x430 0x10 Text_help_1@special01_l_d_ruby 0x12c 0x3f266666
+uipatch 0x3fad64 0x430 0x10 Text_nolist@special02_m_ad_ruby 0x114 file:default01_i_ruby.jtxs
+uipatch 0x3fad64 0x430 0x10 Text_nolist@special02_m_ad_ruby 0x11c file:default01_i_ruby_style.jtxs
+uipatch 0x3fad64 0x430 0x10 Text_nolist_0@special02_m_ad_ruby 0x114 file:default01_i_ruby.jtxs
+uipatch 0x3fad64 0x430 0x10 Text_nolist_0@special02_m_ad_ruby 0x11c file:default01_i_ruby_style.jtxs
+uinode learn_char_sel_b.bl Text_nolist -237 -133 1.1
+uinode zukan_b.bl Text_nolist -65 -156 1.7
+uinode fusion01_avatar01_b.bl Text_nolist_0 -7 -121 1.4
+uinode zukan_t.bl Null_finisher02 -8 2000 0.8 when repl == 1 and smsg == 1 and tpick == 0
+uinode learn02_b.bl List_0 118 10 0.62 when repl == 1 and smsg == 1 and tpick == 0
+uinode zukan_t.bl Model_char -109 22 0.6 when sfu == 1
+uidepth charamake_cos_t.bl Model_char
+uinode charamake_cos_t.bl Null_model_char -25 -25 0.8 when chg == 1 and smenu == 1
+uinode zukan_b.bl List_0 106.5 2000 0.6 when charlist == 1 and smsg == 1
+uinode zukan_b.bl button_back01 0 2000 when charlist == 1 and smsg == 1
+uinode zukan_b.bl Part_button_shortcut_set01 0 -2000 when charlist == 1 and smsg == 1
+uinode zukan_t.bl Null_status -119 8.6 0.64 when world == 9 and zres == 1 and anote == 1 and ngpart == 0 and splk == 0 and charlist == 0 and team == 0 and psel == 0 and lsel == 0
+uinode zukan_t.bl Part_status_finisher02 -30 -40 0.64 when world == 9 and zres == 1 and anote == 1 and ngpart == 0 and splk == 0 and charlist == 0 and team == 0 and psel == 0 and lsel == 0
+uinode zukan_t.bl Window_status01_window01_0 58 2000 when world == 9 and zres == 1 and anote == 1 and ngpart == 0 and splk == 0 and charlist == 0 and team == 0 and psel == 0 and lsel == 0
+uinode zukan_t.bl Picture_status01_kirikae_back02 -108 2000 when world == 9 and zres == 1 and anote == 1 and ngpart == 0 and splk == 0 and charlist == 0 and team == 0 and psel == 0 and lsel == 0
+uinode learn_t.bl Null_status -119 8.6 0.64 when world == 9 and zres == 1 and anote == 1 and ngpart == 0 and splk == 0 and charlist == 0 and team == 0 and psel == 0 and lsel == 0
+uitop 0x3fd910 shop_cos_energy_t.bl keep
+uinode shop_cos_energy_t.bl Null_energy 0 2000 when ccos == 1 and anote == 1
+uinode shop_cos_energy_t.bl List_energy01 -134 2000 when ccos == 1 and anote == 1
+uiwide zukan_t.bl Null_status left
+uiwide zukan_t.bl Null_finisher02 left
+uinode msg_com01_tb.bl Button_0 0 6.67 1.3333 when prof1 == 1 and ngpart == 0 or prof2 == 1 and ngpart == 0 or prof3 == 1 and ngpart == 0
+uinode msg_com01_tb.bl Part_cursor02 215 110 when prof1 == 1 and ngpart == 0 or prof2 == 1 and ngpart == 0 or prof3 == 1 and ngpart == 0
+uinode msg_com01_tb.bl Window_0 0 0 1.5625 1.5625 when prof1 == 1 and ngpart == 0 or prof2 == 1 and ngpart == 0 or prof3 == 1 and ngpart == 0
+uinode msg_com01_tb.bl Picture_msg_com01_kazari02 -146 63 when prof1 == 1 and ngpart == 0 or prof2 == 1 and ngpart == 0 or prof3 == 1 and ngpart == 0
+minimap soon when qspause != 0 or shop == 1 or shopl == 1 or tedit == 1 or teditb == 1 or chg == 1 or chgl == 1 or chgc == 1
+minimap late when warp == 1
+uiwide net_top_l2_b.bl Part_midasi01 left
+uiwide net_top_local_l2_b.bl Part_midasi01 left
+uiwide net_top_wifi_l2_b.bl Part_midasi01 left
+uiwide net_top_gp_l2_b.bl Part_midasi01 left
+uiwide net_top_gp_info_l2_b.bl Part_midasi01 left
+uiwide net_result_l2_b.bl Part_midasi01 left
+uiwide profile02_l2_b.bl Part_midasi01 left
+uiwide profile03_l2_b.bl Part_midasi01 left
+uiwide net_leaderselect_l2_b.bl Part_midasi01 left
+uiwide net_entry_l2_b.bl Part_midasi01 left
+uiwide net_stageselect_l2_b.bl Part_midasi01 left
+uiwide net_team_l2_b.bl Part_midasi01 left
+uiwide net_ready_l2_b.bl Part_midasi01 left
+uiwide net_retry_l2_b.bl Part_midasi01 left
+uiwide wifi_request_l2_b.bl Part_midasi01 left
+uiwide profile_card01_t.bl Text_midasi02 left
+uiwide profile_card02_t.bl Null_2d left
+uiwide net_entry_b.bl Part_net_obi_parts01 left
+uiwide net_entry_b.bl Part_net_obi_parts02 right
+uiwide net_entry_b.bl Part_net_obi_parts01/HorizontalBar_anata_1 right
+uiwide net_entry_b.bl Part_net_obi_parts02/HorizontalBar_anata_1 left
+uiwide net_entry_l2_b.bl HorizontalBar_help01_back01 left
+uiwide zukan_t.bl Part_midasi01 left
+uiwide zukan_t.bl Null_status left
+uiwide zukan_t.bl Null_finisher02 left
+uiwide wifi_request_b.bl Null_button middle
+value g1wide = runtime wide
+uinode profile_card02_t.bl HorizontalBar_charaname -94.5 -60 when g1wide == 1
+uinode profile_card02_t.bl Null_charaname_pos 14.5 0 when g1wide == 1
+uinode net_entry_b.bl HorizontalBar_avatarname -139.5 0 when g1wide == 1
+uinode net_entry_b.bl Text_avatarname01 17.5 -3 when g1wide == 1
+uinode trade_kakunin_l2_b.bl HorizontalBar_mokuteki01_back01 40 105 1.05 1 when g1wide == 1
+uinode trade_kakunin_l2_b.bl Part_finisher_strength01 -171.43 -7 0.9524 1 when g1wide == 1
+uiwide net_stageselect_t.bl Part_midasi01 left
+uitop 0x3fd910 net_stageselect_l2_t.bl keep
+uinode net_stageselect_l2_t.bl Picture_stageimage01 0 0 1.07 when g1wide == 1
+uinode net_stageselect_l2_t.bl Picture_stageimage01_in 0 0 1.07 when g1wide == 1
+uitop 0x3fd910 learn_t.bl keep
+uinode fusion03_b.bl List_0 38.25 33 0.7 when g1wide == 1

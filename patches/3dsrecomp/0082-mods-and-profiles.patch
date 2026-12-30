@@ -1,0 +1,3643 @@
+Mods from a folder or .zip, and profiles with a save of their own; characters and EX Fusions added by mods
+
+diff --git a/runtime/menu_mods.h b/runtime/menu_mods.h
+new file mode 100644
+index 0000000..d7101d9
+--- /dev/null
++++ b/runtime/menu_mods.h
+@@ -0,0 +1,191 @@
++// The menu's Mods and Profiles pages (mods.h). A part of menu.cpp, which includes it inside its own namespace: it uses
++// that file's rows and pages.
++
++// A name asked for in the menu, with the text field of the game's own keyboard (kb_...). On a gamepad, up and down
++// change the last letter, right adds one and left takes one away.
++void ask_name(const std::string &hint, const std::string &initial, std::function<void(const std::string &)> done) {
++    kb = {};
++    kb.hint = T(hint);
++    kb.max_len = 24;
++    kb.can_cancel = true;
++    kb.valid = 2;
++    kb_done = std::move(done);
++    kb_open = true;
++    kb_text.clear();
++    kb_edit.clear();
++    kb_insert(initial);
++    SDL_StartTextInput(win);
++}
++
++std::string mod_picked;   // the open mod's page (its id)
++int profile_picked = 0;
++
++const mods::Mod *mod_by(const std::string &id) {
++    for (const mods::Mod &m : mods::list())
++        if (m.id == id) return &m;
++    return nullptr;
++}
++std::string profile_name(int i) {
++    const auto &v = mods::profiles();
++    return i <= 0 || i >= (int)v.size() ? T("Default") : v[i].name;
++}
++// a change to the list, with the list's selection staying on its mod (a change takes the two rows about left out mods away)
++void change_list(const std::function<int()> &fn) {
++    const bool held = !mods::held().empty();
++    const int d = fn() - (held && mods::held().empty() ? 2 : 0);
++    for (Level &l : stack)
++        if (l.page == MODS) l.sel = std::max(0, l.sel + d);
++}
++void flip_mod(const std::string &id) {
++    change_list([&] {
++        const mods::Mod *m = mod_by(id);
++        std::string why;
++        if (m && !mods::set_on(id, !m->on, why) && !why.empty()) say(why);
++        return 0;
++    });
++}
++// what two mods both change, for the player: a text by its number, else a file's name
++std::string thing(const std::string &what) {
++    const size_t h = what.rfind('#');
++    if (h != std::string::npos) return F("Text %s", what.substr(h + 1).c_str());
++    return what.substr(what.rfind('/') + 1);
++}
++
++void mods_rows(Rows &r) {
++    const auto &list = mods::list();
++    if (!mods::held().empty()) {
++        para(r, mods::held());
++        go(r, "Use the mods again", "From the next start. Switch off the mod that may have caused it first.", [] { mods::release(); });
++    }
++    link(r, "Profile", profile_name(mods::current()), "A profile is a list of mods with a save of its own. Default is your normal save.", PROFILES);
++    sec(r, "Mods");
++    if (list.empty())
++        para(r, "No mods yet. Put them into the mods folder, a folder or a .zip each, as you downloaded them. Mods made for the "
++                "3DS work too. Your game files are never changed.");
++    for (const mods::Mod &m : list) {
++        const std::string id = m.id;
++        Row x{m.name, "", "", nullptr, [id] {
++                  mod_picked = id;
++                  push(MOD);
++              }};
++        x.opens = MOD;
++        if (!m.why.empty()) {
++            x.value = T("Not usable");
++            x.note = T(m.why);
++        } else {
++            x.value = onoff(m.on);
++            x.sw = m.on;
++            x.change = [id](int) { flip_mod(id); };
++            x.note = m.description;
++            if (!m.notes.empty() && m.on) x.note = F("Something in it could not be used as it is: see its page.");
++            else if (!m.shared.empty() && m.on) x.note = F("%d things in it are also in another mod: see its page.", (int)m.shared.size());
++            if (x.note.empty()) x.note = T("Left and right switch it on or off. Select shows more about it.");
++        }
++        r.push_back(std::move(x));
++    }
++    sec(r, "");
++    if (restart_pending()) go(r, "Restart now to apply", "Restarts the game now, to apply the changes. Progress since its last save is lost.", [] { frontend_restart(); });
++    if (std::any_of(list.begin(), list.end(), [](const mods::Mod &m) { return m.on; }))
++        go(r, "Switch all off", "The game as it is without mods, from the next start.", [] { mods::set_all(false); });
++#if !TARGET_OS_IOS
++    go(r, "Show the mods folder", "Mods go in here. New ones are used from the next start.", [] { platform::open_folder(mods::folder()); });
++#endif
++    go(r, "Look for new mods", "Reads the mods folder again.", [] {
++        const size_t n = mods::list().size();
++        mods::refresh();
++        const int more = (int)mods::list().size() - (int)n;
++        say(more > 0 ? F("%d new", more) : T("Nothing new"));
++    });
++    go(r, "Save the game's texts to a file", "For making mods: all of the game's texts with their numbers, in the saves folder.", [] {
++        std::string path;
++        say(mods::write_texts(path) ? "Saved as \"game texts.txt\"" : "Could not write the file");
++    });
++}
++
++void mod_rows(Rows &r) {
++    const mods::Mod *m = mod_by(mod_picked);
++    if (!m) {
++        para(r, "It is no longer in the mods folder.");
++        go(r, "Back", "", [] { pop(); });
++        return;
++    }
++    const std::string id = m->id;
++    if (!m->description.empty()) r.push_back({m->description, "", "", nullptr, nullptr, TEXT});
++    if (!m->why.empty()) para(r, m->why);
++    else tog(r, "Use this mod", m->on, "From the next start.", [id] { flip_mod(id); });
++    const auto &list = mods::list();
++    const int n = (int)list.size(), at = (int)(m - list.data());
++    if (n > 1)
++        val(r, "Place in the list", F("%d of %d", at + 1, n), "Of two mods that change the same thing, the lower one is used.", [id](int d) {
++            change_list([&] { return mods::move(id, d) ? d : 0; });
++        });
++    if (!m->author.empty()) r.push_back({T("Made by"), m->author, "", nullptr, nullptr, INFO});
++    if (!m->version.empty()) r.push_back({T("Version"), m->version, "", nullptr, nullptr, INFO});
++    r.push_back({T(m->zip ? "File" : "Folder"), m->id, "", nullptr, nullptr, INFO});
++    if (m->used >= 0 && m->why.empty()) info(r, "In use now", m->used == 1 ? T("1 change") : F("%d changes", m->used));
++    if (!m->notes.empty()) {
++        sec(r, "Notes");
++        size_t k = 0;
++        for (const modfs::Note &x : m->notes) {
++            if (++k > 12) break;
++            r.push_back({F(x.text.c_str(), T(x.a).c_str(), x.b.c_str()), "", "", nullptr, nullptr, TEXT});
++        }
++        if (m->notes.size() > 12) r.push_back({F("And %d more.", (int)m->notes.size() - 12), "", "", nullptr, nullptr, TEXT});
++    }
++    if (!m->shared.empty()) {
++        sec(r, "Also in another mod");
++        size_t k = 0;
++        for (const auto &[what, who] : m->shared) {
++            if (++k > 12) break;
++            r.push_back({thing(what), who == m->name ? T("this one is used") : F("%s is used", who.c_str()), "", nullptr, nullptr, INFO});
++        }
++        if (m->shared.size() > 12) r.push_back({F("And %d more.", (int)m->shared.size() - 12), "", "", nullptr, nullptr, TEXT});
++    }
++}
++
++void new_profile(bool copy) {
++    ask_name("Name of the new profile", F("Profile %d", (int)mods::profiles().size() + 1), [copy](const std::string &name) {
++        std::string why;
++        if (!mods::create(name, copy, why)) return say(why);
++        say("Profile made");
++        if (!stack.empty()) stack.back().sel = (int)mods::profiles().size();  // (its row: under the page's text)
++    });
++}
++void profiles_rows(Rows &r) {
++    para(r, "Each profile has its own list of mods and its own save, backups and quick saves.");
++    const int n = (int)mods::profiles().size();
++    for (int i = 0; i < n; i++) {
++        Row x{profile_name(i), T(i == mods::running() ? "In use now" : ""), i ? "" : T("Your normal save. It is never moved or changed by another profile."), nullptr, [i] {
++                  profile_picked = i;
++                  push(PROFILE);
++              }};
++        x.opens = PROFILE;
++        r.push_back(std::move(x));
++    }
++    sec(r, "");
++    go(r, "New profile with a copy of this save…", "Goes on from where you are now, without changing the save you have.", [] { new_profile(true); });
++    go(r, "New profile with a new game…", "Starts from the beginning. The save you have stays as it is.", [] { new_profile(false); });
++}
++void profile_rows(Rows &r) {
++    const int i = profile_picked;
++    if (i >= (int)mods::profiles().size()) return;
++    if (i == mods::running()) para(r, "This profile is in use now.");
++    else
++        go(r, "Use this profile", "Its save and its mods. The game restarts.", [i] {
++            confirm(F("Change to \"%s\" and restart the game? Progress since its last save is lost.", profile_name(i).c_str()), [i] {
++                mods::choose(i);
++                frontend_restart();
++            });
++        });
++    if (!i) return;
++    go(r, "Rename…", "", [i] {
++        ask_name("New name", profile_name(i), [i](const std::string &name) { mods::rename(i, name); });
++    });
++    if (i != mods::running())
++        go(r, "Delete…", "Its save is kept in the saves folder, under profiles, deleted.", [i] {
++            confirm(F("Delete the profile \"%s\"? Its save is kept in the saves folder.", profile_name(i).c_str()), [i] {
++                say(mods::remove(i) ? "Profile deleted" : "Could not delete it");
++                stack.pop_back();  // (the confirmation is already closed) leave the profile's page
++            });
++        });
++}
+diff --git a/runtime/modchars.cpp b/runtime/modchars.cpp
+new file mode 100644
+index 0000000..54722d3
+--- /dev/null
++++ b/runtime/modchars.cpp
+@@ -0,0 +1,916 @@
++// Characters, parts, looks and EX fusions of mods (modchars.h). Dragon Ball Fusions 2.2.0's tables; what is in them was
++// read in the game's own data and code:
++//   chara/param/base_param.bin            0x54 a character: +0 id, +0x10 its look (CRC-32 of the look's name), +0x18 the
++//                                         name's text (with "_forEX" behind it: the full name), +0x1c the profile's text,
++//                                         +0x4c the number in the Character List (0xffff: a filler, never shown)
++//   chara/param/chara_member_init_param   0x14: +0 id, +4 the level it joins with, +8 three Special Moves
++//   battle/pac/chara_ex_skill_learn_param 0x88: +0 id, +8 sixteen moves it learns, each with the level
++//   ui/param/name_sort/name_sort_en       8: +0 id, +4 its place in the order of names
++//   chara/param/configure.jarc            the looks, in the order of (and searched by) the CRC-32 of their names: 0x120 a
++//                                         look, seven parts from +0xf8
++//   chara/param/part_<kind>.bin           0x1c a part: +0 its number, made of its name
++//   battle/pac/ex_fusion_chara_no_param   0x4c: +0 result, +4 and +8 who, +0xc Special Move, +0x10 five energies (u16),
++//                                         +0x1a rank, +0x1c six conditions (kind, value)
++#include "modchars.h"
++
++#include <algorithm>
++#include <cmath>
++#include <cstring>
++#include <filesystem>
++#include <fstream>
++#include <map>
++#include <memory>
++#include <sstream>
++
++#include "cpu.h"
++#include "gpu/texpack.h"
++#include "kernel.h"
++#include "mods.h"
++
++namespace fs = std::filesystem;
++
++namespace modchars {
++namespace {
++using modfs::Bytes;
++using modfs::crc32;
++using modfs::Entry;
++using modfs::lower;
++
++constexpr const char *kRoot = "pac/root.jarc", *kBase = "chara/param/base_param.bin", *kJoin = "chara/param/chara_member_init_param.bin",
++                     *kLearn = "battle/pac/chara_ex_skill_learn_param.bin", *kSort = "ui/param/name_sort/name_sort_en.bin",
++                     *kLooks = "chara/param/configure.jarc", *kFusions = "battle/pac/ex_fusion_chara_no_param.bin";
++constexpr u32 kBaseRow = 0x54, kJoinRow = 0x14, kLearnRow = 0x88, kLookSize = 0x120, kLookParts = 0xf8, kPartRow = 0x1c, kFusionRow = 0x4c;
++constexpr u32 kAll = 1088, kNone = ~0u;
++constexpr int kMostFusions = 9, kMostHero = 344;  // (what the game's own lists hold: 344; others than the hero have at most 9)
++constexpr const char *kSlots = "recomp_characters.txt";
++const char *const kKinds[] = {"", "body", "leg", "head", "hair", "face", "exfp", "item"};
++
++u32 g32(const Bytes &b, size_t at) { return at + 4 <= b.size() ? b[at] | b[at + 1] << 8 | b[at + 2] << 16 | (u32)b[at + 3] << 24 : 0; }
++void p32(Bytes &b, size_t at, u32 v) {
++    if (at + 4 <= b.size())
++        for (int i = 0; i < 4; i++) b[at + i] = (u8)(v >> 8 * i);
++}
++void p16(Bytes &b, size_t at, u32 v) {
++    if (at + 2 <= b.size()) b[at] = (u8)v, b[at + 1] = (u8)(v >> 8);
++}
++u32 crc(const std::string &s) { return crc32(s.data(), s.size()); }
++u32 crc_more(u32 before, const std::string &s) {  // the CRC of a text that goes on
++    u32 c = ~before;
++    for (const char ch : s) {
++        c ^= (u8)ch;
++        for (int i = 0; i < 8; i++) c = c >> 1 ^ (c & 1 ? 0xEDB88320u : 0);
++    }
++    return ~c;
++}
++// the row of a table that begins with this id
++size_t row_of(const Bytes &t, u32 size, u32 id) {
++    for (size_t at = 0; at + size <= t.size(); at += size)
++        if (g32(t, at) == id) return at;
++    return std::string::npos;
++}
++
++struct Mod {
++    int n = 0;
++    std::string id, base;
++    const std::vector<Entry> *files = nullptr;
++    std::vector<Json> items;
++    std::map<std::string, u32> keys;  // key -> the character's id or the part's number
++};
++std::vector<Mod> mods_;
++
++struct Slot { std::string key, name; };
++std::map<int, Slot> slots_;     // 1.. -> whose number it is
++std::string slots_text_;        // the file as it should be ("": no such file)
++bool on_;                       // the profile has the line: this is the game version all of this is about
++std::set<u32> there_;           // the ids that have a character this time
++std::set<u32> listed_;          // the ids shown in the Character List
++std::set<u64> bare_;            // icons that stand in for those of characters without one
++
++std::string slots_path() { return mods::data_root() + "/savedata/" + kSlots; }
++fs::path upath(const std::string &s) { return fs::path(std::u8string(s.begin(), s.end())); }
++
++void read_slots() {
++    slots_.clear();
++    std::ifstream f(upath(slots_path()), std::ios::binary);
++    for (std::string l; std::getline(f, l);) {
++        if (l.empty() || l[0] == '#') continue;
++        const size_t a = l.find('\t'), b = l.find('\t', a + 1);
++        const int n = atoi(l.c_str());
++        if (a == std::string::npos || n < 1 || n > kRoom) continue;
++        slots_[n] = {l.substr(a + 1, b == std::string::npos ? b : b - a - 1), b == std::string::npos ? "" : l.substr(b + 1)};
++    }
++}
++void write_slots() {
++    std::error_code ec;
++    if (slots_text_.empty() || !fs::is_directory(upath(mods::data_root() + "/savedata"), ec)) return;
++    const fs::path to = upath(slots_path());
++    {
++        std::ifstream f(to, std::ios::binary);
++        std::stringstream s;
++        s << f.rdbuf();
++        if (f && s.str() == slots_text_) return;
++    }
++    const fs::path tmp = upath(slots_path() + ".tmp");
++    {
++        std::ofstream f(tmp, std::ios::binary);
++        f << slots_text_;
++        if (!f.flush()) return;
++    }
++    fs::rename(tmp, to, ec);
++}
++// a block of a save file (jPRM: +4 its size, +10 how many blocks, from +12 16 bytes on each: id, size << 16 | kind, where
++// it is from the end of this list): where it is, 0: none, or the file is not whole. The characters' records have 16 bytes
++// each: EXP, two words of Special Moves (~0: none) and an order, what is known of it (bit 0: an ally; bits 1 and 2 are set
++// from the start for some)
++size_t block(const Bytes &b, u32 id, u32 size) {
++    if (b.size() < 16 || memcmp(b.data(), "jPRM", 4)) return 0;
++    const u32 end = g32(b, 4);  // (then the CRC-32 of all before it)
++    const size_t n = b[10] | b[11] << 8, data = 12 + n * 16;
++    if (end + 4ull > b.size() || crc32(b.data(), end) != g32(b, end)) return 0;
++    for (size_t at = 12; at < data && at + 16 <= b.size(); at += 16)
++        if (g32(b, at) == id && g32(b, at + 4) >> 16 >= size && data + g32(b, at + 8) + (u64)size <= end) return data + g32(b, at + 8);
++    return 0;
++}
++constexpr u32 kRecords = 0x622b6251, kTeams = 0xaa0bf71b;
++// does the save say anything about the character with this place in the list
++bool in_save(int index) {
++    std::ifstream f(upath(mods::data_root() + "/savedata/character.jprm"), std::ios::binary);
++    if (!f) return false;
++    const std::string s((std::istreambuf_iterator<char>(f)), {});
++    const Bytes b(s.begin(), s.end());
++    if (const size_t t = block(b, kRecords, kAll * 16)) {
++        const size_t r = t + (size_t)index * 16;
++        return g32(b, r) || g32(b, r + 4) != kNone || g32(b, r + 8) != kNone || (g32(b, r + 12) & ~6u);
++    }
++    return true;  // (not one this knows: nothing is taken for free)
++}
++
++const Entry *file_of(const Mod &m, const std::string &name) {
++    if (name.empty()) return nullptr;
++    const std::string want = lower(m.base + name);
++    for (const Entry &e : *m.files)
++        if (lower(e.path) == want) return &e;
++    return nullptr;
++}
++bool hex_id(const std::string &s, u32 &v) {
++    if (s.size() < 3 || s.size() > 10 || s[0] != '0' || (s[1] | 32) != 'x' || s.find_first_not_of("0123456789abcdefABCDEF", 2) != std::string::npos) return false;
++    v = (u32)strtoul(s.c_str() + 2, nullptr, 16);
++    return true;
++}
++
++// "hair_213a", "body_23_a0_m_e_0" -> the part's number (kind, file number, variant, m/f, letter, digit), 0: not a name
++u32 part_number(const std::string &name) {
++    std::vector<std::string> w;
++    std::stringstream in(name);
++    for (std::string x; std::getline(in, x, '_');) w.push_back(x);
++    u32 kind = 0;
++    for (u32 k = 1; k < 8; k++)
++        if (!w.empty() && w[0] == kKinds[k]) kind = k;
++    if (!kind) return 0;
++    const auto digits = [](const std::string &s) { return !s.empty() && s.size() < 5 && s.find_first_not_of("0123456789") == std::string::npos; };
++    if (kind == 4 || kind == 5) {
++        if (w.size() != 2 || w[1].size() < 2 || !digits(w[1].substr(0, w[1].size() - 1)) || w[1].back() < 'a' || w[1].back() > 'y') return 0;
++        const u32 n = (u32)atoi(w[1].c_str());
++        return n < 0x1ff ? kind | n << 4 | (u32)(w[1].back() - 'a') * 10 << 13 : 0;
++    }
++    if (w.size() != 6 || !digits(w[1]) || w[2].size() != 2 || w[2][0] < 'a' || w[2][0] > 'y' || !isdigit((u8)w[2][1]) || w[4].size() != 1 || w[4][0] < 'a' ||
++        w[4][0] > 'i' || w[5].size() != 1 || !isdigit((u8)w[5][0]) || (w[3] != "m" && w[3] != "f")) return 0;
++    const u32 n = (u32)atoi(w[1].c_str());
++    return n < 0x1ff ? kind | n << 4 | ((u32)(w[2][0] - 'a') * 10 + (u32)(w[2][1] - '0')) << 13 | (w[3] == "f") << 21 | (u32)(w[4][0] - 'a') << 23 | (u32)(w[5][0] - '0') << 27 : 0;
++}
++
++struct Maker {
++    modfs::Layer &layer;
++    Bytes base, looks_, fusions_;
++    modfs::Arc looks;
++    std::map<std::string, Bytes> tables;
++    std::map<u32, std::u16string> texts;
++    std::map<std::string, u32> by_name;  // full name, small letters -> id
++    std::map<std::string, std::set<u32>> numbers;  // the file numbers of each kind of part in use
++    std::set<std::string> touched;
++
++    explicit Maker(modfs::Layer &l) : layer(l) {}
++
++    bool read() {
++        Bytes root;
++        modfs::Arc a;
++        if (!layer.game_file(kRoot, root) || !modfs::arc_read(root, a)) return false;
++        for (const char *t : {kBase, kJoin, kLearn, kSort, kLooks, kFusions}) {
++            modfs::ArcRow *r = modfs::arc_find(a, t);
++            if (!r) return false;
++            tables[t] = r->data;
++        }
++        for (int k = 1; k < 8; k++)
++            if (modfs::ArcRow *r = modfs::arc_find(a, std::string("chara/param/part_") + kKinds[k] + ".bin")) {
++                tables[r->name] = r->data;
++                for (size_t at = 0; at + kPartRow <= r->data.size(); at += kPartRow) numbers[kKinds[k]].insert(g32(r->data, at) >> 4 & 0x1ff);
++            }
++        base = tables[kBase];
++        if (base.size() != kAll * kBaseRow || !modfs::arc_read(tables[kLooks], looks)) return false;
++        // (the fillers are where they should be: another version of the game may use them)
++        for (int i = 0; i < kRoom; i++)
++            if ((g32(base, (kFirst + i) * kBaseRow + 0x4c) & 0xffff) != 0xffff) return false;
++        Bytes sys;
++        if (layer.game_file("pac/system.jarc", sys)) modfs::arc_edit(sys, "message/msg_en.jmsg", [&](Bytes &x) { return modfs::msg_read(x, texts), false; });
++        for (u32 i = 0; i < kFirst; i++) {
++            const u32 id = g32(base, i * kBaseRow);
++            if (const std::string n = lower(full_name(id)); !n.empty()) by_name.emplace(n, id);
++        }
++        by_name["hero"] = 0;
++        return true;
++    }
++    std::string full_name(u32 id) {
++        const size_t r = row_of(base, kBaseRow, id);
++        if (r == std::string::npos) return "";
++        auto t = texts.find(crc_more(g32(base, r + 0x18), "_forEX"));
++        if (t == texts.end()) t = texts.find(g32(base, r + 0x18));
++        return t == texts.end() ? "" : modfs::utf8(t->second);
++    }
++    void say(const Mod &m, const std::string &text, const std::string &a = "", const std::string &b = "") { layer.notes[m.n].push_back({text, a, b}); }
++
++    // "0x250", "@key", "@<another mod's id>/key", a name of the game's; the mod's own keys and names first
++    bool who(const Mod &m, const Json &v, u32 &id) {
++        if (v.type == Json::NUM) return id = (u32)(s64)v.n, true;
++        const std::string s = v.str();
++        if (s.empty()) return false;
++        if (hex_id(s, id)) return true;
++        if (s[0] == '@') {
++            const size_t c = s.find('/');
++            for (const Mod &x : mods_) {
++                if (c == std::string::npos ? &x != &m : x.id != s.substr(1, c - 1)) continue;
++                const auto k = x.keys.find(c == std::string::npos ? s.substr(1) : s.substr(c + 1));
++                if (k != x.keys.end()) return id = k->second, true;
++            }
++            return false;
++        }
++        for (int all = 0; all < 2; all++)
++            for (const Mod &x : mods_)
++                if (all || &x == &m)
++                    if (const auto k = x.keys.find(s); k != x.keys.end()) return id = k->second, true;
++        for (int all = 0; all < 2; all++)
++            for (const Mod &x : mods_)
++                for (const Json &it : all || &x == &m ? x.items : std::vector<Json>{})
++                    if (it["type"].str() == "character" && (lower(it["name"].str()) == lower(s) || lower(it["full_name"].str()) == lower(s)))
++                        if (const auto k = x.keys.find(it["key"].str()); k != x.keys.end()) return id = k->second, true;
++        const auto g = by_name.find(lower(s));
++        return g != by_name.end() && (id = g->second, true);
++    }
++    bool is_character(u32 id) { return row_of(tables[kBase], kBaseRow, id) != std::string::npos && (id < 0x4580 || id > 0x5110 || listed(id)); }
++    bool listed(u32 id) {
++        for (const Mod &m : mods_)
++            for (const auto &k : m.keys)
++                if (k.second == id) return true;
++        return false;
++    }
++
++    // ---- numbers
++    void give_numbers() {
++        read_slots();
++        std::set<std::string> now;
++        for (Mod &m : mods_)
++            for (const Json &it : m.items)
++                if (it["type"].str() == "character" && !it["replace"]) now.insert(m.id + "/" + it["key"].str());
++        if (now.empty() && slots_.empty()) return;
++        for (Mod &m : mods_)
++            for (const Json &it : m.items) {
++                if (it["type"].str() != "character") continue;
++                const std::string key = it["key"].str(), full = m.id + "/" + key;
++                if (it["replace"]) {
++                    u32 id;
++                    if (who(m, it["replace"], id)) m.keys[key] = id;
++                    continue;
++                }
++                int slot = 0;
++                for (const auto &[n, s] : slots_)
++                    if (s.key == full) slot = n;
++                for (int n = 1; !slot && n <= kRoom; n++)
++                    if (!slots_.count(n) && !in_save(kFirst + n - 1)) slot = n;
++                for (int n = 1; !slot && n <= kRoom; n++)  // (full: one whose mod is not used and that this save never met)
++                    if (slots_.count(n) && !now.count(slots_[n].key) && !in_save(kFirst + n - 1)) slot = n;
++                if (!slot) {
++                    say(m, "There is no room for %s: the game takes 53 new characters.", it["name"].str(key));
++                    continue;
++                }
++                std::string name = it["name"].str(key);
++                for (char &c : name)
++                    if ((u8)c < 0x20) c = ' ';
++                slots_[slot] = {full, name};
++                m.keys[key] = g32(base, (size_t)(kFirst + slot - 1) * kBaseRow);
++            }
++        std::ostringstream f;
++        f << "# Whose the save's added characters are: number, mod/character, name. Keep it with the save.\n";
++        for (const auto &[n, s] : slots_) f << n << "\t" << s.key << "\t" << s.name << "\n";
++        slots_text_ = f.str();
++        write_slots();
++    }
++
++    // ---- parts
++    void part(Mod &m, const Json &it) {
++        const std::string kind = it["kind"].str(), key = it["key"].str();
++        const Entry *e = file_of(m, it["file"].str());
++        const int k = (int)(std::find(std::begin(kKinds) + 1, std::end(kKinds), kind) - std::begin(kKinds));
++        if (k > 5 || !e) return say(m, "%s is named in its mod.json but is not there.", it["file"].str());
++        const bool small = k >= 4;
++        u32 n = small ? 450 : 90;
++        while (n < 0x1ff && numbers[kind].count(n)) n++;
++        if (n >= 0x1ff) return say(m, "There is no room for %s.", key);
++        numbers[kind].insert(n);
++        // (the letters of its own name say which body it is for)
++        std::string name = it["name"].str(), made;
++        char b[32];
++        snprintf(b, sizeof b, small ? "%s_%03u" : "%s_%02u", kind.c_str(), n);
++        if (!part_number(name) || name.compare(0, kind.size(), kind)) name = small ? kind + "_000a" : kind + "_00_a0_m_a_0";
++        made = b + (small ? name.substr(name.size() - 1) : name.substr(name.find('_', kind.size() + 1)));
++        const std::string at = k == 5 ? "chara/face/" + made : "chara/" + made + "/" + made;
++        layer.put(m.n, {at + (k == 5 ? ".jtex" : ".jmdl"), "", true}, e->data);
++        for (const char *more : {"em", "mm"})
++            if (const Entry *x = k == 5 ? file_of(m, it[more].str()) : nullptr) layer.put(m.n, {at + "_" + more + ".jtex", "", true}, x->data);
++        Bytes row(kPartRow);
++        p32(row, 0, part_number(made));
++        const std::string given = it["fields"].str();
++        if (given.size() == 48 && given.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos) {
++            for (int i = 0; i < 24; i++) row[4 + i] = (u8)strtoul(given.substr(2 * i, 2).c_str(), nullptr, 16);
++        } else {  // what most of the game's have
++            if (k <= 2) row[9] = 1;
++            else
++                for (int i = 9; i < 19; i++) row[i] = 1;
++            p32(row, 0x18, k == 1 ? 6 : ~0u);
++        }
++        const std::string t = "chara/param/part_" + kind + ".bin";
++        tables[t].insert(tables[t].end(), row.begin(), row.end());
++        touched.insert(t);
++        m.keys[key] = part_number(made);
++        layer.used[m.n]++;
++    }
++    bool part_of(const Mod &m, const Json &v, const std::string &kind, u32 &out) {
++        const std::string s = v.str();
++        if (s == "none") return out = kNone, true;
++        if ((out = part_number(s))) return !s.compare(0, kind.size() + 1, kind + "_") && row_of(tables["chara/param/part_" + kind + ".bin"], kPartRow, out) != std::string::npos;
++        return who(m, v, out) && out < kNone && (out & 15) == (u32)(std::find(std::begin(kKinds), std::end(kKinds), kind) - std::begin(kKinds));
++    }
++
++    // ---- looks
++    Bytes *look_data(u32 key) {
++        for (modfs::ArcRow &r : looks.rows)
++            if (r.extra == key) return &r.data;
++        return nullptr;
++    }
++    bool change_look(const Mod &m, const Json &look, Bytes &data) {
++        bool any = false;
++        if (const std::string f = look["file"].str(); !f.empty()) {
++            Bytes b;
++            const Entry *e = file_of(m, f);
++            if (e && e->data->size == kLookSize && e->data->all(b)) data = b, any = true;
++            else say(m, "%s is damaged, or not one this game can use.", f);
++        }
++        const Json &p = look["parts"];
++        for (size_t i = 0; i < p.keys.size() && i < p.a.size(); i++) {
++            const int k = (int)(std::find(std::begin(kKinds) + 1, std::end(kKinds), p.keys[i]) - std::begin(kKinds));
++            u32 v = 0;
++            if (k > 7 || !part_of(m, p.a[i], p.keys[i], v) || (v == kNone && k != 4 && k < 6)) say(m, "The game has no part \"%s\".", p.a[i].str(p.keys[i]));
++            else p32(data, kLookParts + 4 * (size_t)(k - 1), v), any = true;
++        }
++        return any;
++    }
++    void look(const Mod &m, const Json &it) {
++        const std::string name = it["character"].str();
++        u32 key = crc(name), id;
++        Bytes *d = look_data(key);
++        if (!d && who(m, it["character"], id))
++            if (const size_t r = row_of(tables[kBase], kBaseRow, id); r != std::string::npos) d = look_data(key = g32(tables[kBase], r + 0x10));
++        if (!d) return say(m, "The game has no character \"%s\".", name);
++        if (change_look(m, it, *d)) touched.insert(kLooks), layer.used[m.n]++;
++    }
++
++    // ---- values at places in a row: [{"at", "type", "value"}]
++    bool set_fields(const Mod &m, const Json &list, Bytes &t, size_t row, u32 size) {
++        for (const Json &f : list.a) {
++            const std::string type = f["type"].str("u32");
++            const u32 at = (u32)f["at"].n, n = type == "u8" || type == "i8" ? 1 : type == "u16" || type == "i16" ? 2 : 4;
++            u32 v = 0;
++            if (f["at"].type != Json::NUM || f["at"].n < 4 || f["at"].n + n > size) return false;  // (+0: whose row it is)
++            if (type == "f32") {
++                const float x = (float)f["value"].n;
++                memcpy(&v, &x, 4);
++            } else if (!who(m, f["value"], v)) return false;
++            for (u32 i = 0; i < n; i++) t[row + at + i] = (u8)(v >> 8 * i);
++        }
++        return true;
++    }
++    void rows(const Mod &m, const Json &it) {
++        const std::string t = it["table"].str();
++        static const std::map<std::string, u32> sizes = {{kBase, kBaseRow}, {kJoin, kJoinRow}, {kLearn, kLearnRow}};
++        const auto s = sizes.find(t.find('/') == std::string::npos ? "chara/param/" + t + (t.size() > 4 && !t.compare(t.size() - 4, 4, ".bin") ? "" : ".bin") : t);
++        const u32 size = s != sizes.end() ? s->second : 0;
++        if (!size) return say(m, "It changes the table %s, which is not possible here yet.", t);
++        for (const Json &r : it["rows"].a) {
++            u32 id = 0;
++            const size_t at = who(m, r["id"], id) ? row_of(tables[s->first], size, id) : std::string::npos;
++            if (at == std::string::npos || !set_fields(m, r["fields"], tables[s->first], at, size)) say(m, "A change to the table %s does not fit and was left out.", t);
++            else touched.insert(s->first), layer.used[m.n]++;
++        }
++    }
++
++    // ---- characters
++    void character(Mod &m, const Json &it) {
++        const auto k = m.keys.find(it["key"].str());
++        if (k == m.keys.end()) {
++            if (it["replace"]) say(m, "The game has no character \"%s\".", it["replace"].str());
++            return;
++        }
++        const u32 id = k->second;
++        const bool added = !it["replace"];
++        Bytes &t = tables[kBase];
++        const size_t at = row_of(t, kBaseRow, id);
++        u32 like = id;
++        if (at == std::string::npos || (added && !who(m, it["like"], like))) {
++            say(m, "The game has no character \"%s\".", it["like"].str(it["replace"].str()));
++            m.keys.erase(k);
++            return;
++        }
++        const size_t from = row_of(t, kBaseRow, like), old = at;
++        if (from == std::string::npos || like < 2) {
++            say(m, "The game has no character \"%s\".", it["like"].str());
++            m.keys.erase(k);
++            return;
++        }
++        const u32 index = (u32)(at / kBaseRow);
++        if (added) {
++            const u16 order = (u16)(t[at + 0xe] | t[at + 0xf] << 8);  // (its place in another order: each has its own)
++            std::copy_n(t.begin() + (long)from, kBaseRow, t.begin() + (long)old);
++            p32(t, at, id);
++            p16(t, at + 0xe, order);
++            p16(t, at + 0x4c, 1024 + index - kFirst);
++        }
++        // texts, under numbers of their own
++        const std::string mine = "mod_character_" + std::to_string(index), full = it["full_name"].str(it["name"].str()), name = it["name"].str(full);
++        const auto text = [&](u32 key, const std::string &s) {
++            for (const char *lang : {"en", "es", "fr"}) layer.add_text(m.n, std::string("message/msg_") + lang + ".jmsg", key, s);
++        };
++        if (!name.empty()) {
++            const u32 key = crc(mine);
++            p32(t, at + 0x18, key);
++            text(key, cut(name, 24)), text(crc_more(key, "_forEX"), cut(full, 30));
++        }
++        if (const std::string s = it["description"].str(); !s.empty()) p32(t, at + 0x1c, crc(mine + "_text")), text(crc(mine + "_text"), cut(s, 300));
++        // its look
++        bool own_look = false;
++        if (it["look"]) {
++            const Bytes *d = look_data(g32(t, at + 0x10));
++            Bytes data = d ? *d : Bytes(kLookSize);
++            if (change_look(m, it["look"], data) && data.size() == kLookSize) {
++                const u32 key = crc(mine);
++                modfs::ArcRow r{"", crc_more(key, ".bin"), key, data};
++                looks.rows.insert(std::upper_bound(looks.rows.begin(), looks.rows.end(), key, [](u32 x, const modfs::ArcRow &y) { return x < y.extra; }), r);
++                p32(t, at + 0x10, key);
++                touched.insert(kLooks);
++                own_look = true;
++            }
++        }
++        if (!set_fields(m, it["fields"], t, at, kBaseRow)) say(m, "A change to the table %s does not fit and was left out.", "base_param");
++        touched.insert(kBase);
++        // its Special Moves
++        if (added) copy_row(kJoin, kJoinRow, like, id), copy_row(kLearn, kLearnRow, like, id);
++        if (it["moves"].type == Json::ARR) moves(m, it["moves"], id);
++        // its icon
++        char icon[48];
++        snprintf(icon, sizeof icon, "ui/picture/char_icon_%04u.jtex", index);
++        const Entry *e = file_of(m, it["icon"].str());
++        Bytes b;
++        if (e) layer.put(m.n, {icon, "", false}, e->data);
++        else if (added || own_look) {
++            snprintf(icon, sizeof icon, "ui/picture/char_icon_%04u.jtex", (u32)(from / kBaseRow));
++            if (layer.game_file(icon, b) && b.size() == 0x80 + 8192) {
++                // (told apart from the one it was copied from, in the part of the picture that is never shown: the last
++                // texels in memory are the picture's right edge, the icon is 48 wide of 64)
++                if (own_look) p32(b, b.size() - 8, index), bare_.insert(texpack::hash_new(&b[0x80], 8192));
++                snprintf(icon, sizeof icon, "ui/picture/char_icon_%04u.jtex", index);
++                layer.put(m.n, {icon, "", false}, modfs::bytes_blob(std::move(b)));
++            }
++        }
++        if (added && it["listed"].type != Json::BOOL) listed_.insert(id);
++        else if (added && it["listed"].n) listed_.insert(id);
++        if (added) names.push_back({lower(full), id}), there_.insert(id);
++        layer.used[m.n]++;
++        LOG("[characters] No.%u %s: %x, like %x\n", 1024 + index - kFirst, full.c_str(), id, like);
++    }
++    std::vector<std::pair<std::string, u32>> names;  // the new ones, for the order of names
++    static std::string cut(const std::string &s, size_t most) {
++        std::u16string u = modfs::utf16(s);
++        if (u.size() > most) u.resize(most);
++        return modfs::utf8(u);
++    }
++    void copy_row(const char *table, u32 size, u32 like, u32 id) {
++        Bytes &t = tables[table];
++        const size_t a = row_of(t, size, like), b = row_of(t, size, id);
++        if (a == std::string::npos) return;
++        Bytes row(t.begin() + (long)a, t.begin() + (long)(a + size));
++        p32(row, 0, id);
++        if (b == std::string::npos) t.insert(t.end(), row.begin(), row.end());
++        else std::copy(row.begin(), row.end(), t.begin() + (long)b);
++        touched.insert(table);
++    }
++    void moves(const Mod &m, const Json &list, u32 id) {
++        std::vector<std::pair<u32, u32>> v;  // (level, move)
++        for (const Json &x : list.a) {
++            u32 move;
++            if (hex_id(x["move"].str(), move) && x["level"].n >= 1 && x["level"].n <= 100 && v.size() < 16) v.push_back({(u32)x["level"].n, move});
++            else say(m, "A Special Move of %s does not fit and was left out.", full_name(id));
++        }
++        std::stable_sort(v.begin(), v.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
++        Bytes &t = tables[kLearn];
++        size_t r = row_of(t, kLearnRow, id);
++        if (r == std::string::npos) {
++            r = t.size();
++            t.resize(r + kLearnRow);
++            p32(t, r, id), p32(t, r + 4, 0xffff);
++        }
++        for (size_t i = 0; i < 16; i++) p32(t, r + 8 + 8 * i, i < v.size() ? v[i].second : 0), p32(t, r + 12 + 8 * i, i < v.size() ? v[i].first : 0);
++        Bytes &j = tables[kJoin];
++        if (const size_t q = row_of(j, kJoinRow, id); q != std::string::npos)
++            for (size_t i = 0; i < 3; i++) p32(j, q + 8 + 4 * i, i < v.size() && v[i].first <= std::max<u32>(1, j[q + 4]) ? v[i].second : 0);
++        touched.insert(kLearn), touched.insert(kJoin);
++    }
++
++    // ---- EX fusions
++    int fusions_with(u32 id) {
++        const Bytes &t = tables[kFusions];
++        int n = 0;
++        for (size_t at = 0; at + kFusionRow <= t.size(); at += kFusionRow) n += g32(t, at + 4) == id || g32(t, at + 8) == id;
++        return n;
++    }
++    size_t fusion_of(u32 a, u32 b) {
++        const Bytes &t = tables[kFusions];
++        for (size_t at = 0; at + kFusionRow <= t.size(); at += kFusionRow) {
++            const u32 x = g32(t, at + 4), y = g32(t, at + 8);
++            if ((x == a && y == b) || (x == b && y == a)) return at;
++        }
++        return std::string::npos;
++    }
++    bool put_fusion(const Mod &m, Bytes row) {
++        const u32 a = g32(row, 4), b = g32(row, 8);
++        Bytes &t = tables[kFusions];
++        if (const size_t at = fusion_of(a, b); at != std::string::npos) {
++            std::copy(row.begin(), row.end(), t.begin() + (long)at);
++        } else {
++            for (const u32 id : {a, b})
++                if (fusions_with(id) >= (id ? kMostFusions : kMostHero)) {
++                    say(m, "%s has as many EX Fusions as the game can list: one more was left out.", id ? name_now(id) : "The hero");
++                    return false;
++                }
++            t.insert(t.end(), row.begin(), row.end());
++        }
++        touched.insert(kFusions);
++        return true;
++    }
++    std::string name_now(u32 id) {
++        for (const Mod &m : mods_)
++            for (const Json &it : m.items)
++                if (const auto k = m.keys.find(it["key"].str()); k != m.keys.end() && k->second == id && it["type"].str() == "character") return it["name"].str(k->first);
++        return full_name(id);
++    }
++    void fusion(const Mod &m, const Json &it) {
++        u32 a = 0, b = 0, to = 0;
++        for (const auto &[f, v] : {std::pair{"first", &a}, {"second", &b}, {"result", &to}})
++            if (!who(m, it[f], *v) || !is_character(*v)) return say(m, "An EX Fusion was left out: the game has no character \"%s\".", it[f].str(f));
++        if (a == b || !b) std::swap(a, b);
++        if (!b || a == b || (!to && a)) return say(m, "An EX Fusion was left out: these two cannot fuse.");
++        Bytes &t = tables[kFusions];
++        // what it says nothing about: as the fusion that gives the same character, or the one it is like
++        Bytes row(kFusionRow);
++        size_t model = std::string::npos;
++        const auto find = [&](u32 r) {
++            for (size_t at = 0; model == std::string::npos && at + kFusionRow <= t.size(); at += kFusionRow)
++                if (g32(t, at) == r && (a != 0) == (g32(t, at + 4) != 0)) model = at;
++        };
++        find(to);
++        for (const Mod &x : mods_)
++            for (const Json &c : x.items)
++                if (const auto k = x.keys.find(c["key"].str()); k != x.keys.end() && k->second == to && c["like"])
++                    if (u32 like; who(x, c["like"], like)) find(like);
++        if (model != std::string::npos) std::copy_n(t.begin() + (long)model, 0x1c, row.begin());
++        else {  // rank C, one of the result's own moves, a little of the first energy
++            row[0x1a] = 1, row[0x10] = 10;
++            if (const size_t q = row_of(tables[kJoin], kJoinRow, to ? to : b); q != std::string::npos) p32(row, 0xc, g32(tables[kJoin], q + 8));
++        }
++        p32(row, 0, to), p32(row, 4, a), p32(row, 8, b);
++        if (u32 v; hex_id(it["skill"].str(), v)) p32(row, 0xc, v);
++        if (const std::string r = it["rank"].str(); r.size() == 1)
++            if (const char *p = strchr("CBASG", r[0])) row[0x1a] = (u8)(1 + (p - "CBASG"));
++        if (const Json &e = it["energy"]; e.type == Json::OBJ) {
++            static const char *const colours[] = {"red", "blue", "purple", "yellow", "green"};
++            for (int i = 0; i < 5; i++) p16(row, 0x10 + 2 * (size_t)i, (u32)std::clamp(e[colours[i]].n, 0.0, 999.0));
++        }
++        static const char *const kinds[] = {"", "first_level", "second_level", "story_event", "sub_event", "defeated", "first_fused_with", "second_fused_with", "first_knows",
++                                            "second_knows", "allies_over", "title", "history_seen", "has_ally"};
++        size_t n = 0;
++        for (const Json &c : it["conditions"].a) {
++            const int k = (int)(std::find(std::begin(kinds) + 1, std::end(kinds), c["type"].str()) - std::begin(kinds));
++            u32 v;
++            if (n >= 6 || k > 13 || !who(m, c["value"], v)) {
++                say(m, "An EX Fusion was left out: one of its conditions does not fit.");
++                return;
++            }
++            p32(row, 0x1c + 8 * n, (u32)k), p32(row, 0x20 + 8 * n, v);
++            n++;
++        }
++        if (put_fusion(m, row)) {
++            layer.used[m.n]++;
++            LOG("[characters] EX fusion %x + %x = %x\n", a, b, to);
++        }
++    }
++    // a new character can always fuse with the hero: as the one it is like, without what the story asks for
++    void hero_fusion(const Mod &m, const Json &it) {
++        const auto k = m.keys.find(it["key"].str());
++        u32 like;
++        if (it["replace"] || k == m.keys.end() || !who(m, it["like"], like) || fusion_of(0, k->second) != std::string::npos) return;
++        const size_t at = fusion_of(0, like);
++        if (at == std::string::npos) return;
++        Bytes row(tables[kFusions].begin() + (long)at, tables[kFusions].begin() + (long)(at + kFusionRow));
++        for (const size_t w : {0, 4, 8})
++            if (g32(row, w) == like) p32(row, w, k->second);
++        Bytes kept(48);
++        size_t n = 0;
++        for (size_t i = 0; i < 6; i++)
++            if (const u32 c = g32(row, 0x1c + 8 * i); c == 1 || c == 2) std::copy_n(row.begin() + (long)(0x1c + 8 * i), 8, kept.begin() + (long)(8 * n++));
++        std::copy(kept.begin(), kept.end(), row.begin() + 0x1c);
++        put_fusion(m, row);
++    }
++
++    static bool merge_table(const Bytes &was, const Bytes &now, Bytes &cur) {
++        for (size_t i = 0; i + 4 <= was.size() && i + 4 <= cur.size(); i += 4)
++            if (memcmp(&was[i], &now[i], 4)) memcpy(&cur[i], &now[i], 4);
++        cur.insert(cur.end(), now.begin() + (long)was.size(), now.end());
++        return true;
++    }
++    static bool merge_looks(const Bytes &was, const modfs::Arc &now, Bytes &cur) {
++        modfs::Arc a, c;
++        if (!modfs::arc_read(was, a) || !modfs::arc_read(cur, c)) return false;
++        const auto find = [](modfs::Arc &x, u32 key) {
++            const auto i = std::find_if(x.rows.begin(), x.rows.end(), [&](const modfs::ArcRow &r) { return r.extra == key; });
++            return i == x.rows.end() ? nullptr : &*i;
++        };
++        for (const modfs::ArcRow &r : now.rows) {
++            const modfs::ArcRow *old = find(a, r.extra);
++            if (old && old->data == r.data) continue;
++            if (modfs::ArcRow *have = find(c, r.extra)) have->data = r.data;
++            else c.rows.insert(std::upper_bound(c.rows.begin(), c.rows.end(), r.extra, [](u32 x, const modfs::ArcRow &y) { return x < y.extra; }), r);
++        }
++        cur = modfs::arc_write(c);
++        return true;
++    }
++    // the order of names: every number moves up behind a new name
++    void sort_names() {
++        Bytes &t = tables[kSort];
++        std::vector<std::pair<u32, size_t>> v;  // (place, row)
++        for (size_t at = 0; at + 8 <= t.size(); at += 8)
++            if (g32(t, at + 4) < 1100) v.push_back({g32(t, at + 4), at});
++        std::sort(v.begin(), v.end());
++        std::stable_sort(names.begin(), names.end());
++        std::vector<size_t> order;
++        size_t n = 0;
++        for (const auto &x : v) {
++            const std::string s = lower(full_name(g32(t, x.second)));
++            for (; n < names.size() && !s.empty() && x.first > 1 && names[n].first < s; n++) order.push_back(row_of(t, 8, names[n].second));
++            order.push_back(x.second);
++        }
++        for (; n < names.size(); n++) order.push_back(row_of(t, 8, names[n].second));
++        u32 place = 0;
++        for (const size_t at : order)
++            if (at != std::string::npos) p32(t, at + 4, place++);
++        touched.insert(kSort);
++    }
++
++    void run() {
++        give_numbers();
++        for (Mod &m : mods_)
++            for (const Json &it : m.items)
++                if (it["type"].str() == "part") part(m, it);
++        for (Mod &m : mods_)
++            for (const Json &it : m.items)
++                if (it["type"].str() == "character") character(m, it);
++        for (Mod &m : mods_)
++            for (const Json &it : m.items) {
++                if (it["type"].str() == "look") look(m, it);
++                if (it["type"].str() == "rows") rows(m, it);
++            }
++        for (Mod &m : mods_)
++            for (const Json &it : m.items)
++                if (it["type"].str() == "ex_fusion") fusion(m, it);
++        for (Mod &m : mods_)
++            for (const Json &it : m.items)
++                if (it["type"].str() == "character") hero_fusion(m, it);
++        if (!names.empty()) sort_names();
++        // into the files as other mods left them: only what differs from the game's own goes in, new rows at the end
++        Bytes root;
++        modfs::Arc game;
++        if (!layer.game_file(kRoot, root) || !modfs::arc_read(root, game)) return;
++        for (const std::string &t : touched) {
++            Bytes was = modfs::arc_find(game, t)->data;
++            if (t == kLooks) layer.edit(0, kRoot, t, [was = std::move(was), now = looks](Bytes &cur) { return merge_looks(was, now, cur); });
++            else layer.edit(0, kRoot, t, [was = std::move(was), now = std::move(tables[t])](Bytes &cur) { return merge_table(was, now, cur); });
++        }
++    }
++};
++
++// the short format: {"characters": [{"name", "like", "hair": "hair.jmdl", ...}], "fusions": [{"of": [a, b], "gives": c}]}
++Json text(const std::string &s) {
++    Json j;
++    j.type = Json::STR, j.s = s;
++    return j;
++}
++void put(Json &o, const std::string &k, Json v) {
++    o.type = Json::OBJ;
++    o.keys.push_back(k), o.a.push_back(std::move(v));
++}
++void short_items(const Json &man, std::vector<Json> &out) {
++    for (const Json &c : man["characters"].a) {
++        const std::string key = c["key"].str(c["name"].str());
++        if (c.type != Json::OBJ || key.empty()) continue;
++        Json it = c, parts;
++        if (!c["key"]) put(it, "key", text(key));
++        put(it, "type", text("character"));
++        for (int k = 1; k < 8; k++) {
++            const std::string kind = kKinds[k], v = c[kind.c_str()].str();
++            if (v.empty()) continue;
++            if (v.find('.') == std::string::npos) {
++                put(parts, kind, text(v));
++                continue;
++            }
++            Json p;
++            put(p, "type", text("part")), put(p, "kind", text(kind)), put(p, "file", text(v)), put(p, "key", text(key + "/" + kind));
++            const std::string leaf = v.substr(v.rfind('/') + 1);
++            put(p, "name", text(leaf.substr(0, leaf.rfind('.'))));
++            if (k == 5)
++                for (const char *more : {"em", "mm"}) put(p, more, text(v.substr(0, v.rfind('.')) + "_" + more + v.substr(v.rfind('.'))));
++            out.push_back(std::move(p));
++            put(parts, kind, text(key + "/" + kind));
++        }
++        if (parts || c["look"].type == Json::STR) {
++            Json look;
++            if (c["look"].type == Json::STR) put(look, "file", c["look"]);
++            if (parts) put(look, "parts", std::move(parts));
++            for (size_t i = 0; i < it.keys.size(); i++)
++                if (it.keys[i] == "look") it.keys[i] = "";
++            put(it, "look", std::move(look));
++        }
++        out.push_back(std::move(it));
++    }
++    int n = 0;
++    for (const Json &f : man["fusions"].a) {
++        if (f["of"].a.size() != 2) continue;
++        Json it = f;
++        put(it, "type", text("ex_fusion")), put(it, "key", text("fusion " + std::to_string(++n)));
++        put(it, "first", f["of"].a[0]), put(it, "second", f["of"].a[1]), put(it, "result", f["gives"]);
++        out.push_back(std::move(it));
++    }
++}
++
++void hook_done(CPU *c) {  // (manager, id): is it shown although it is not the player's
++    if (!listed_.count(c->r[1] & 0xffffff)) return;
++    c->r[0] = 1;
++    c->pc = c->r[14];
++}
++}  // namespace
++
++bool knows(const std::string &type) { return type == "character" || type == "part" || type == "look" || type == "rows" || type == "ex_fusion"; }
++
++bool collect(int mod, const std::string &id, const Json &man, const std::string &base, const std::vector<Entry> &files, std::set<std::string> &own) {
++    Mod m;
++    m.n = mod, m.base = base, m.files = &files;
++    m.id = man["id"].str();
++    if (m.id.empty()) {  // (the folder's or the zip's name)
++        m.id = lower(id);
++        if (m.id.size() > 4 && !m.id.compare(m.id.size() - 4, 4, ".zip")) m.id.resize(m.id.size() - 4);
++    }
++    for (char &c : m.id)
++        if ((u8)c < 0x20) c = ' ';
++    for (const Json &it : man["items"].a)
++        if (knows(it["type"].str()) && !(it["type"].str() == "part" && it["place"].str() == "replace")) m.items.push_back(it);
++    short_items(man, m.items);
++    for (const Json &it : m.items) {
++        for (const char *f : {"file", "em", "mm", "icon"})
++            if (it[f].type == Json::STR) own.insert(lower(base + it[f].s));
++        if (it["look"]["file"]) own.insert(lower(base + it["look"]["file"].str()));
++    }
++    if (m.items.empty()) return false;
++    mods_.push_back(std::move(m));
++    return true;
++}
++
++void apply(modfs::Layer &layer) {
++    if (mods_.empty()) return;  // (the file beside the save stays as it is)
++    Maker k(layer);
++    if (k.read()) k.run();
++    else
++        for (const Mod &m : mods_) k.say(m, "It adds characters, parts or fusions to the game: that is only possible with version 2.2.0.");
++    mods_.clear();
++}
++
++void install(u32 done, u32 field) {
++    (void)field;
++    on_ = true;
++    rt_add_dispatch_hook(done, hook_done);
++}
++
++// is it a filler's id (0x4580, 0x4590, 0x4600 ... 0x5110: they count in tens) without a character
++static bool nobody(u32 id) {
++    if (id < 0x4580 || id > 0x5110 || there_.count(id)) return false;
++    for (u32 v = id; v; v >>= 4)
++        if ((v & 15) > 9) return false;
++    return !(id & 15);
++}
++
++static u32 filler(int k) {  // the id of the k-th filler
++    char s[8];
++    snprintf(s, sizeof s, "%d", 4580 + 10 * k);
++    return (u32)strtoul(s, nullptr, 16);
++}
++static std::map<int, Bytes> away_;  // the records of characters whose mod is not in use, as the save had them
++
++std::shared_ptr<modfs::View> save_view(const std::string &path) {
++    static const std::string mine = mods::data_root() + "/savedata/character.jprm";
++    if (!on_ || path != mine) return nullptr;
++    std::ifstream f(upath(path), std::ios::binary);
++    const std::string s((std::istreambuf_iterator<char>(f)), {});
++    Bytes b(s.begin(), s.end());
++    const size_t r = block(b, kRecords, kAll * 16), t = block(b, kTeams, 0x212);  // (both before anything changes: the CRC)
++    if (r) {
++        away_.clear();
++        for (int k = 0; k < kRoom; k++) {
++            const auto at = b.begin() + (long)(r + (size_t)(kFirst + k) * 16);
++            if (!nobody(filler(k)) || !(at[12] & 1)) continue;
++            away_[k] = Bytes(at, at + 16);
++            // (as if never met, or the filler would be shown, which has the name of some other character. The word at +10, as
++            // which ally it joined, stays: it says that this is still that save when the game writes it)
++            std::fill_n(at, 4, 0), std::fill_n(at + 4, 6, 0xff), std::fill_n(at + 12, 4, 0);
++        }
++    }
++    int out = 0;
++    // the teams' block: +0xa4 how many are in each of the 8, +0xac the five of each, +0x14c and +0x1ec what goes with each
++    if (t) {
++        for (size_t team = 0; team < 8; team++) {
++            const size_t ids = t + 0xac + 20 * team, with = t + 0x14c + 20 * team;
++            size_t k = 0;
++            int gone = 0;
++            for (size_t i = 0; i < 5; i++) {
++                const u32 id = g32(b, ids + 4 * i), w = g32(b, with + 4 * i);
++                if (nobody(id)) {
++                    gone++;
++                    continue;
++                }
++                p32(b, ids + 4 * k, id), p32(b, with + 4 * k, nobody(w) ? kNone : w);
++                k++;
++            }
++            if (!gone) continue;
++            out += gone;
++            for (; k < 5; k++) p32(b, ids + 4 * k, kNone), p32(b, with + 4 * k, kNone);
++            if (g32(b, ids) == kNone) p32(b, ids, 0);  // (never an empty team: the hero)
++            for (size_t i = 0; i < 5; i++) b[t + 0x1ec + 5 * team + i] = 0xff;  // (as the game does when a team changes)
++            u8 in = 0;
++            for (size_t i = 0; i < 5; i++) in += g32(b, ids + 4 * i) != kNone;
++            b[t + 0xa4 + team] = in;
++        }
++    }
++    if (!out && away_.empty()) return nullptr;
++    const u32 end = g32(b, 4);
++    p32(b, end, crc32(b.data(), end));
++    LOG("[characters] %zu allies are characters whose mod is not in use: kept in the save, not shown (%d places in the teams)\n", away_.size(), out);
++    static bool said;
++    if (!said && out) mods::say(out == 1 ? "A team member comes from a mod that is not in use: it is not in the team." : "Some team members come from mods that are not in use: they are not in the team.");
++    said |= out != 0;
++    auto v = std::make_shared<modfs::View>();
++    const u64 size = b.size();
++    v->add(0, modfs::bytes_blob(std::move(b)));
++    v->size = size;
++    return v;
++}
++
++modfs::Bytes save_data(const std::string &path, const u8 *data, size_t n) {
++    static const std::string mine = mods::data_root() + "/savedata/character.jprm";
++    if (!on_ || away_.empty() || path != mine) return {};
++    Bytes b(data, data + n);
++    const size_t r = block(b, kRecords, kAll * 16);
++    if (!r) return {};
++    bool any = false;
++    for (const auto &[k, was] : away_) {
++        const size_t at = r + (size_t)(kFirst + k) * 16;
++        if (g32(b, at) || memcmp(&b[at + 10], &was[10], 2) || (was[10] & was[11]) == 0xff) continue;  // (another one's by now: a new game was begun)
++        std::copy(was.begin(), was.end(), b.begin() + (long)at), any = true;
++    }
++    if (!any) return {};
++    const u32 end = g32(b, 4);
++    p32(b, end, crc32(b.data(), end));
++    return b;
++}
++
++void save_written(const std::string &path) {
++    if (slots_text_.empty() || path.find("/savedata") == std::string::npos || path.find("recomp_") != std::string::npos) return;
++    write_slots();
++}
++
++bool shown(u32 id) { return listed_.count(id & 0xffffff) != 0; }
++bool own_icon(u64 hash) { return bare_.count(hash) != 0; }
++bool own_icons() { return !bare_.empty(); }
++
++}  // namespace modchars
+diff --git a/runtime/modchars.h b/runtime/modchars.h
+new file mode 100644
+index 0000000..ed7c9e2
+--- /dev/null
++++ b/runtime/modchars.h
+@@ -0,0 +1,38 @@
++// What mods add to the game's tables: characters, parts of characters, looks and EX fusions (Dragon Ball Fusions 2.2.0).
++//
++// The game has room for 1088 characters, all taken, but the last 54 are fillers nobody ever sees. 53 of them can be
++// characters of mods. Saves know a character by its number, so each keeps the number it got for good: a small file
++// beside the save (recomp_characters.txt in savedata, so that backups, quick saves and cloud saves have it too) says
++// which mod's character each number is. A number is free again only when its mod is not used and the save has nothing about it.
++#pragma once
++#include <memory>
++#include <set>
++#include <string>
++#include <vector>
++
++#include "modfiles.h"
++#include "modjson.h"
++#include "rt.h"
++
++namespace modchars {
++
++constexpr int kFirst = 1034, kRoom = 53;  // the fillers' place in the list of characters, and how many are used
++
++// a mod's manifest: its "items" of these kinds, or the short "characters" and "fusions" (a mod in use, in order; keeps
++// what it needs until apply). own: gets the files that are spoken for. False: it has none
++bool collect(int mod, const std::string &id, const Json &manifest, const std::string &base, const std::vector<modfs::Entry> &files, std::set<std::string> &own);
++bool knows(const std::string &type);  // is an item of this type for collect
++void apply(modfs::Layer &layer);      // after all mods' files are in, before they are put together
++
++void install(u32 done, u32 field);  // "extra characters <0x591654> <field's update>"
++void save_written(const std::string &path);  // the game changed its save: the file goes with it
++// The game opens a file of its save to read it: null, or what it reads instead. A character whose mod is not there (or
++// off) is no ally then and in no team; all else about it stays.
++std::shared_ptr<modfs::View> save_view(const std::string &path);
++// The game writes a file of its save: empty, or what is written instead. What the game was not told about such characters
++// when it loaded goes back in, for when the mod is used again.
++modfs::Bytes save_data(const std::string &path, const u8 *data, size_t n);
++bool shown(u32 id);       // a mod's character, which the Character List shows whether the player has it or not
++bool own_icon(u64 hash);  // the icon (by the hash of its texture) stands in for that of a mod's character with a look of its own
++bool own_icons();         // there are such
++}  // namespace modchars
+diff --git a/runtime/modfiles.cpp b/runtime/modfiles.cpp
+new file mode 100644
+index 0000000..83156c8
+--- /dev/null
++++ b/runtime/modfiles.cpp
+@@ -0,0 +1,1351 @@
++// The files behind mods (modfiles.h): zips, CRI's CPK archives and their compression, the game's own archives and texts.
++#include "modfiles.h"
++
++#include <fcntl.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#ifdef _WIN32
++#include <io.h>
++#endif
++
++#include <algorithm>
++#include <array>
++#include <cstring>
++#include <filesystem>
++#include <list>
++#include <mutex>
++#include <set>
++#include <unordered_map>
++
++#include "gpu/texpack.h"
++
++namespace fs = std::filesystem;
++
++namespace modfs {
++namespace {
++
++fs::path upath(const std::string &s) { return fs::path(std::u8string(s.begin(), s.end())); }
++std::string ustr(const fs::path &p) {
++    const std::u8string s = p.generic_u8string();
++    return std::string(s.begin(), s.end());
++}
++int open_read(const std::string &path) {
++#ifdef _WIN32
++    return _wopen(upath(path).c_str(), O_RDONLY | O_BINARY);
++#else
++    return open(path.c_str(), O_RDONLY | O_CLOEXEC);
++#endif
++}
++bool pread_all(int fd, void *dst, size_t n, u64 off) {
++    u8 *d = (u8 *)dst;
++    while (n) {
++        const auto got = pread(fd, d, std::min<size_t>(n, 1u << 30), (long long)off);
++        if (got <= 0) return false;
++        d += got, off += (u64)got, n -= (size_t)got;
++    }
++    return true;
++}
++u64 fd_size(int fd) {
++#ifdef _WIN32
++    const long long e = _lseeki64(fd, 0, SEEK_END);
++#else
++    const long long e = lseek(fd, 0, SEEK_END);
++#endif
++    return e < 0 ? 0 : (u64)e;
++}
++
++// little-endian numbers; 0 past the end (sizes are checked where it matters)
++u32 u32at(const u8 *d, size_t n, size_t at) {
++    u32 v = 0;
++    if (at <= n && n - at >= 4) memcpy(&v, d + at, 4);
++    return v;
++}
++u32 u32at(const Bytes &b, size_t at) { return u32at(b.data(), b.size(), at); }
++void put32(Bytes &b, size_t at, u32 v) {
++    if (at + 4 <= b.size()) memcpy(&b[at], &v, 4);
++}
++bool ends(const std::string &s, const char *e) {
++    const size_t n = strlen(e);
++    return s.size() >= n && !s.compare(s.size() - n, n, e);
++}
++std::string upper(std::string s) {
++    for (char &c : s) c = (char)(c >= 'a' && c <= 'z' ? c - 32 : c);
++    return s;
++}
++std::string leaf(const std::string &s) { return s.substr(s.rfind('/') + 1); }
++u64 align_up(u64 v, u64 a) { return (v + a - 1) / a * a; }
++
++struct FileBlob : Blob {
++    std::string path;
++    bool read(u64 off, void *dst, size_t n) override {  // (opened each time: a mod can have thousands of files)
++        const int fd = open_read(path);
++        const bool ok = fd >= 0 && pread_all(fd, dst, n, off);
++        if (fd >= 0) close(fd);
++        if (!ok) memset(dst, 0, n);
++        return ok;
++    }
++};
++struct BytesBlob : Blob {
++    Bytes b;
++    bool read(u64 off, void *dst, size_t n) override {
++        if (off > b.size() || n > b.size() - off) {
++            memset(dst, 0, n);
++            return false;
++        }
++        memcpy(dst, &b[off], n);
++        return true;
++    }
++};
++
++struct OverBlob : Blob {  // another one with a few bytes changed
++    BlobPtr base;
++    u64 at = 0;
++    Bytes over;
++    bool read(u64 off, void *dst, size_t n) override {
++        const bool ok = base->read(off, dst, n);
++        for (size_t i = 0; i < over.size(); i++)
++            if (at + i >= off && at + i < off + n) ((u8 *)dst)[at + i - off] = over[i];
++        return ok;
++    }
++};
++
++// ---- zip
++constexpr u64 kMostUnpacked = 1500ull << 20;  // (a zip that says it unpacks to more is not a mod)
++constexpr size_t kMostEntries = 60000;
++constexpr size_t kKept = 48u << 20;           // unpacked entries kept in memory
++
++struct Zip {
++    int fd = -1;
++    u64 size = 0;
++    ~Zip() {
++        if (fd >= 0) close(fd);
++    }
++};
++struct ZipBlob;
++std::mutex kept_mu;
++struct Kept { const ZipBlob *who; std::shared_ptr<Bytes> data; };
++std::list<Kept> kept;  // (the last used first)
++
++struct ZipBlob : Blob {
++    std::shared_ptr<Zip> zip;
++    u64 local = 0, packed = 0;
++    u32 crc = 0;
++    int method = 0;
++    bool unpack_all(Bytes &out) {
++        u8 h[30];
++        if (!pread_all(zip->fd, h, 30, local) || u32at(h, 30, 0) != 0x04034B50) return false;
++        const u64 at = local + 30 + (h[26] | h[27] << 8) + (h[28] | h[29] << 8);
++        if (at > zip->size || packed > zip->size - at) return false;
++        out.resize(size);
++        if (method == 0) {
++            if (packed != size || !pread_all(zip->fd, out.data(), size, at)) return false;
++        } else {
++            Bytes in(packed);
++            if (!pread_all(zip->fd, in.data(), packed, at)) return false;
++            if (size && !texpack::inflate(in.data(), in.size(), out.data(), out.size())) return false;
++        }
++        return crc32(out.data(), out.size()) == crc;
++    }
++    ~ZipBlob() override {
++        std::lock_guard<std::mutex> l(kept_mu);
++        kept.remove_if([&](const Kept &k) { return k.who == this; });
++    }
++    bool read(u64 off, void *dst, size_t n) override {
++        std::shared_ptr<Bytes> d;
++        {
++            std::lock_guard<std::mutex> l(kept_mu);
++            for (auto it = kept.begin(); it != kept.end(); ++it)
++                if (it->who == this) {
++                    d = it->data;
++                    kept.splice(kept.begin(), kept, it);
++                    break;
++                }
++        }
++        if (!d) {
++            d = std::make_shared<Bytes>();
++            if (!unpack_all(*d)) {
++                LOG("[mods] a file in a zip can no longer be read\n");
++                d->assign(size, 0);
++            }
++            std::lock_guard<std::mutex> l(kept_mu);
++            kept.push_front({this, d});
++            size_t sum = 0;
++            for (auto it = kept.begin(); it != kept.end();) {
++                sum += it->data->size();
++                it = sum > kKept && it != kept.begin() ? kept.erase(it) : std::next(it);
++            }
++        }
++        if (off > d->size() || n > d->size() - off) {
++            memset(dst, 0, n);
++            return false;
++        }
++        memcpy(dst, d->data() + off, n);
++        return true;
++    }
++};
++
++// a path from a zip as a plain relative one; false for one that leaves its folder
++bool clean_path(std::string &p) {
++    std::replace(p.begin(), p.end(), '\\', '/');
++    std::string out, part;
++    for (size_t i = 0; i <= p.size(); i++) {
++        if (i < p.size() && p[i] != '/') {
++            part += p[i];
++            continue;
++        }
++        if (part == ".." || part.find(':') != std::string::npos || part.find('\0') != std::string::npos) return false;
++        if (!part.empty() && part != ".") out += (out.empty() ? "" : "/") + part;
++        part.clear();
++    }
++    p = out;
++    return true;
++}
++bool junk(const std::string &path) {  // what systems leave in folders and zips
++    const std::string l = lower(path);
++    return l.find("__macosx/") != std::string::npos || ends(l, ".ds_store") || ends(l, "thumbs.db") || ends(l, "desktop.ini") || path.empty();
++}
++
++// ---- CRI's tables (@UTF, big-endian)
++u32 be32(const Bytes &b, size_t at) {
++    return at + 4 <= b.size() ? (u32)b[at] << 24 | (u32)b[at + 1] << 16 | (u32)b[at + 2] << 8 | b[at + 3] : 0;
++}
++u32 be16(const Bytes &b, size_t at) { return at + 2 <= b.size() ? (u32)b[at] << 8 | b[at + 1] : 0; }
++void put_be(Bytes &b, size_t at, u64 v, int n) {
++    for (int i = 0; i < n; i++)
++        if (at + i < b.size()) b[at + i] = (u8)(v >> (8 * (n - 1 - i)));
++}
++struct Utf {
++    Bytes raw;
++    bool plain = true;  // (not scrambled on disk)
++    struct Col { int type = 0, in_row = -1; };
++    std::map<std::string, Col> cols;
++    u32 rows = 0, row_at = 0, row_size = 0, strings = 0, data = 0;
++    static int cell(int t) {
++        static const int n[16] = {1, 1, 2, 2, 4, 4, 8, 8, 4, 8, 4, 8, 0, 0, 0, 0};
++        return n[t & 15];
++    }
++    bool parse(Bytes b) {
++        raw = std::move(b);
++        if (raw.size() < 32) return false;
++        if (memcmp(raw.data(), "@UTF", 4)) {
++            u32 m = 0x655F;
++            for (u8 &c : raw) c ^= (u8)m, m *= 0x4115;
++            plain = false;
++            if (memcmp(raw.data(), "@UTF", 4)) return false;
++        }
++        const u64 n = 8ull + be32(raw, 4);
++        if (n > raw.size()) return false;
++        raw.resize(n);
++        row_at = 8 + be16(raw, 10);
++        strings = 8 + be32(raw, 12);
++        data = 8 + be32(raw, 16);
++        const u32 nc = be16(raw, 24);
++        row_size = be16(raw, 26);
++        rows = be32(raw, 28);
++        if (strings > n || data > n || row_at > strings || (u64)rows * row_size > strings - row_at) return false;
++        u32 p = 32, at = 0;
++        for (u32 i = 0; i < nc; i++) {
++            if (p + 5 > row_at) return false;
++            const int kind = raw[p] >> 4, type = raw[p] & 15;
++            Col c{type, -1};
++            if (!cell(type)) return false;
++            const std::string name = str(be32(raw, p + 1));
++            p += 5;
++            if (kind == 3) p += cell(type);
++            else if (kind == 5) c.in_row = (int)at, at += cell(type);
++            cols[name] = c;
++        }
++        return at <= row_size;
++    }
++    std::string str(u32 off) const {
++        const size_t a = (size_t)strings + off;
++        if (a >= raw.size()) return "";
++        const void *e = memchr(&raw[a], 0, raw.size() - a);
++        return e ? std::string((const char *)&raw[a], (const char *)e) : "";
++    }
++    bool has(const char *c) const {
++        auto it = cols.find(c);
++        return it != cols.end() && it->second.in_row >= 0;
++    }
++    size_t at(u32 row, const char *c) const { return (size_t)row_at + (size_t)row * row_size + (size_t)cols.at(c).in_row; }
++    u64 num(u32 row, const char *c) const {
++        if (!has(c) || row >= rows) return 0;
++        u64 v = 0;
++        for (int i = 0, n = cell(cols.at(c).type); i < n; i++) v = v << 8 | raw[at(row, c) + i];
++        return v;
++    }
++    std::string text(u32 row, const char *c) const { return has(c) && row < rows ? str((u32)num(row, c)) : ""; }
++    void set(Bytes &b, size_t row_start, const char *c, u64 v) const {
++        if (has(c)) put_be(b, row_start + (size_t)cols.at(c).in_row, v, cell(cols.at(c).type));
++    }
++};
++using Reader = std::function<bool(u64, void *, size_t)>;
++bool chunk(const Reader &rd, u64 at, u64 limit, const char *magic, Utf &t) {
++    u8 h[16];
++    if (at + 16 > limit || !rd(at, h, 16) || memcmp(h, magic, 4)) return false;
++    u64 n;
++    memcpy(&n, h + 8, 8);
++    if (n > (64u << 20) || at + 16 + n > limit) return false;
++    Bytes b(n);
++    return rd(at + 16, b.data(), n) && t.parse(std::move(b));
++}
++struct CpkRow { std::string path; u64 at; u32 stored, size; };
++struct Cpk {
++    Utf head, toc;
++    u64 base = 0;
++    std::vector<CpkRow> rows;
++    bool parse(const Reader &rd, u64 size) {
++        if (!chunk(rd, 0, size, "CPK ", head) || head.rows != 1) return false;
++        const u64 t = head.num(0, "TocOffset"), c = head.num(0, "ContentOffset");
++        if (!t || !chunk(rd, t, size, "TOC ", toc)) return false;
++        for (const char *k : {"FileName", "FileSize", "ExtractSize", "FileOffset"})
++            if (!toc.has(k)) return false;
++        base = c ? std::min(t, c) : t;
++        for (u32 i = 0; i < toc.rows; i++) {
++            const std::string d = toc.text(i, "DirName"), f = toc.text(i, "FileName");
++            rows.push_back({d.empty() ? f : d + "/" + f, base + toc.num(i, "FileOffset"), (u32)toc.num(i, "FileSize"), (u32)toc.num(i, "ExtractSize")});
++            if (rows.back().at > size || rows.back().stored > size - rows.back().at) return false;
++        }
++        return true;
++    }
++};
++bool row_content(const Reader &rd, const CpkRow &r, Bytes &out) {
++    if (r.size > (512u << 20)) return false;
++    Bytes in(r.stored);
++    if (r.stored && !rd(r.at, in.data(), r.stored)) return false;
++    if (r.stored == r.size) {
++        out = std::move(in);
++        return true;
++    }
++    return unpack(in, r.size, out);
++}
++
++}  // namespace
++
++std::string lower(std::string s) {
++    for (char &c : s) c = (char)(c >= 'A' && c <= 'Z' ? c + 32 : c);
++    return s;
++}
++
++u32 crc32(const void *p, size_t n) {
++    static const auto table = [] {
++        std::array<std::array<u32, 256>, 4> t{};
++        for (u32 i = 0; i < 256; i++) {
++            u32 c = i;
++            for (int k = 0; k < 8; k++) c = c & 1 ? (c >> 1) ^ 0xEDB88320u : c >> 1;
++            t[0][i] = c;
++        }
++        for (u32 i = 0; i < 256; i++)
++            for (int k = 1; k < 4; k++) t[k][i] = (t[k - 1][i] >> 8) ^ t[0][t[k - 1][i] & 255];
++        return t;
++    }();
++    const u8 *d = (const u8 *)p;
++    u32 c = 0xFFFFFFFFu;
++    for (; n >= 4; n -= 4, d += 4) {
++        u32 v;
++        memcpy(&v, d, 4);
++        c ^= v;
++        c = table[3][c & 255] ^ table[2][c >> 8 & 255] ^ table[1][c >> 16 & 255] ^ table[0][c >> 24];
++    }
++    while (n--) c = (c >> 8) ^ table[0][(c ^ *d++) & 255];
++    return ~c;
++}
++
++bool Blob::all(Bytes &out) {
++    if (size > (1ull << 30)) return false;
++    out.resize(size);
++    return !size || read(0, out.data(), size);
++}
++BlobPtr file_blob(const std::string &path) {
++    const int fd = open_read(path);
++    if (fd < 0) return nullptr;
++    auto b = std::make_shared<FileBlob>();
++    b->path = path;
++    b->size = fd_size(fd);
++    close(fd);
++    return b;
++}
++BlobPtr bytes_blob(Bytes v) {
++    auto b = std::make_shared<BytesBlob>();
++    b->size = v.size();
++    b->b = std::move(v);
++    return b;
++}
++
++bool open_zip(const std::string &path, std::vector<Entry> &out, std::string &why, bool check) {
++    auto z = std::make_shared<Zip>();
++    z->fd = open_read(path);
++    if (z->fd < 0) return why = "The file cannot be opened.", false;
++    z->size = fd_size(z->fd);
++    const size_t tail = (size_t)std::min<u64>(z->size, 65536 + 22);
++    Bytes t(tail);
++    if (tail < 22 || !pread_all(z->fd, t.data(), tail, z->size - tail)) return why = "The zip is damaged: download it again.", false;
++    size_t e = tail - 22 + 1;
++    while (e-- > 0)
++        if (u32at(t, e) == 0x06054B50) break;
++    if (e == (size_t)-1) return why = "The zip is damaged: download it again.", false;
++    const u32 n = t[e + 10] | t[e + 11] << 8, dir_size = u32at(t, e + 12), dir_at = u32at(t, e + 16);
++    if (dir_at == 0xFFFFFFFFu || n > kMostEntries) return why = "The zip is too large.", false;
++    if ((u64)dir_at + dir_size > z->size) return why = "The zip is damaged: download it again.", false;
++    Bytes d(dir_size);
++    if (!pread_all(z->fd, d.data(), dir_size, dir_at)) return why = "The zip is damaged: download it again.", false;
++    u64 total = 0;
++    size_t at = 0;
++    for (u32 i = 0; i < n; i++) {
++        if (at + 46 > d.size() || u32at(d, at) != 0x02014B50) return why = "The zip is damaged: download it again.", false;
++        const u32 flags = d[at + 8] | d[at + 9] << 8, method = d[at + 10] | d[at + 11] << 8;
++        const u32 nl = d[at + 28] | d[at + 29] << 8, xl = d[at + 30] | d[at + 31] << 8, cl = d[at + 32] | d[at + 33] << 8;
++        if (at + 46 + nl + xl + cl > d.size()) return why = "The zip is damaged: download it again.", false;
++        std::string name((const char *)&d[at + 46], nl);
++        auto b = std::make_shared<ZipBlob>();
++        b->zip = z;
++        b->crc = u32at(d, at + 16);
++        b->packed = u32at(d, at + 20);
++        b->size = u32at(d, at + 24);
++        b->local = u32at(d, at + 42);
++        b->method = (int)method;
++        at += 46 + nl + xl + cl;
++        const bool folder = !name.empty() && (name.back() == '/' || name.back() == '\\');
++        if (!clean_path(name)) return why = "The zip holds files outside its own folder: not used.", false;
++        if (folder || junk(name)) continue;
++        if (flags & 1) return why = "The zip has a password.", false;
++        if (method != 0 && method != 8) return why = "The zip is packed in a way that cannot be read: make it again as an ordinary zip.", false;
++        total += b->size;
++        if (total > kMostUnpacked) return why = "The zip is too large.", false;
++        out.push_back({name, b});
++    }
++    if (check) for (const Entry &x : out) {
++        Bytes b;
++        if (!static_cast<ZipBlob &>(*x.data).unpack_all(b)) return why = "The zip is damaged: download it again.", false;
++    }
++    return true;
++}
++
++bool open_folder(const std::string &path, std::vector<Entry> &out, std::string &why) {
++    const fs::path root = upath(path);
++    std::error_code ec;
++    for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
++        std::error_code e2;
++        if (!it->is_regular_file(e2)) continue;
++        const std::string rel = ustr(it->path().lexically_relative(root));
++        if (junk(rel)) continue;
++        BlobPtr b = file_blob(ustr(it->path()));
++        if (!b) return why = "Its files cannot be opened.", false;
++        if (out.size() >= kMostEntries) return why = "It has too many files.", false;
++        out.push_back({rel, b});
++    }
++    if (ec) return why = "Its files cannot be opened.", false;
++    std::sort(out.begin(), out.end(), [](const Entry &a, const Entry &b) { return a.path < b.path; });
++    return true;
++}
++
++// ---- View
++void View::add(u64 off, u64 len, int fd, u64 at) {
++    if (!len) return;
++    segs.push_back({off, len, fd, at, nullptr});
++    size = std::max(size, off + len);
++}
++void View::add(u64 off, BlobPtr b) {
++    if (!b->size) return;
++    size = std::max(size, off + b->size);
++    segs.push_back({off, b->size, -1, 0, std::move(b)});
++}
++s64 View::read(u64 off, void *dst, size_t n) {
++    if (off >= size) return 0;
++    n = (size_t)std::min<u64>(n, size - off);
++    u8 *d = (u8 *)dst;
++    auto it = std::upper_bound(segs.begin(), segs.end(), off, [](u64 v, const Seg &s) { return v < s.off; });
++    if (it != segs.begin()) --it;
++    for (size_t left = n; left;) {
++        while (it != segs.end() && it->off + it->size <= off) ++it;
++        const u64 next = it == segs.end() ? off + left : std::max(it->off, off);
++        if (next > off) {  // (between two pieces: zeros)
++            const size_t k = (size_t)std::min<u64>(left, next - off);
++            memset(d, 0, k);
++            d += k, off += k, left -= k;
++            continue;
++        }
++        const size_t k = (size_t)std::min<u64>(left, it->off + it->size - off);
++        if (it->blob) it->blob->read(off - it->off, d, k);
++        else if (!pread_all(it->fd, d, k, it->at + off - it->off)) return -1;
++        d += k, off += k, left -= k;
++    }
++    return (s64)n;
++}
++
++// ---- CRILAYLA: the content written from its end, its first 0x100 bytes stored plain. (The game's CPKs have zeros in
++// place of the name at the start.)
++bool unpack(const Bytes &in, u64 size, Bytes &out) {
++    if (in.size() < 16 + 0x100 || (memcmp(in.data(), "CRILAYLA", 8) && (u32at(in, 0) || u32at(in, 4)))) return false;
++    const u64 rest = u32at(in, 8), head = 16ull + u32at(in, 12);
++    if (rest + 0x100 != size || head + 0x100 > in.size()) return false;
++    out.resize(size);
++    memcpy(out.data(), &in[head], 0x100);
++    u8 *o = out.data() + 0x100;
++    s64 pos = (s64)head - 1, w = (s64)rest - 1;
++    u32 pool = 0, left = 0;
++    bool bad = false;
++    auto bits = [&](u32 n) {
++        while (left < n) {
++            if (pos < 16) {
++                bad = true;
++                pool <<= 8;
++            } else pool = pool << 8 | in[(size_t)pos--];
++            left += 8;
++        }
++        left -= n;
++        return pool >> left & ((1u << n) - 1);
++    };
++    while (w >= 0 && !bad) {
++        if (!bits(1)) {
++            o[w--] = (u8)bits(8);
++            continue;
++        }
++        const s64 from = (s64)bits(13) + 3;
++        s64 len = 3;
++        static const u32 steps[4] = {2, 3, 5, 8};
++        for (u32 i = 0;; i++) {
++            const u32 k = steps[std::min(i, 3u)], v = bits(k);
++            len += v;
++            if (v != (1u << k) - 1 || bad) break;
++        }
++        for (; len && w >= 0; len--, w--) {
++            if (w + from >= (s64)rest) return false;
++            o[w] = o[w + from];
++        }
++    }
++    return !bad;
++}
++
++// ---- jARC: a header, a row for each file (offset, size, name, CRC-32 of the name, a number of its own), the names, the files
++bool arc_read(const Bytes &in, Arc &a) {
++    if (in.size() < 16 || memcmp(in.data(), "jARC", 4) || u32at(in, 4) > in.size()) return false;
++    a.flags = u32at(in, 8);
++    const u32 n = u32at(in, 12);
++    if (n > (in.size() - 16) / 20) return false;
++    a.align = 128;
++    a.rows.clear();
++    u64 room = (u64)in.size() * 4 + 65536;  // (rows may share content; a file made of nothing else is not a real one)
++    for (u32 i = 0; i < n; i++) {
++        const size_t r = 16 + (size_t)i * 20;
++        const u32 off = u32at(in, r), size = u32at(in, r + 4), name = u32at(in, r + 8);
++        if (off > in.size() || size > in.size() - off || name >= in.size() || size > room) return false;
++        room -= size;
++        while (off % a.align) a.align /= 2;
++        ArcRow row{"", u32at(in, r + 12), u32at(in, r + 16), Bytes(in.begin() + off, in.begin() + off + size)};
++        if (name) {
++            const void *e = memchr(&in[name], 0, in.size() - name);
++            if (!e) return false;
++            row.name.assign((const char *)&in[name], (const char *)e);
++        }
++        a.rows.push_back(std::move(row));
++    }
++    return true;
++}
++Bytes arc_write(const Arc &a) {
++    Bytes out(16 + a.rows.size() * 20);
++    memcpy(out.data(), "jARC", 4);
++    put32(out, 8, a.flags);
++    put32(out, 12, (u32)a.rows.size());
++    for (size_t i = 0; i < a.rows.size(); i++) {
++        const ArcRow &r = a.rows[i];
++        if (!r.name.empty()) {
++            put32(out, 16 + i * 20 + 8, (u32)out.size());
++            out.insert(out.end(), r.name.begin(), r.name.end());
++            out.push_back(0);
++        }
++        put32(out, 16 + i * 20 + 12, r.id);
++        put32(out, 16 + i * 20 + 16, r.extra);
++    }
++    for (size_t i = 0; i < a.rows.size(); i++) {
++        const ArcRow &r = a.rows[i];
++        out.resize(align_up(out.size(), a.align));
++        put32(out, 16 + i * 20, (u32)out.size());
++        put32(out, 16 + i * 20 + 4, (u32)r.data.size());
++        out.insert(out.end(), r.data.begin(), r.data.end());
++    }
++    put32(out, 4, (u32)out.size());
++    return out;
++}
++ArcRow *arc_find(Arc &a, const std::string &name) {
++    const std::string l = lower(name);
++    for (ArcRow &r : a.rows)
++        if (!r.name.empty() && lower(r.name) == l) return &r;
++    const std::string stem = l.substr(0, l.find('.'));
++    if (stem.size() == 8 && stem.find_first_not_of("0123456789abcdef") == std::string::npos) {
++        const u32 id = (u32)strtoul(stem.c_str(), nullptr, 16);
++        for (ArcRow &r : a.rows)
++            if (r.name.empty() && r.id == id) return &r;
++    }
++    return nullptr;
++}
++// "a/b.jarc/c/d.bin": the row of the archive whose name begins it, and what is left ("" at the end)
++static ArcRow *arc_step(Arc &a, const std::string &inner, std::string &rest) {
++    for (size_t i = inner.size();;) {
++        if (ArcRow *r = arc_find(a, inner.substr(0, i))) {
++            rest = i < inner.size() ? inner.substr(i + 1) : "";
++            return r;
++        }
++        i = i ? inner.rfind('/', i - 1) : std::string::npos;
++        if (i == std::string::npos) return nullptr;
++    }
++}
++bool arc_edit(Bytes &b, const std::string &inner, const std::function<bool(Bytes &)> &fn) {
++    if (inner.empty()) return fn(b);
++    Arc a;
++    std::string rest;
++    if (!arc_read(b, a)) return false;
++    ArcRow *r = arc_step(a, inner, rest);
++    if (!r || !arc_edit(r->data, rest, fn)) return false;
++    b = arc_write(a);
++    return true;
++}
++
++// ---- jMSG: size, count, languages; at 0x18 a pair for each text, in order of its id: (id, where, from 0x18); UTF-16
++bool msg_read(const Bytes &in, std::map<u32, std::u16string> &out) {
++    if (in.size() < 0x18 || memcmp(in.data(), "jMSG", 4) || u32at(in, 4) > in.size()) return false;
++    const u32 n = u32at(in, 8);
++    if (n > (in.size() - 0x18) / 8) return false;
++    u64 room = (u64)in.size() * 4 + 65536;  // (texts may share their characters)
++    for (u32 i = 0; i < n; i++) {
++        const u32 id = u32at(in, 0x18 + (size_t)i * 8);
++        size_t at = 0x18 + (size_t)u32at(in, 0x18 + (size_t)i * 8 + 4);
++        std::u16string s;
++        for (;; at += 2) {
++            if (at + 2 > in.size()) return false;
++            const char16_t c = (char16_t)(in[at] | in[at + 1] << 8);
++            if (!c) break;
++            if (!room--) return false;
++            s += c;
++        }
++        out[id] = std::move(s);
++    }
++    return true;
++}
++Bytes msg_write(const Bytes &like, const std::map<u32, std::u16string> &m) {
++    if (like.size() < 0x18) return like;
++    Bytes out(like.begin(), like.begin() + 0x18);
++    out.resize(0x18 + m.size() * 8);
++    size_t i = 0;
++    for (const auto &[id, s] : m) {
++        put32(out, 0x18 + i * 8, id);
++        put32(out, 0x18 + i++ * 8 + 4, (u32)(out.size() - 0x18));
++        for (const char16_t c : s) out.push_back((u8)c), out.push_back((u8)(c >> 8));
++        out.push_back(0), out.push_back(0);
++    }
++    out.resize(align_up(out.size(), 4));
++    put32(out, 4, (u32)out.size());
++    put32(out, 8, (u32)m.size());
++    return out;
++}
++std::u16string utf16(const std::string &s) {
++    std::u16string o;
++    for (size_t i = 0; i < s.size();) {
++        const u8 b = (u8)s[i];
++        const int more = b < 0x80 ? 0 : b >= 0xF0 ? 3 : b >= 0xE0 ? 2 : b >= 0xC0 ? 1 : 0;
++        u32 c = more ? b & (0x3F >> more) : b;
++        if (i + more >= s.size()) break;
++        for (int k = 1; k <= more; k++) c = c << 6 | ((u8)s[i + k] & 0x3F);
++        i += more + 1;
++        if (c >= 0x10000) c -= 0x10000, o += (char16_t)(0xD800 | c >> 10), o += (char16_t)(0xDC00 | (c & 0x3FF));
++        else o += (char16_t)c;
++    }
++    return o;
++}
++std::string utf8(const std::u16string &s) {
++    std::string o;
++    for (size_t i = 0; i < s.size(); i++) {
++        u32 c = s[i];
++        if (c >= 0xD800 && c < 0xDC00 && i + 1 < s.size()) c = 0x10000 + ((c & 0x3FF) << 10) + (s[++i] & 0x3FF);
++        if (c < 0x80) o += (char)c;
++        else if (c < 0x800) o += (char)(0xC0 | c >> 6), o += (char)(0x80 | (c & 63));
++        else if (c < 0x10000) o += (char)(0xE0 | c >> 12), o += (char)(0x80 | (c >> 6 & 63)), o += (char)(0x80 | (c & 63));
++        else o += (char)(0xF0 | c >> 18), o += (char)(0x80 | (c >> 12 & 63)), o += (char)(0x80 | (c >> 6 & 63)), o += (char)(0x80 | (c & 63));
++    }
++    return o;
++}
++
++// ---- models. A jMDL says at (its +0x14) + 2 how many textures follow one another from its +4 on, and the game goes
++// through that many by their sizes (0x510248) whether they are there or not. Tools that save a model with its first
++// texture only leave it reading whatever lies behind the file: the wrong shading at best, often a crash later. In every
++// whole character model textures 1 and 2 are the two ramps the light uses, the same ones in all of them.
++void texture_identity(Bytes &b, size_t at) {
++    // (+0x20: the number the game tells textures apart by, 0x13A6F8; two different pictures with one number drawn after
++    // each other both show the first. +0x24 and +0x28 go with it)
++    const u32 n = u32at(b, at + 4);
++    if (at + 0x80 > b.size() || n < 0x80 || n > b.size() - at) return;
++    const u32 a = crc32(&b[at + 0x80], n - 0x80), h = a * 2654435761u ^ n;
++    put32(b, at + 0x20, a ? a : 1);
++    put32(b, at + 0x24, h);
++    put32(b, at + 0x28, h);
++}
++static bool model_textures(const Bytes &m, std::vector<std::pair<u32, u32>> &have, u32 &want, bool &cut) {
++    if (m.size() < 0x70 || memcmp(m.data(), "jMDL", 4)) return false;
++    const u32 mat = u32at(m, 0x14);
++    u32 at = u32at(m, 4);
++    if (mat > m.size() - 4 || at > m.size()) return false;
++    want = u32at(m, mat) >> 16;
++    cut = false;
++    while (have.size() < want && at + 0x80 <= m.size() && !memcmp(&m[at], "jIMG", 4)) {
++        const u32 n = u32at(m, at + 4);
++        if (n < 0x80) return false;
++        if (n > m.size() - at) {
++            cut = true;
++            break;
++        }
++        have.push_back({at, n});
++        at += n;
++    }
++    return true;
++}
++int model_repair(Bytes &m, const Bytes &donor, std::string &what, std::string &number) {
++    std::vector<std::pair<u32, u32>> have, ramps;
++    u32 want = 0, dw = 0;
++    bool cut = false, dc = false;
++    if (!model_textures(m, have, want, cut)) return what = "%s is damaged, or not a model of this game: not used.", -1;
++    if (cut) return what = "%s is cut short: not used.", -1;
++    if (have.size() == want) return 0;
++    if (have.empty() || want > 64) return what = "%s has none of its textures: not used.", -1;
++    if (!model_textures(donor, ramps, dw, dc) || ramps.size() < 3) return what = "%s has none of its textures: not used.", -1;
++    m.resize(have.back().first + have.back().second);
++    for (size_t i = have.size(); i < want; i++) {
++        const auto &r = ramps[std::clamp<size_t>(i, 1, 2)];
++        m.insert(m.end(), donor.begin() + r.first, donor.begin() + r.first + r.second);
++    }
++    number = std::to_string(want - have.size());
++    what = "%s was repaired: %s of its textures were missing.";
++    return 1;
++}
++
++// ---- the layer
++struct Layer::Impl {
++    struct File { u64 off, size, meta; std::string name; };  // a RomFS file; meta: where its (offset, size) is
++    bool viewed = false;
++    struct Image {
++        int fd = -1;
++        u64 size = 0, data = 0;
++        std::vector<File> files;
++        std::map<std::string, Cpk> cpks;  // by RomFS name
++        std::map<std::string, BlobPtr> whole;
++        Reader reader(u64 base = 0) const {
++            return [fd = fd, base](u64 at, void *d, size_t n) { return pread_all(fd, d, n, base + at); };
++        }
++    };
++    struct Ref { size_t image; std::string cpk; u32 row; };
++    struct Change { int mod; std::string inner; BlobPtr data; u32 id = 0; std::string old, text; int kind = 0; std::function<bool(Bytes &)> fn; };  // kind: 0 file, 1 text by id, 2 text by its words, 3 a new text, 4 fn
++    struct Target { std::string path; bool added = false; std::vector<Change> list; };
++    std::vector<Image> images;
++    std::unordered_map<std::string, std::vector<Ref>> index;  // lower-case path -> where (the update's last)
++    std::unordered_map<std::string, std::vector<std::string>> by_name;  // file name -> paths
++    std::set<std::string> dirs, tops;
++    std::map<std::string, Target> targets;  // lower-case path
++    std::map<std::string, BlobPtr> made;    // the content each gets
++    std::map<std::string, std::vector<std::string>> arc_names;  // the names in the archives that are always looked in
++    Bytes donor;
++    bool donor_read = false;
++
++    const CpkRow &row(const Ref &r) const { return images[r.image].cpks.at(r.cpk).rows[r.row]; }
++    u64 base(const Ref &r) const {
++        for (const File &f : images[r.image].files)
++            if (f.name == r.cpk) return f.off;
++        return 0;
++    }
++    bool original(const std::string &lpath, Bytes &out) const {
++        auto it = index.find(lpath);
++        if (it == index.end()) return false;
++        const Ref &r = it->second.back();
++        return row_content(images[r.image].reader(base(r)), row(r), out);
++    }
++    void open(const std::string &path) {
++        Image im;
++        im.fd = open_read(path);
++        if (im.fd >= 0) im.size = fd_size(im.fd);
++        images.push_back(std::move(im));
++        Image &i = images.back();
++        u8 h[0x28];
++        if (i.fd < 0 || !pread_all(i.fd, h, sizeof h, 0)) return;
++        const u64 dm_at = u32at(h, 40, 0x0C), dm_n = u32at(h, 40, 0x10), fm_at = u32at(h, 40, 0x1C), fm_n = u32at(h, 40, 0x20);
++        i.data = u32at(h, 40, 0x24);
++        if (dm_n > (64u << 20) || fm_n > (64u << 20) || dm_at + dm_n > i.size || fm_at + fm_n > i.size) return;
++        Bytes dm(dm_n), fm(fm_n);
++        if (!pread_all(i.fd, dm.data(), dm_n, dm_at) || !pread_all(i.fd, fm.data(), fm_n, fm_at)) return;
++        auto name = [](const Bytes &b, size_t at, u32 n) {
++            std::u16string s;
++            for (u32 k = 0; k + 1 < n && at + k + 1 < b.size(); k += 2) s += (char16_t)(b[at + k] | b[at + k + 1] << 8);
++            return utf8(s);
++        };
++        size_t steps = 0;
++        std::function<void(u32, const std::string &, int)> walk = [&](u32 d, const std::string &p, int depth) {
++            if (depth > 32) return;
++            for (u32 f = u32at(dm, d + 12); f < fm.size() && steps++ < 1000000; f = u32at(fm, f + 4)) {
++                const u64 off = u32at(fm, f + 8) | (u64)u32at(fm, f + 12) << 32, n = u32at(fm, f + 16) | (u64)u32at(fm, f + 20) << 32;
++                i.files.push_back({i.data + off, n, fm_at + f + 8, p + "/" + name(fm, f + 32, u32at(fm, f + 28))});
++            }
++            for (u32 c = u32at(dm, d + 8); c < dm.size() && steps++ < 1000000; c = u32at(dm, c + 4))
++                walk(c, p + "/" + name(dm, c + 24, u32at(dm, c + 20)), depth + 1);
++        };
++        walk(0, "", 0);
++        for (const File &f : i.files) {
++            Cpk c;
++            if (!ends(lower(f.name), ".cpk") || !c.parse(i.reader(f.off), f.size)) continue;
++            if (!c.toc.plain || !c.head.plain) continue;  // (scrambled lists: none in this game)
++            const size_t im_n = images.size() - 1;
++            for (u32 r = 0; r < c.rows.size(); r++) {
++                const std::string l = lower(c.rows[r].path);
++                auto &v = index[l];
++                if (v.empty()) by_name[l.substr(l.rfind('/') + 1)].push_back(l);
++                v.push_back({im_n, f.name, r});
++                for (size_t s = l.find('/'); s != std::string::npos; s = l.find('/', s + 1)) dirs.insert(l.substr(0, s));
++                if (const size_t s = l.find('/'); s != std::string::npos) tops.insert(l.substr(0, s));
++            }
++            i.cpks[f.name] = std::move(c);
++        }
++    }
++    const Bytes &donor_model() {  // any whole character model of the game
++        if (!donor_read) {
++            donor_read = true;
++            std::vector<std::string> v;
++            for (const auto &x : index)
++                if (!x.first.compare(0, 11, "chara/body_") && ends(x.first, ".jmdl")) v.push_back(x.first);
++            std::sort(v.begin(), v.end());
++            if (v.empty() || !original(v[0], donor)) donor.clear();
++        }
++        return donor;
++    }
++};
++
++Layer::Layer(const std::vector<std::string> &paths) : p(std::make_unique<Impl>()) {
++    for (const std::string &s : paths) p->open(s);
++}
++Layer::~Layer() {  // (the images stay open once views read from them)
++    if (p->viewed) return;
++    for (auto &i : p->images)
++        if (i.fd >= 0) close(i.fd);
++}
++
++bool Layer::any() const { return !p->index.empty(); }
++bool Layer::romfs_file(const std::string &name) const {
++    const std::string l = lower(name);
++    for (const auto &i : p->images)
++        for (const auto &f : i.files)
++            if (lower(f.name) == l) return true;
++    return false;
++}
++bool Layer::game_file(const std::string &path, Bytes &out) { return p->original(lower(path), out); }
++
++bool Layer::place(const std::string &rel, Place &out) {
++    const std::string l = lower(rel);
++    std::vector<size_t> starts{0};
++    for (size_t s = l.find('/'); s != std::string::npos; s = l.find('/', s + 1)) starts.push_back(s + 1);
++    for (const size_t s : starts) {  // the longest end of the path the game knows
++        const std::string t = l.substr(s);
++        if (p->index.count(t)) return out = {t, "", false}, true;
++        // a folder named as an archive: a file inside it
++        for (size_t a = t.find(".jarc/"); a != std::string::npos; a = t.find(".jarc/", a + 1))
++            if (p->index.count(t.substr(0, a + 5))) return out = {t.substr(0, a + 5), t.substr(a + 6), false}, true;
++    }
++    // the archives the game always has open: their files are given without them, too
++    if (p->arc_names.empty())
++        for (const char *k : {"pac/root.jarc", "pac/system.jarc"}) {
++            Bytes b;
++            Arc a;
++            auto &v = p->arc_names[k];
++            if (p->original(k, b) && arc_read(b, a))
++                for (const ArcRow &r : a.rows) v.push_back(lower(r.name));
++        }
++    for (const size_t s : starts)
++        for (const auto &[arc, names] : p->arc_names) {
++            const std::string t = l.substr(s);
++            if (t.find('/') != std::string::npos && std::find(names.begin(), names.end(), t) != names.end()) return out = {arc, t, false}, true;
++        }
++    // a new file in a folder of the game, or in a new folder beside the game's
++    static const char *kinds[] = {".jmdl", ".jtex", ".jmot", ".jmmo", ".jprm", ".jcol", ".jarc", ".jfmt", ".jptc", ".jscb", ".bin", ".bl", ".acb", ".awb"};
++    const bool known = std::any_of(std::begin(kinds), std::end(kinds), [&](const char *k) { return ends(l, k); });
++    for (const size_t s : starts) {
++        const std::string t = l.substr(s), dir = t.substr(0, t.rfind('/') == std::string::npos ? 0 : t.rfind('/'));
++        if (!known || dir.empty()) continue;
++        if (p->dirs.count(dir) || p->tops.count(dir.substr(0, dir.find('/')))) return out = {t, "", true}, true;
++    }
++    // by its name alone, if there is just one
++    const auto n = p->by_name.find(l.substr(l.rfind('/') + 1));
++    if (n != p->by_name.end() && n->second.size() == 1) return out = {n->second[0], "", false}, true;
++    return false;
++}
++
++void Layer::put(int mod, const Place &at, BlobPtr data) {
++    Impl::Target &t = p->targets[at.path];
++    t.path = at.path;
++    t.added = at.added && !p->index.count(at.path);
++    t.list.push_back({mod, at.inner, std::move(data), 0, "", "", 0, nullptr});
++}
++void Layer::put_text(int mod, const std::string &file, u32 id, const std::string &text) {
++    Impl::Target &t = p->targets["pac/system.jarc"];
++    t.path = "pac/system.jarc";
++    t.list.push_back({mod, file, nullptr, id, "", text, 1, nullptr});
++}
++void Layer::put_text(int mod, const std::string &file, const std::string &old, const std::string &text) {
++    Impl::Target &t = p->targets["pac/system.jarc"];
++    t.path = "pac/system.jarc";
++    t.list.push_back({mod, file, nullptr, 0, old, text, 2, nullptr});
++}
++
++void Layer::add_text(int mod, const std::string &file, u32 id, const std::string &text) {
++    Impl::Target &t = p->targets["pac/system.jarc"];
++    t.path = "pac/system.jarc";
++    t.list.push_back({mod, file, nullptr, id, "", text, 3, nullptr});
++}
++void Layer::edit(int mod, const std::string &path, const std::string &inner, std::function<bool(Bytes &)> fn) {
++    Impl::Target &t = p->targets[path];
++    t.path = path;
++    t.list.push_back({mod, inner, nullptr, 0, "", "", 4, std::move(fn)});
++}
++
++// A whole RomFS file, as LayeredFS mods for the 3DS have them. A CPK is compared with the player's own, and only the files
++// that differ count as changed: several such mods work together, and one made for the first release keeps what the update
++// changed since.
++bool Layer::put_romfs(int mod, const std::string &name, BlobPtr data, Note &note) {
++    const std::string l = lower(name);
++    for (size_t i = 0; i < p->images.size(); i++) {
++        Impl::Image &im = p->images[i];
++        for (const Impl::File &f : im.files) {
++            if (lower(f.name) != l) continue;
++            const auto own = im.cpks.find(f.name);
++            if (own == im.cpks.end()) {
++                im.whole[f.name] = std::move(data);
++                used[mod]++;
++                return true;
++            }
++            Cpk c;
++            const Reader rd = [data](u64 at, void *d, size_t n) { return at <= data->size && n <= data->size - at && data->read(at, d, n); };
++            if (!c.parse(rd, data->size)) return note = {"%s is damaged, or not one this game can use.", leaf(name), ""}, false;
++            std::unordered_map<std::string, u32> mine;
++            for (u32 r = 0; r < own->second.rows.size(); r++) mine[lower(own->second.rows[r].path)] = r;
++            const Reader ord = im.reader(f.off);
++            u64 room = kMostUnpacked;  // (what differs is kept in memory)
++            for (const CpkRow &r : c.rows) {
++                const std::string path = lower(r.path);
++                const auto have = p->index.find(path);
++                if (have != p->index.end() && have->second.back().image > i) continue;  // (the update's own version is what the game uses)
++                Bytes a, b;
++                if (const auto m = mine.find(path); m != mine.end()) {
++                    const CpkRow &o = own->second.rows[m->second];
++                    if (o.size == r.size && o.stored == r.stored) {  // (as they are first: quick)
++                        a.resize(o.stored), b.resize(r.stored);
++                        if (ord(o.at, a.data(), a.size()) && rd(r.at, b.data(), b.size()) && a == b) continue;
++                    }
++                    if (!row_content(ord, o, a)) a.clear();
++                    if (!row_content(rd, r, b)) return note = {"%s is damaged, or not one this game can use.", leaf(name), ""}, false;
++                    if (a == b) continue;
++                } else if (!row_content(rd, r, b)) return note = {"%s is damaged, or not one this game can use.", leaf(name), ""}, false;
++                if (b.size() > room) return note = {"%s is damaged, or not one this game can use.", leaf(name), ""}, false;
++                room -= b.size();
++                put(mod, {path, "", have == p->index.end()}, bytes_blob(std::move(b)));
++            }
++            return true;
++        }
++    }
++    return note = {"%s is not a file of this game: not used.", leaf(name), ""}, false;
++}
++
++// ---- putting it together
++namespace {
++struct Merge {
++    std::vector<Clash> &clashes;
++    std::map<std::string, int> owner;  // who changed a piece last
++    void own(const std::string &key, int mod, bool differs) {
++        auto it = owner.find(key);
++        if (it != owner.end() && it->second != mod && differs) {
++            for (const Clash &c : clashes)
++                if (c.what == key && c.winner == mod && c.loser == it->second) return;
++            clashes.push_back({key, mod, it->second});
++        }
++        owner[key] = mod;
++    }
++    // cur: the file as changed so far, orig: the game's, now: the mod's; what the mod changed in the game's goes into cur
++    void merge(const std::string &key, Bytes &cur, const Bytes &orig, const Bytes &now, int mod) {
++        if (now == orig) return;  // (a copy of the game's own file: nothing changed)
++        Arc a, b, c;
++        if (arc_read(orig, a) && arc_read(now, b) && arc_read(cur, c)) {
++            bool any = false;
++            for (const ArcRow &n : b.rows) {
++                const auto same = [&](const ArcRow &r) { return r.id == n.id && r.name == n.name; };
++                const auto o = std::find_if(a.rows.begin(), a.rows.end(), same);
++                const auto k = std::find_if(c.rows.begin(), c.rows.end(), same);
++                char id[16];
++                snprintf(id, sizeof id, "%08x", n.id);
++                const std::string sub = key + "/" + (n.name.empty() ? id : lower(n.name));
++                if (k == c.rows.end()) {
++                    arc_add(c, n);
++                    own(sub, mod, false);
++                    any = true;
++                } else if (o == a.rows.end()) {
++                    own(sub, mod, k->data != n.data);
++                    k->data = n.data;
++                    any = true;
++                } else if (o->data != n.data) {
++                    merge(sub, k->data, o->data, n.data, mod);
++                    any = true;
++                }
++            }
++            if (any) cur = arc_write(c);
++            return;
++        }
++        std::map<u32, std::u16string> ma, mb, mc;
++        if (msg_read(orig, ma) && msg_read(now, mb) && msg_read(cur, mc)) {
++            for (const auto &[id, s] : mb) {
++                const auto o = ma.find(id);
++                if (o != ma.end() && o->second == s) continue;
++                char k[16];
++                snprintf(k, sizeof k, "#%08x", id);
++                own(key + k, mod, mc[id] != s);
++                mc[id] = s;
++            }
++            cur = msg_write(cur, mc);
++            return;
++        }
++        const bool table = ends(key, ".bin") || ends(key, ".jprm");
++        if (table && orig.size() == now.size() && cur.size() == orig.size()) {  // tables of fixed size: number by number
++            bool clash = false;
++            for (size_t i = 0; i < orig.size(); i += 4) {
++                const size_t n = std::min<size_t>(4, orig.size() - i);
++                if (!memcmp(&orig[i], &now[i], n)) continue;
++                clash = clash || (memcmp(&cur[i], &orig[i], n) && memcmp(&cur[i], &now[i], n));
++                memcpy(&cur[i], &now[i], n);
++            }
++            own(key, mod, clash);
++            return;
++        }
++        own(key, mod, cur != now);
++        cur = now;
++    }
++    static void arc_add(Arc &a, const ArcRow &r) {
++        // (an archive whose rows are in the order of their ids is searched by halves, and stays in order)
++        const bool sorted = std::is_sorted(a.rows.begin(), a.rows.end(), [](const ArcRow &x, const ArcRow &y) { return x.id < y.id; });
++        a.rows.insert(sorted ? std::upper_bound(a.rows.begin(), a.rows.end(), r, [](const ArcRow &x, const ArcRow &y) { return x.id < y.id; }) : a.rows.end(), r);
++    }
++    // one file inside an archive
++    bool merge_inner(const std::string &key, Bytes &cur, const Bytes &orig, const std::string &inner, const Bytes &now, int mod) {
++        if (inner.empty()) {
++            merge(key, cur, orig, now, mod);
++            return true;
++        }
++        Arc a, c;
++        std::string rest, r2;
++        if (!arc_read(cur, c)) return false;
++        ArcRow *k = arc_step(c, inner, rest);
++        if (!k) {
++            arc_add(c, {inner, crc32(inner.data(), inner.size()), 0, now});
++            own(key + "/" + inner, mod, false);
++        } else {
++            const ArcRow *o = arc_read(orig, a) ? arc_step(a, inner, r2) : nullptr;
++            const Bytes none;
++            if (!merge_inner(key + "/" + lower(k->name.empty() ? inner : k->name), k->data, o ? o->data : none, rest, now, mod)) return false;
++        }
++        cur = arc_write(c);
++        return true;
++    }
++};
++}  // namespace
++
++void Layer::build() {
++    Merge mg{clashes, {}};
++    // (a mod's model goes through the check first, whatever file it is in)
++    auto fit = [&](int mod, const std::string &path, BlobPtr &b, bool added) -> bool {
++        const bool model = !path.compare(0, 6, "chara/") && ends(path, ".jmdl"), picture = ends(path, ".jtex");
++        if (!model && !picture) return true;
++        Bytes m;
++        if (!b->all(m)) return false;
++        std::string what, count;
++        if (picture) {
++            if (m.size() < 0x80 || memcmp(m.data(), "jIMG", 4) || u32at(m, 4) != m.size()) {
++                notes[mod].push_back({"%s is damaged, or not a picture of this game: not used.", leaf(path), ""});
++                return false;
++            }
++            // (a copy of another picture that was drawn over still has that one's number: it gets its own)
++            texture_identity(m, 0);
++            auto o = std::make_shared<OverBlob>();
++            o->size = b->size, o->base = b, o->at = 0x20, o->over.assign(m.begin() + 0x20, m.begin() + 0x2C);
++            b = o;
++            return true;
++        }
++        const int r = model_repair(m, p->donor_model(), what, count);
++        if (r < 0) {
++            notes[mod].push_back({what, leaf(path), ""});
++            return false;
++        }
++        bool changed = r > 0;
++        if (r > 0) notes[mod].push_back({what, leaf(path), count});
++        const u32 at = u32at(m, 4);  // its own picture (the ramps are the game's), with a number of its own
++        if (at + 0x80 <= m.size()) {
++            Bytes o;
++            const u32 id = u32at(m, at + 0x20), n = u32at(m, at + 4);
++            const bool own = added || !p->original(path, o) || o.size() < 0x80 || u32at(o, 4) + 0x80ull > o.size() ||
++                             (u32at(o, u32at(o, 4) + 0x20) == id && (n > m.size() - at || o.size() < u32at(o, 4) + (u64)n || memcmp(&o[u32at(o, 4)], &m[at], n)));
++            if (own) texture_identity(m, at), changed = true;
++        }
++        if (changed) b = bytes_blob(std::move(m));
++        return true;
++    };
++    for (auto &[path, t] : p->targets) {
++        std::vector<Impl::Change> list;
++        for (Impl::Change &c : t.list) {
++            if (c.kind || fit(c.mod, c.inner.empty() ? path : c.inner, c.data, t.added)) list.push_back(c);
++        }
++        if (list.empty()) continue;
++        const bool plain = std::all_of(list.begin(), list.end(), [](const auto &c) { return !c.kind && c.inner.empty(); });
++        if (plain && (list.size() == 1 || t.added)) {  // one file in place of another: read when the game reads it
++            for (const auto &c : list) mg.own(path, c.mod, true), used[c.mod]++;
++            p->made[path] = list.back().data;
++            continue;
++        }
++        Bytes orig, cur;
++        if (!p->original(path, orig)) {
++            for (const auto &c : list) notes[c.mod].push_back({"%s is not a file of this game: not used.", leaf(path), ""});
++            continue;
++        }
++        cur = orig;
++        std::map<std::string, std::map<u32, std::u16string>> texts;  // (all of a file's texts at once: it is large)
++        std::map<std::string, std::unordered_map<std::u16string, std::vector<u32>>> words;
++        auto flush = [&] {
++            for (auto &[file, m] : texts) arc_edit(cur, file, [&, &m = m](Bytes &b) { return b = msg_write(b, m), true; });
++            texts.clear();
++        };
++        for (const auto &c : list) {
++            if (!c.kind) {
++                flush();
++                Bytes now;
++                if (!c.data->all(now)) continue;
++                if (mg.merge_inner(path, cur, orig, c.inner, now, c.mod)) used[c.mod]++;
++                else notes[c.mod].push_back({"%s is not a file of this game: not used.", leaf(c.inner), ""});
++                continue;
++            }
++            if (c.kind == 4) {
++                flush();
++                arc_edit(cur, c.inner, c.fn);
++                continue;
++            }
++            auto &m = texts[c.inner];
++            if (m.empty()) {
++                bool good = false;
++                arc_edit(cur, c.inner, [&](Bytes &b) { return good = msg_read(b, m), false; });
++                if (!good) {  // (a language this copy of the game lacks; or a mod's own file is damaged)
++                    texts.erase(c.inner);
++                    continue;
++                }
++            }
++            if (c.kind == 3) {
++                m[c.id] = utf16(c.text);
++                continue;
++            }
++            std::vector<u32> ids;
++            if (c.kind == 1) {
++                if (m.count(c.id)) ids.push_back(c.id);
++            } else {
++                auto &w = words[c.inner];
++                if (w.empty()) {
++                    std::map<u32, std::u16string> o;
++                    arc_edit(orig, c.inner, [&](Bytes &b) { return msg_read(b, o), false; });
++                    for (const auto &[id, s] : o) w[s].push_back(id);
++                }
++                if (const auto f = w.find(utf16(c.old)); f != w.end()) ids = f->second;
++            }
++            char k[16];
++            snprintf(k, sizeof k, "%08X", c.id);
++            if (ids.empty()) notes[c.mod].push_back({"The game has no text \"%s\".", c.kind == 1 ? k : c.old, ""});
++            else used[c.mod]++;
++            const std::u16string s = utf16(c.text);
++            for (const u32 id : ids) {
++                snprintf(k, sizeof k, "#%08x", id);
++                mg.own(path + "/" + c.inner + k, c.mod, m[id] != s);
++                m[id] = s;
++            }
++        }
++        flush();
++        if (cur != orig) p->made[path] = bytes_blob(std::move(cur));
++    }
++    p->targets.clear();
++}
++
++namespace {
++struct LateBlob : Blob {  // made when it is read, and let go once its end was
++    std::function<bool(Bytes &)> make;
++    std::mutex m;
++    Bytes b;
++    bool read(u64 off, void *dst, size_t n) override {
++        std::lock_guard<std::mutex> l(m);
++        if (b.empty() && (!make(b) || b.size() != size)) b.clear();
++        if (off > size || n > size - off || b.empty()) return memset(dst, 0, n), false;
++        memcpy(dst, &b[off], n);
++        if (off + n == size) Bytes().swap(b);
++        return true;
++    }
++};
++}  // namespace
++bool Layer::lay(const std::string &path, BlobPtr data) {
++    const std::string l = lower(path);
++    return p->index.count(l) && p->made.try_emplace(l, std::move(data)).second;
++}
++bool Layer::alter(const std::string &path, std::function<void(Bytes &)> fn) {
++    const std::string l = lower(path);
++    const auto have = p->index.find(l);
++    if (have == p->index.end()) return false;
++    BlobPtr &b = p->made[l];
++    auto o = std::make_shared<LateBlob>();
++    o->size = b ? b->size : p->row(have->second.back()).size;
++    o->make = [this, l, was = b, fn = std::move(fn)](Bytes &out) {
++        if (!(was ? was->all(out) : p->original(l, out))) return false;
++        fn(out);
++        return true;
++    };
++    b = std::move(o);
++    return true;
++}
++
++std::shared_ptr<View> Layer::view(size_t n) {
++    if (n >= p->images.size()) return nullptr;
++    Impl::Image &im = p->images[n];
++    if (im.fd < 0) return nullptr;
++    p->viewed = true;
++    size_t last = 0;  // new files go into the last archive there is (the update's)
++    for (size_t i = 0; i < p->images.size(); i++)
++        if (!p->images[i].cpks.empty()) last = i;
++    struct New { const Impl::File *f; std::vector<std::pair<u64, BlobPtr>> pieces; u64 size; };  // (pieces lie over the file's own bytes and behind them)
++    std::vector<New> changed;
++    for (const Impl::File &f : im.files) {
++        if (auto w = im.whole.find(f.name); w != im.whole.end()) {
++            changed.push_back({&f, {{0, w->second}}, w->second->size});
++            continue;
++        }
++        const auto c = im.cpks.find(f.name);
++        if (c == im.cpks.end()) continue;
++        const Cpk &k = c->second;
++        struct Row { std::string key; Bytes cells; };
++        std::vector<Row> rows;
++        New nf{&f, {}, 0};
++        const u64 al = std::max<u64>(32, k.head.num(0, "Align"));
++        u64 end = align_up(f.size, 2048);
++        Bytes names;  // new names, behind the old ones
++        const u32 names_at = k.toc.data - k.toc.strings;
++        bool any = false;
++        auto place = [&](const Utf &toc, Bytes &cells, const BlobPtr &b) {
++            toc.set(cells, 0, "FileSize", b->size);
++            toc.set(cells, 0, "ExtractSize", b->size);
++            toc.set(cells, 0, "FileOffset", end - k.base);
++            if (b->size) nf.pieces.push_back({end, b});
++            end = align_up(end + b->size, al);
++            any = true;
++        };
++        for (u32 r = 0; r < k.toc.rows; r++) {
++            const u8 *s = &k.toc.raw[k.toc.row_at + (size_t)r * k.toc.row_size];
++            Row row{upper(k.rows[r].path), Bytes(s, s + k.toc.row_size)};
++            if (const auto m = p->made.find(lower(k.rows[r].path)); m != p->made.end()) place(k.toc, row.cells, m->second);
++            rows.push_back(std::move(row));
++        }
++        const size_t old_rows = rows.size();
++        if (n == last && c == std::prev(im.cpks.end()) && k.toc.has("DirName") && !rows.empty())
++            for (const auto &[path, b] : p->made) {
++                if (p->index.count(path)) continue;
++                Row row{upper(path), rows[0].cells};
++                const size_t s = path.rfind('/');
++                k.toc.set(row.cells, 0, "DirName", names_at + names.size());
++                names.insert(names.end(), path.begin(), path.begin() + (s == std::string::npos ? 0 : s)), names.push_back(0);
++                k.toc.set(row.cells, 0, "FileName", names_at + names.size());
++                names.insert(names.end(), path.begin() + (s == std::string::npos ? 0 : s + 1), path.end()), names.push_back(0);
++                place(k.toc, row.cells, b);
++                // (the list is in the order of the whole paths in capitals; a file without a folder last)
++                const auto before = [](const Row &x, const Row &y) {
++                    const bool fx = x.key.find('/') != std::string::npos, fy = y.key.find('/') != std::string::npos;
++                    return fx != fy ? fx : x.key < y.key;
++                };
++                rows.insert(std::upper_bound(rows.begin(), rows.end(), row, before), row);
++            }
++        if (!any) continue;
++        // the list of files: rows, then the names (the old ones where they were), then any data
++        const Utf &t = k.toc;
++        Bytes u(t.raw.begin(), t.raw.begin() + t.row_at);
++        for (const Row &r : rows) u.insert(u.end(), r.cells.begin(), r.cells.end());
++        const u32 grown = (u32)(rows.size() - old_rows) * t.row_size;
++        if (!grown) u.insert(u.end(), t.raw.begin() + u.size(), t.raw.begin() + t.strings);
++        put_be(u, 12, u.size() - 8, 4);
++        u.insert(u.end(), t.raw.begin() + t.strings, t.raw.begin() + t.data);
++        u.insert(u.end(), names.begin(), names.end());
++        u.resize(align_up(u.size(), 32) + 8);  // (sizes in the game's own lists are multiples of 32 behind the first 8 bytes)
++        put_be(u, 16, u.size() - 8, 4);
++        put_be(u, 4, u.size() - 8, 4);
++        put_be(u, 28, rows.size(), 4);
++        auto wrap = [](const char *magic, const Bytes &body, const u8 *flags) {
++            Bytes b(16);
++            memcpy(b.data(), magic, 4);
++            memcpy(&b[4], flags, 4);
++            const u64 s = body.size();
++            memcpy(&b[8], &s, 8);
++            b.insert(b.end(), body.begin(), body.end());
++            return b;
++        };
++        const Reader rd = im.reader(f.off);
++        u8 flags[8] = {};
++        rd(k.head.num(0, "TocOffset"), flags, 8);
++        const Bytes toc = wrap("TOC ", u, flags + 4);
++        const u64 toc_at = align_up(end, 2048);
++        nf.pieces.push_back({toc_at, bytes_blob(toc)});
++        end = toc_at + toc.size();
++        Bytes head = k.head.raw;
++        const size_t hr = k.head.row_at;
++        k.head.set(head, hr, "TocOffset", toc_at);
++        k.head.set(head, hr, "TocSize", toc.size());
++        k.head.set(head, hr, "Files", rows.size());
++        // the list of dates stays the last thing in the file
++        if (const u64 ea = k.head.num(0, "EtocOffset"), es = k.head.num(0, "EtocSize"); ea && es && es < (64u << 20) && ea + es <= f.size) {
++            Bytes e(es);
++            if (rd(ea, e.data(), es)) {
++                end = align_up(end, 32);
++                k.head.set(head, hr, "EtocOffset", end);
++                nf.pieces.push_back({end, bytes_blob(e)});
++                end += es;
++            }
++        }
++        rd(0, flags, 8);
++        nf.pieces.insert(nf.pieces.begin(), {0, bytes_blob(wrap("CPK ", head, flags + 4))});
++        nf.size = end;
++        changed.push_back(std::move(nf));
++    }
++    if (changed.empty()) return nullptr;
++    // the image: its own bytes, with the changed files' places in its list, then those files
++    auto v = std::make_shared<View>();
++    struct Patch { u64 at; Bytes b; };
++    std::vector<Patch> patches;
++    u64 end = align_up(im.size, 4096);
++    std::vector<std::function<void()>> behind;
++    for (const New &c : changed) {
++        Patch q{c.f->meta, Bytes(16)};
++        const u64 off = end - im.data;
++        memcpy(&q.b[0], &off, 8);
++        memcpy(&q.b[8], &c.size, 8);
++        patches.push_back(std::move(q));
++        const u64 base = end;
++        behind.push_back([this, &im, v, c, base] {
++            (void)this;
++            u64 at = 0;  // (over its own bytes only the header at the start is new; the rest lies behind them)
++            const bool own = im.cpks.count(c.f->name) && !im.whole.count(c.f->name);
++            for (const auto &[off, b] : c.pieces) {
++                if (own && off > at && at < c.f->size) v->add(base + at, std::min(off, c.f->size) - at, im.fd, c.f->off + at);
++                v->add(base + off, b);
++                at = off + b->size;
++            }
++        });
++        end = align_up(end + c.size, 4096);
++    }
++    std::sort(patches.begin(), patches.end(), [](const Patch &a, const Patch &b) { return a.at < b.at; });
++    u64 at = 0;
++    for (Patch &q : patches) {
++        v->add(at, q.at - at, im.fd, at);
++        v->add(q.at, bytes_blob(q.b));
++        at = q.at + q.b.size();
++    }
++    v->add(at, im.size - at, im.fd, at);
++    for (const auto &fn : behind) fn();
++    v->size = end;
++    return v;
++}
++
++}  // namespace modfs
+diff --git a/runtime/modfiles.h b/runtime/modfiles.h
+new file mode 100644
+index 0000000..cb17042
+--- /dev/null
++++ b/runtime/modfiles.h
+@@ -0,0 +1,116 @@
++// The files behind mods (mods.h): the game's archives as they are on disk, with a mod's files laid over them while the
++// game reads them. Nothing is unpacked or written: a changed CPK is the player's own one with a new list of files and the
++// mods' files behind it, put together as it is read. Archives inside (jARC), texts (jMSG) and tables are merged piece by
++// piece, so that two mods which change different things in one file both work.
++#pragma once
++#include <functional>
++#include <map>
++#include <memory>
++#include <string>
++#include <vector>
++
++#include "rt.h"
++
++namespace modfs {
++
++using Bytes = std::vector<u8>;
++
++struct Blob {  // some content: a file, a zip's entry, or bytes made here
++    u64 size = 0;
++    virtual ~Blob() = default;
++    virtual bool read(u64 off, void *dst, size_t n) = 0;  // false (and zeros) for what cannot be read
++    bool all(Bytes &out);
++};
++using BlobPtr = std::shared_ptr<Blob>;
++BlobPtr file_blob(const std::string &path);  // null if it cannot be opened
++BlobPtr bytes_blob(Bytes b);
++
++struct Entry {
++    std::string path;  // as the mod has it, '/' between folders
++    BlobPtr data;
++};
++// everything in a zip or a folder; false (and why, in English, for lang::tr) if it cannot be used
++// check: a zip's files are all read once, so that a damaged one is known at once
++bool open_zip(const std::string &path, std::vector<Entry> &out, std::string &why, bool check = true);
++bool open_folder(const std::string &path, std::vector<Entry> &out, std::string &why);
++
++// a game's file as the game sees it with the mods on: pieces of the player's file and of mods
++class View {
++public:
++    u64 size = 0;
++    s64 read(u64 off, void *dst, size_t n);
++    void add(u64 off, u64 len, int fd, u64 at);  // a piece of an open file (in order, without holes)
++    void add(u64 off, BlobPtr b);
++
++private:
++    struct Seg { u64 off, size; int fd; u64 at; BlobPtr blob; };
++    std::vector<Seg> segs;
++};
++
++struct Clash {  // two mods that change the same thing: the later one's is used
++    std::string what;
++    int winner, loser;
++};
++
++struct Note {  // a sentence for the player: its pattern (for lang::fmt) and the names in it
++    std::string text, a, b;
++};
++
++// where a mod's file belongs in the game
++struct Place {
++    std::string path, inner;  // in a CPK, and inside the archive there ("": the file itself)
++    bool added = false;       // the game has no such file
++};
++
++class Layer {
++public:
++    explicit Layer(const std::vector<std::string> &images);  // the RomFS images, the update's last
++    ~Layer();
++    bool any() const;                                        // the images hold archives this can change
++    bool romfs_file(const std::string &name) const;          // "/DOF.cpk": is it in an image
++    bool place(const std::string &rel, Place &out);          // by its path, or by its name if the game has that once
++    bool game_file(const std::string &path, Bytes &out);     // the player's own (the update's if both have it)
++    // the changes, in the mods' order
++    void put(int mod, const Place &at, BlobPtr data);
++    bool put_romfs(int mod, const std::string &name, BlobPtr data, Note &note);  // a whole RomFS file (LayeredFS)
++    void put_text(int mod, const std::string &file, u32 id, const std::string &text);
++    void put_text(int mod, const std::string &file, const std::string &old, const std::string &text);
++    void add_text(int mod, const std::string &file, u32 id, const std::string &text);  // one the game may not have yet
++    // a change to a file (inner: in that archive) as it is with all changes put in before
++    void edit(int mod, const std::string &path, const std::string &inner, std::function<bool(Bytes &)> fn);
++    void build();  // (once, after all of them)
++    // changes below the mods' (between build() and view()): a whole file unless a mod brings it, and a change that keeps
++    // the size, made to what the mods left there when the game first reads it (so it costs nothing at the start)
++    bool lay(const std::string &path, BlobPtr data);
++    bool alter(const std::string &path, std::function<void(Bytes &)> fn);
++    std::shared_ptr<View> view(size_t image);  // null: nothing in it changes
++    std::vector<Clash> clashes;
++    std::map<int, std::vector<Note>> notes;  // by mod: what was repaired or left out
++    std::map<int, int> used;                        // by mod: how many things it changes
++
++private:
++    struct Impl;
++    std::unique_ptr<Impl> p;
++};
++
++// the pieces, for other modules and tests
++u32 crc32(const void *p, size_t n);
++bool unpack(const Bytes &in, u64 size, Bytes &out);  // CRILAYLA
++struct ArcRow { std::string name; u32 id, extra; Bytes data; };
++struct Arc { u32 flags = 0, align = 128; std::vector<ArcRow> rows; };
++bool arc_read(const Bytes &in, Arc &out);
++Bytes arc_write(const Arc &a);
++ArcRow *arc_find(Arc &a, const std::string &name);  // capitals do not matter; an unnamed one by its id in hex
++// a file inside an archive (and archives inside that): changed by fn; false if there is none
++bool arc_edit(Bytes &arc, const std::string &inner, const std::function<bool(Bytes &)> &fn);
++bool msg_read(const Bytes &in, std::map<u32, std::u16string> &out);
++Bytes msg_write(const Bytes &like, const std::map<u32, std::u16string> &m);
++std::u16string utf16(const std::string &s);
++std::string utf8(const std::u16string &s);
++std::string lower(std::string s);
++// a model with the textures it says it has: 0 whole, 1 repaired (with another model's light ramps), -1 not usable
++// (what: a sentence about it, for its file name)
++int model_repair(Bytes &m, const Bytes &donor, std::string &what, std::string &number);
++void texture_identity(Bytes &b, size_t at);  // a jIMG's own number from its content
++
++}  // namespace modfs
+diff --git a/runtime/modjson.h b/runtime/modjson.h
+new file mode 100644
+index 0000000..13a65d3
+--- /dev/null
++++ b/runtime/modjson.h
+@@ -0,0 +1,22 @@
++// A small JSON reader for mods' manifests (mods.cpp).
++#pragma once
++#include <string>
++#include <vector>
++
++struct Json {
++    enum Type { NUL, BOOL, NUM, STR, ARR, OBJ } type = NUL;
++    double n = 0;  // (also true: 1)
++    std::string s;
++    std::vector<Json> a;
++    std::vector<std::string> keys;  // (an object: a[i] is what keys[i] is)
++    const Json &operator[](const char *key) const;  // an absent one is NUL
++    explicit operator bool() const { return type != NUL; }
++    std::string str(const std::string &def = "") const { return type == STR ? s : def; }
++};
++inline const Json &Json::operator[](const char *key) const {
++    static const Json none;
++    for (size_t i = 0; i < keys.size() && i < a.size(); i++)
++        if (keys[i] == key) return a[i];
++    return none;
++}
++bool json_parse(const std::string &text, Json &out);  // false: not JSON
+diff --git a/runtime/mods.cpp b/runtime/mods.cpp
+new file mode 100644
+index 0000000..1012b25
+--- /dev/null
++++ b/runtime/mods.cpp
+@@ -0,0 +1,884 @@
++// Mods and profiles (mods.h): the folder, the list, the manifests, what runs this time and what is chosen for the next.
++#include "mods.h"
++#include "settings.h"
++
++#include <algorithm>
++#include <cmath>
++#include <cstdio>
++#include <cstring>
++#include <ctime>
++#include <filesystem>
++#include <fstream>
++#include <map>
++#include <mutex>
++#include <set>
++#include <sstream>
++
++#include <SDL3/SDL_timer.h>
++
++#include "gpu/texpack.h"
++#include "kernel.h"
++#include "lang.h"
++#include "loader.h"
++#include "cloud.h"
++#include "menu.h"
++#include "modchars.h"
++#include "modjson.h"
++#include "originals.h"
++#include "profile.h"
++
++namespace fs = std::filesystem;
++
++// ---- JSON
++namespace {
++struct JsonReader {
++    const std::string &s;
++    size_t i = 0;
++    int depth = 0;
++    void ws() {
++        while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) i++;
++    }
++    bool lit(const char *w) {
++        const size_t n = strlen(w);
++        if (s.compare(i, n, w)) return false;
++        i += n;
++        return true;
++    }
++    bool str(std::string &out) {
++        if (i >= s.size() || s[i] != '"') return false;
++        std::u16string u;
++        for (i++; i < s.size() && s[i] != '"'; i++) {
++            if (s[i] != '\\') {
++                out += s[i];
++                continue;
++            }
++            if (++i >= s.size()) return false;
++            switch (s[i]) {
++            case 'n': out += '\n'; break;
++            case 't': out += '\t'; break;
++            case 'r': case 'b': case 'f': break;
++            case 'u': {
++                u.clear();
++                for (i--; s.compare(i, 2, "\\u") == 0 && i + 6 <= s.size(); i += 6) u += (char16_t)strtoul(s.substr(i + 2, 4).c_str(), nullptr, 16);
++                if (u.empty()) return false;
++                out += modfs::utf8(u);
++                i--;
++                break;
++            }
++            default: out += s[i];
++            }
++        }
++        return i++ < s.size();
++    }
++    bool value(Json &v) {
++        ws();
++        if (i >= s.size() || ++depth > 40) return false;
++        const char c = s[i];
++        bool ok = true;
++        if (c == '"') v.type = Json::STR, ok = str(v.s);
++        else if (c == '{' || c == '[') {
++            const char end = c == '{' ? '}' : ']';
++            v.type = c == '{' ? Json::OBJ : Json::ARR;
++            i++;
++            for (ws(); ok && i < s.size() && s[i] != end; ws()) {
++                Json item;
++                std::string key;
++                if (c == '{') {
++                    ok = str(key);
++                    ws();
++                    ok = ok && i < s.size() && s[i++] == ':';
++                }
++                ok = ok && value(item);
++                if (!ok) break;
++                if (c == '{') v.keys.push_back(std::move(key));
++                v.a.push_back(std::move(item));
++                ws();
++                if (i < s.size() && s[i] == ',') i++;
++                else if (i >= s.size() || s[i] != end) ok = false;
++            }
++            ok = ok && i++ < s.size();
++        } else if (lit("true")) v.type = Json::BOOL, v.n = 1;
++        else if (lit("false")) v.type = Json::BOOL;
++        else if (lit("null")) v.type = Json::NUL;
++        else {
++            char *e = nullptr;
++            v.type = Json::NUM;
++            v.n = strtod(s.c_str() + i, &e);
++            ok = e != s.c_str() + i && std::isfinite(v.n);
++            i = (size_t)(e - s.c_str());
++        }
++        depth--;
++        return ok;
++    }
++};
++}  // namespace
++bool json_parse(const std::string &text, Json &out) {
++    JsonReader r{text};
++    if (!text.compare(0, 3, "\xEF\xBB\xBF")) r.i = 3;
++    if (!r.value(out)) return false;
++    r.ws();
++    return r.i == text.size();
++}
++
++namespace mods {
++namespace {
++
++using modfs::Bytes;
++using modfs::Entry;
++using modfs::lower;
++
++fs::path upath(const std::string &s) { return fs::path(std::u8string(s.begin(), s.end())); }
++std::string ustr(const fs::path &p) {
++    const std::u8string s = p.generic_u8string();
++    return std::string(s.begin(), s.end());
++}
++bool ends(const std::string &s, const char *e) {
++    const size_t n = strlen(e);
++    return s.size() >= n && !s.compare(s.size() - n, n, e);
++}
++std::string leaf(const std::string &p) { return p.substr(p.rfind('/') + 1); }
++std::string trim(const std::string &s) {
++    const size_t a = s.find_first_not_of(" \t\r\n"), b = s.find_last_not_of(" \t\r\n");
++    return a == std::string::npos ? "" : s.substr(a, b - a + 1);
++}
++
++struct Listed { std::string id; bool on; };
++struct Set { std::string name, dir; std::vector<Listed> mods; };  // a profile
++std::vector<Set> sets{{}};       // the first one: Default
++std::string chosen;              // its dir
++std::string held_why;
++std::vector<Mod> mods;           // what the page shows
++std::map<std::string, std::pair<std::string, Mod>> seen;  // by id: (size and time, what was read)
++bool page = false;
++
++// this session
++struct Running { std::string id; std::vector<Entry> files; std::string name; };
++std::vector<Running> live;       // the mods in use, in order
++std::string live_dir;            // the profile's folder
++std::vector<std::string> live_ids;
++std::map<std::string, Mod> report;  // what this start found out, by id
++std::vector<Texture> texture_list;
++std::shared_ptr<modfs::View> views[2];
++std::string image_names[2];
++bool marked = false;             // the mark of an unfinished start is there
++std::string notice;
++std::mutex notice_m;
++
++std::string root() { return kernel::save_root(); }
++std::string mods_dir() { return root() + "/mods"; }
++std::string mark_path() { return root() + "/mods.starting"; }
++Set &now() {
++    for (Set &s : sets)
++        if (s.dir == chosen) return s;
++    return sets[0];
++}
++
++void save_list() {
++    std::ostringstream f;
++    f << "# written by the game (Esc, Mods)\nprofile=" << chosen << "\nheld=" << held_why << "\n";
++    for (const Set &s : sets) {
++        f << "[" << s.dir << "]\nname=" << s.name << "\n";
++        for (const Listed &m : s.mods) f << (m.on ? "on=" : "off=") << m.id << "\n";
++    }
++    std::error_code ec;
++    const fs::path to = upath(root() + "/mods.ini"), tmp = upath(root() + "/mods.ini.tmp");
++    fs::create_directories(to.parent_path(), ec);
++    {
++        std::ofstream o(tmp, std::ios::binary);
++        o << f.str();
++        if (!o.flush()) return;
++    }
++    fs::rename(tmp, to, ec);
++}
++bool safe_dir(const std::string &d) {  // a folder name of ours, not a path
++    return !d.empty() && d.size() < 40 && d.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") == std::string::npos && d != "deleted";
++}
++void load_list() {
++    std::ifstream f(upath(root() + "/mods.ini"), std::ios::binary);
++    sets.assign(1, {});
++    chosen.clear();
++    held_why.clear();
++    Set *at = &sets[0];
++    for (std::string l; std::getline(f, l);) {
++        if (!l.empty() && l.back() == '\r') l.pop_back();
++        if (l.size() > 1 && l[0] == '[' && l.back() == ']') {
++            const std::string d = l.substr(1, l.size() - 2);
++            if (d.empty()) at = &sets[0];
++            else if (safe_dir(d)) sets.push_back({d, d, {}}), at = &sets.back();
++            else at = nullptr;
++            continue;
++        }
++        const size_t e = l.find('=');
++        if (e == std::string::npos || l[0] == '#') continue;
++        const std::string k = l.substr(0, e), v = l.substr(e + 1);
++        if (k == "profile") chosen = v;
++        else if (k == "held") held_why = v;
++        else if (!at) continue;
++        else if (k == "name" && at != &sets[0]) at->name = v;
++        else if (k == "on" || k == "off") at->mods.push_back({v, k == "on"});
++    }
++    // (a profile whose lines were lost is still there with its save)
++    std::error_code ec;
++    for (auto &e : fs::directory_iterator(upath(root() + "/profiles"), ec)) {
++        const std::u8string u = e.path().filename().u8string();
++        const std::string d(u.begin(), u.end());
++        std::error_code e2;
++        if (e.is_directory(e2) && safe_dir(d) && std::none_of(sets.begin(), sets.end(), [&](const Set &s) { return s.dir == d; })) sets.push_back({d, d, {}});
++    }
++    chosen = now().dir;  // (one that is gone: Default)
++}
++
++std::string stamp(const fs::directory_entry &e) {
++    std::error_code ec;
++    const auto t = e.last_write_time(ec).time_since_epoch().count();
++    return std::to_string(e.is_directory(ec) ? 0 : (long long)e.file_size(ec)) + "/" + std::to_string((long long)t);
++}
++// mod.json (the one nearest the top), or what its files' names say
++const Entry *manifest(const std::vector<Entry> &files, Json &j) {
++    const Entry *best = nullptr;
++    for (const Entry &e : files)
++        if (lower(leaf(e.path)) == "mod.json" && (!best || std::count(e.path.begin(), e.path.end(), '/') < std::count(best->path.begin(), best->path.end(), '/'))) best = &e;
++    Bytes b;
++    if (best && best->data->size < (4u << 20) && best->data->all(b) && !json_parse(std::string(b.begin(), b.end()), j)) j = Json{};
++    return best;
++}
++void describe(Mod &m, const std::vector<Entry> &files) {
++    Json j;
++    const Entry *e = manifest(files, j);
++    m.name = trim(j["name"].str(m.name)).substr(0, 200);
++    m.version = trim(j["version"].str()).substr(0, 60);
++    m.author = trim(j["author"].str()).substr(0, 200);
++    m.description = trim(j["description"].str()).substr(0, 2000);
++    if (m.name.empty()) m.name = m.id;
++    for (char &c : m.description)
++        if (c == '\n') c = ' ';
++    if (e && j.type != Json::OBJ) m.why = "Its mod.json cannot be read.";
++}
++bool open_mod(const std::string &id, std::vector<Entry> &files, std::string &why, bool check) {
++    const std::string path = mods_dir() + "/" + id;
++    std::error_code ec;
++    if (fs::is_directory(upath(path), ec)) return modfs::open_folder(path, files, why);
++    if (!fs::exists(upath(path), ec)) return why = "It is no longer in the mods folder.", false;
++    return modfs::open_zip(path, files, why, check);
++}
++
++// the folder's content into the lists: a mod seen for the first time is on in the profile in use, and last
++void scan_folder() {
++    std::map<std::string, fs::directory_entry> there;
++    std::error_code ec;
++    for (fs::directory_iterator it(upath(mods_dir()), ec), end; !ec && it != end; it.increment(ec)) {
++        std::error_code e2;
++        const std::string n = ustr(it->path().filename());
++        if (n.empty() || n[0] == '.' || n.find_first_of("\r\n") != std::string::npos) continue;
++        if (it->is_directory(e2) || ends(lower(n), ".zip")) there.emplace(n, *it);
++    }
++    bool changed = false;
++    std::set<std::string> known;
++    for (const Set &s : sets)
++        for (const Listed &m : s.mods) known.insert(m.id);
++    for (Set &s : sets)
++        for (const auto &[id, e] : there) {
++            (void)e;
++            if (std::any_of(s.mods.begin(), s.mods.end(), [&, &id = id](const Listed &m) { return m.id == id; })) continue;
++            s.mods.push_back({id, &s == &now() && !known.count(id)});
++            changed = true;
++        }
++    mods.clear();
++    for (const Listed &l : now().mods) {
++        const auto f = there.find(l.id);
++        if (f == there.end()) continue;  // (it keeps its place in the list, in case it comes back)
++        const std::string st = stamp(f->second);
++        auto &s = seen[l.id];
++        if (s.first != st) {
++            s.first = st;
++            Mod m;
++            m.id = l.id;
++            m.zip = !f->second.is_directory(ec);
++            m.name = m.zip ? l.id.substr(0, l.id.size() - 4) : l.id;
++            std::vector<Entry> files;
++            if (open_mod(l.id, files, m.why, false)) {
++                describe(m, files);
++                if (files.empty()) m.why = "It is empty.";
++            }
++            s.second = std::move(m);
++        }
++        Mod m = s.second;
++        m.on = l.on;
++        if (const auto r = report.find(l.id); r != report.end()) {
++            if (m.why.empty()) m.why = r->second.why;
++            m.notes = r->second.notes, m.shared = r->second.shared, m.used = r->second.used;
++        }
++        mods.push_back(std::move(m));
++    }
++    if (changed) save_list();
++}
++
++void scan() {
++    try {
++        scan_folder();
++    } catch (const std::exception &e) {  // (a name this system cannot take)
++        LOG("[mods] the folder cannot be read: %s\n", e.what());
++    }
++}
++
++// ---- a change to the program itself (Luma's code.ips): only possible where it is data, since the program here was
++// turned into another one beforehand. The game's constants in the code are part of it too.
++bool code_patch(const Entry &e, std::string &why) {
++    static const char *no = "It changes the 3DS program itself (a code patch). The game here is a different program, so that part cannot work.";
++    Bytes b;
++    if (!ends(lower(e.path), ".ips") || e.data->size > (16u << 20) || !e.data->all(b) || b.size() < 8 || memcmp(b.data(), "PATCH", 5)) return why = no, false;
++    struct Rec { u32 at; Bytes d; };
++    std::vector<Rec> list;
++    const u32 lo = g_game.ro_addr - g_game.text_addr, hi = g_game.data_addr + g_game.data_size - g_game.text_addr;
++    for (size_t p = 5; p + 3 <= b.size() && memcmp(&b[p], "EOF", 3);) {
++        if (p + 5 > b.size()) return why = no, false;
++        Rec r{(u32)b[p] << 16 | (u32)b[p + 1] << 8 | b[p + 2], {}};
++        const u32 n = (u32)b[p + 3] << 8 | b[p + 4];
++        p += 5;
++        if (n) {
++            if (p + n > b.size()) return why = no, false;
++            r.d.assign(b.begin() + p, b.begin() + p + n);
++            p += n;
++        } else {
++            if (p + 3 > b.size()) return why = no, false;
++            r.d.assign((size_t)b[p] << 8 | b[p + 1], b[p + 2]);
++            p += 3;
++        }
++        if (r.at < lo || r.at + r.d.size() > hi) return why = no, false;
++        list.push_back(std::move(r));
++    }
++    if (list.empty()) return why = no, false;
++    for (const Rec &r : list) memcpy(gptr(g_game.text_addr + r.at), r.d.data(), r.d.size());
++    LOG("[mods] a code patch that only changes data was used (%zu places)\n", list.size());
++    return true;
++}
++
++std::vector<std::string> text_lines(const Entry &e) {
++    Bytes b;
++    std::vector<std::string> v;
++    if (e.data->size > (16u << 20) || !e.data->all(b)) return v;
++    std::istringstream in(std::string(b.begin(), b.end()));
++    for (std::string l; std::getline(in, l);) {
++        if (v.empty() && !l.compare(0, 3, "\xEF\xBB\xBF")) l.erase(0, 3);
++        v.push_back(trim(l));
++    }
++    return v;
++}
++std::string unescape(const std::string &s) {
++    std::string o;
++    for (size_t i = 0; i < s.size(); i++)
++        if (s[i] == '\\' && i + 1 < s.size() && (s[i + 1] == 'n' || s[i + 1] == '\\')) o += s[++i] == 'n' ? '\n' : '\\';
++        else o += s[i];
++    return o;
++}
++void read_texts(int n, const Entry &e, const std::string &lang, modfs::Layer &layer) {
++    // (the game's files: English, Spanish and French ones; another language's come in place of those, all three the same)
++    const std::string now = profile::language_romfs_suffix();
++    std::vector<std::string> files;
++    if (lang == "de" || lang == "it") {
++        if (now.find(lang) == std::string::npos) return;
++        files = {"message/msg_en.jmsg", "message/msg_es.jmsg", "message/msg_fr.jmsg"};
++    } else {
++        if (!now.empty()) return;
++        files = {"message/msg_" + (lang.empty() ? "en" : lang) + ".jmsg"};
++    }
++    for (const std::string &l : text_lines(e)) {
++        if (l.empty() || l[0] == '#') continue;
++        const size_t a = l.find("=>"), q = l.find('=');
++        if (l.size() > 2 && l[0] == '0' && (l[1] == 'x' || l[1] == 'X') && q != std::string::npos && q != a) {
++            for (const std::string &f : files) layer.put_text(n, f, (u32)strtoul(l.c_str() + 2, nullptr, 16), unescape(trim(l.substr(q + 1))));
++        } else if (a != std::string::npos) {
++            for (const std::string &f : files) layer.put_text(n, f, unescape(trim(l.substr(0, a))), unescape(trim(l.substr(a + 2))));
++        } else layer.notes[n].push_back({"%s: this line has no \"=>\": %s", leaf(e.path), l.substr(0, 60)});
++    }
++}
++// Packages whose "items" say what each file is for: files, pictures and models that take the place of one of the game's.
++// What adds to the game's tables is modchars.h's.
++void read_items(int n, const Json &j, const std::string &base, const std::vector<Entry> &files, modfs::Layer &layer, std::set<std::string> &own) {
++    bool more = false;
++    for (const Json &it : j["items"].a) {
++        if (const std::string t = it["type"].str(); t == "feature" || (modchars::knows(t) && !(t == "part" && it["place"].str() == "replace"))) continue;  // (modchars.h)
++        const std::string type = it["type"].str(), want = lower(base + it["file"].str());
++        const Entry *e = nullptr;
++        for (const Entry &x : files)
++            if (lower(x.path) == want) e = &x;
++        if (it["file"]) own.insert(want);
++        if (type == "texture") {
++            own.erase(want);  // (found by its name, as in any mod)
++            continue;
++        }
++        modfs::Place at;
++        if (type == "file") {
++            const std::string to = it["path"].str();
++            if (!e || to.empty()) layer.notes[n].push_back({"%s is named in its mod.json but is not there.", it["file"].str(), ""});
++            else if (!layer.place(to, at) || (at.added && it["place"].str() != "new")) layer.notes[n].push_back({"%s is not a file of this game: not used.", leaf(to), ""});
++            else layer.put(n, at, e->data);
++        } else if (type == "part" && e && it["place"].str() == "replace" && layer.place(it["replace"].str() + ".jmdl", at) && !at.added) {
++            layer.put(n, at, e->data);
++        } else {
++            more = true;
++        }
++    }
++    if (more) layer.notes[n].push_back({"Something it adds to the game is of a kind that is not used here.", "", ""});
++}
++
++// all of a mod's files, each where it belongs
++void sort_files(int n, const Running &m, modfs::Layer &layer) {
++    static const std::set<std::string> papers = {".txt", ".md", ".url", ".pdf", ".html", ".htm", ".jpg", ".jpeg", ".gif", ".doc", ".docx", ".rtf", ".webp", ".ini", ".lnk", ".json", ".png", ".mp4", ".psd", ".blend"};
++    Json j;
++    const Entry *man = manifest(m.files, j);
++    std::set<std::string> own;  // files that "items" speak of
++    if (j["items"].type == Json::ARR) {
++        const std::string base = man ? man->path.substr(0, man->path.size() - leaf(man->path).size()) : "";
++        read_items(n, j, base, m.files, layer, own);
++    }
++    modchars::collect(n, m.id, j, man ? man->path.substr(0, man->path.size() - leaf(man->path).size()) : "", m.files, own);
++    std::vector<std::string> lost;
++    bool said_code = false;
++    char mine[20];
++    snprintf(mine, sizeof mine, "%016llx", (unsigned long long)g_game.program_id);
++    bool flip = true;
++    for (const Entry &e : m.files)
++        if (Bytes b; lower(leaf(e.path)) == "pack.json" && e.data->size < (32u << 20) && e.data->all(b)) {
++            Json p;
++            if (json_parse(std::string(b.begin(), b.end()), p) && p["options"]["flip_png_files"].type == Json::BOOL) flip = p["options"]["flip_png_files"].n != 0;
++        }
++    for (const Entry &e : m.files) {
++        const std::string l = lower(e.path), name = leaf(l);
++        const std::string ext = name.rfind('.') == std::string::npos ? "" : name.substr(name.rfind('.'));
++        if (own.count(l) || name == "mod.json" || name == "pack.json") continue;
++        if (!name.compare(0, 5, "tex1_") && (ext == ".png" || ext == ".dds")) {
++            static std::map<std::string, int> whose;  // (by all but the ending)
++            const auto [w, first] = whose.try_emplace(name.substr(0, name.rfind('.')), n);
++            if (!first && w->second != n) layer.clashes.push_back({name, n, w->second}), w->second = n;
++            texture_list.push_back({name, "mod:" + std::to_string(n) + "/" + e.path, flip});
++            layer.used[n]++;
++            continue;
++        }
++        if (name == "text.txt" || (name.size() == 11 && !name.compare(0, 5, "text_") && ext == ".txt")) {
++            read_texts(n, e, name == "text.txt" ? "" : name.substr(5, 2), layer);
++            continue;
++        }
++        if (ext == ".ips" || ext == ".bps" || ext == ".3gx" || name == "code.bin" || name == "exheader.bin" || l.find("exefs/") != std::string::npos) {
++            std::string why;
++            if (code_patch(e, why)) layer.used[n]++;
++            else if (!said_code) said_code = true, layer.notes[n].push_back({why, "", ""});
++            continue;
++        }
++        // a 3DS mod's folder: what is under "romfs"
++        size_t at = l.compare(0, 6, "romfs/") ? l.rfind("/romfs/") : 0;
++        std::string rest = at == std::string::npos ? "" : e.path.substr(at + (at ? 7 : 6));
++        if (at != std::string::npos && at > 16) {
++            const std::string t = l.substr(l.rfind('/', at - 1) == std::string::npos ? 0 : l.rfind('/', at - 1) + 1, 16);
++            if (t.size() == 16 && t.find_first_not_of("0123456789abcdef") == std::string::npos && t.substr(8) != std::string(mine).substr(8) && lost.empty() && !own.count("#id"))
++                own.insert("#id"), layer.notes[n].push_back({"It was made for another version of the game: some of it may not fit.", "", ""});
++        }
++        if (rest.empty() && ext == ".cpk") rest = leaf(e.path);
++        if (!rest.empty() && layer.romfs_file("/" + rest)) {
++            modfs::Note note;
++            if (!layer.put_romfs(n, "/" + rest, e.data, note)) layer.notes[n].push_back(note);
++            continue;
++        }
++        modfs::Place p;
++        if (ext == ".png" || papers.count(ext)) continue;  // (a readme, a preview)
++        if (layer.place(rest.empty() ? e.path : rest, p)) layer.put(n, p, e.data);
++        else lost.push_back(leaf(e.path));
++    }
++    if (!lost.empty()) {
++        std::string s = lost[0];
++        for (size_t i = 1; i < lost.size() && i < 4; i++) s += ", " + lost[i];
++        if (lost.size() > 4) layer.notes[n].push_back({"Not files of this game: %s and %s more.", s, std::to_string(lost.size() - 4)});
++        else layer.notes[n].push_back({"Not files of this game: %s.", s, ""});
++    }
++}
++
++void start(bool with_mods = false) {
++    const u64 t0 = SDL_GetTicksNS();
++    std::vector<std::string> images = {g_game.dir + "/romfs.bin"};
++    const std::string sfx = profile::language_romfs_suffix();
++    std::string up = sfx.empty() ? "" : g_game.dir + "/romfs_update_" + sfx + ".bin";
++    std::error_code ec;
++    if (up.empty() || !fs::exists(upath(up), ec)) up = g_game.dir + "/romfs_update.bin";
++    if (fs::exists(upath(up), ec)) images.push_back(up);
++    static modfs::Layer *layer;  // (kept: what it made is read from as long as the game runs)
++    layer = new modfs::Layer(images);
++    for (const Listed &l : now().mods) {
++        if (!l.on || !with_mods) continue;
++        Mod &rep = report[l.id];
++        rep.id = l.id;
++        rep.used = 0;
++        Running r{l.id, {}, l.id};
++        if (!open_mod(l.id, r.files, rep.why, true)) {
++            LOG("[mods] %s is left out: %s\n", l.id.c_str(), rep.why.c_str());
++            continue;
++        }
++        describe(rep, r.files);
++        r.name = rep.name;
++        rep.why.clear();
++        Json j;
++        if (manifest(r.files, j) && j.type != Json::OBJ) {
++            rep.why = "Its mod.json cannot be read.";
++            LOG("[mods] %s is left out: %s\n", l.id.c_str(), rep.why.c_str());
++            continue;
++        }
++        live.push_back(std::move(r));
++    }
++    for (size_t i = 0; i < live.size(); i++) sort_files((int)i, live[i], *layer);
++    modchars::apply(*layer);
++    layer->build();
++    if (originals::wanted()) originals::lay(*layer);
++    for (size_t i = 0; i < images.size() && i < 2; i++) image_names[i] = images[i], views[i] = layer->view(i);
++    for (size_t i = 0; i < live.size(); i++) {
++        Mod &r = report[live[i].id];
++        r.notes = layer->notes[(int)i];
++        r.used = layer->used[(int)i];
++        if (!r.used && r.notes.empty()) r.notes.push_back({"Nothing in it is of use to this game.", "", ""});
++        LOG("[mods] %s: %d changes\n", live[i].id.c_str(), r.used);
++        for (const modfs::Note &s : r.notes) {
++            char b[600];
++#pragma GCC diagnostic push
++#pragma GCC diagnostic ignored "-Wformat-nonliteral"
++            snprintf(b, sizeof b, s.text.c_str(), s.a.c_str(), s.b.c_str());
++#pragma GCC diagnostic pop
++            LOG("[mods]   %s\n", b);
++        }
++    }
++    for (const auto &c : layer->clashes) {
++        LOG("[mods] %s: %s is used, not %s\n", c.what.c_str(), live[c.winner].name.c_str(), live[c.loser].name.c_str());
++        report[live[c.winner].id].shared.push_back({c.what, live[c.winner].name});
++        report[live[c.loser].id].shared.push_back({c.what, live[c.winner].name});
++    }
++    if (const char *d = getenv("RECOMP_MODS_DUMP"))  // (tests: <folder>, gets the images as the game sees them)
++        for (int i = 0; i < 2; i++) {
++            if (!views[i]) continue;
++            std::ofstream f(upath(std::string(d) + "/" + leaf(image_names[i])), std::ios::binary);
++            Bytes b(1 << 20);
++            for (u64 at = 0; at < views[i]->size; at += b.size()) f.write((const char *)b.data(), views[i]->read(at, b.data(), b.size()));
++        }
++    LOG("[mods] %zu mods, the game's files ready in %.0f ms\n", live.size(), (double)(SDL_GetTicksNS() - t0) / 1e6);
++}
++
++void write_mark() {
++    std::ofstream f(upath(mark_path()));
++    f << "The game writes this while it starts with mods, and removes it once that went well.\n";
++    marked = true;
++}
++void remove_mark() {
++    if (!marked) return;
++    std::error_code ec;
++    fs::remove(upath(mark_path()), ec);
++    marked = false;
++}
++
++}  // namespace
++
++void init() {
++    load_list();
++    live_dir = now().dir;
++    if (!live_dir.empty()) {
++        std::error_code ec;
++        fs::create_directories(upath(data_root()), ec);
++        LOG("[mods] profile \"%s\" (%s)\n", now().name.c_str(), live_dir.c_str());
++    }
++}
++
++// (without a mod in use: what the game's own profile lays over its files)
++static void start_plain() {
++    if (!originals::wanted()) return;
++    try {
++        start();
++    } catch (const std::exception &e) {
++        LOG("[originals] left out: %s\n", e.what());
++        views[0] = views[1] = nullptr;
++    }
++}
++
++void load() {
++    std::error_code ec;
++    const char *e = getenv("RECOMP_MODS");
++    if ((e && !atoi(e)) || !fs::is_directory(upath(mods_dir()), ec)) return start_plain();
++    try {
++        scan();
++        const bool any = std::any_of(now().mods.begin(), now().mods.end(), [&](const Listed &m) { return m.on && std::any_of(mods.begin(), mods.end(), [&](const Mod &x) { return x.id == m.id; }); });
++        if (any && fs::exists(upath(mark_path()), ec)) {
++            fs::remove(upath(mark_path()), ec);
++            held_why = "The game stopped while it was starting with mods, so the mods are left out for now.";
++            save_list();
++        }
++        if (!held_why.empty()) {
++            LOG("[mods] %s\n", held_why.c_str());
++            notice = held_why;
++            return start_plain();
++        }
++        if (!any) return start_plain();
++        write_mark();
++        start(true);
++        for (const Listed &m : now().mods)
++            if (m.on) live_ids.push_back(m.id);
++        if (!texture_list.empty()) texpack::set_enabled(texpack::enabled());  // (looked for before the mods were known)
++        size_t bad = 0;
++        for (const auto &r : report) bad += !r.second.why.empty();
++        if (bad) notice = bad == 1 ? "A mod could not be used: see Esc, Mods." : "Some mods could not be used: see Esc, Mods.";
++        scan();
++    } catch (const std::exception &e) {  // (nothing a mod does may keep the game from starting)
++        LOG("[mods] left out: %s\n", e.what());
++        views[0] = views[1] = nullptr;
++        texture_list.clear();
++        notice = held_why = "The mods could not be read, so they are left out for now.";
++    }
++}
++
++void configure() { page = true; }
++bool configured() { return page; }
++
++void tick() {
++    static u32 frames = 0;
++    std::string now;
++    if (std::lock_guard<std::mutex> l(notice_m); !notice.empty() && ++frames > 90) now.swap(notice);
++    if (!now.empty()) menu::notice(lang::tr(now), 7000);
++    // (loading a save is part of it: that is when many of the game's files are read for the first time)
++    if (marked && SDL_GetTicks() > 150000) remove_mark();
++}
++void say(const char *text) {  // (the game's thread)
++    std::lock_guard<std::mutex> l(notice_m);
++    notice = text;
++}
++void closing() { remove_mark(); }
++
++std::shared_ptr<modfs::View> romfs(const std::string &image) {
++    for (int i = 0; i < 2; i++)
++        if (views[i] && image_names[i] == image) return views[i];
++    return nullptr;
++}
++std::string data_root() { return live_dir.empty() ? root() : root() + "/profiles/" + live_dir; }
++bool own_save() { return !live_dir.empty(); }
++std::vector<Texture> textures() { return texture_list; }
++u64 models_stamp() {
++    u64 h = 0;
++    for (const Running &r : live)
++        for (const Entry &e : r.files) {
++            const std::string p = modfs::lower(e.path);
++            if (p.find("chara") == std::string::npos && p.find(".jmdl") == std::string::npos && p.find("root.jarc") == std::string::npos) continue;
++            if (!h) h = 0xcbf29ce484222325ull;
++            for (char ch : p + ":" + std::to_string(e.data ? e.data->size : 0)) h = (h ^ (u8)ch) * 0x100000001b3ull;
++        }
++    return h;
++}
++bool brings(const std::string &name) {
++    for (const Running &r : live)
++        for (const Entry &e : r.files)
++            if (leaf(modfs::lower(e.path)) == name) return true;
++    return false;
++}
++
++bool read(const std::string &path, std::vector<u8> &out) {
++    const size_t s = path.find('/');
++    if (path.compare(0, 4, "mod:") || s == std::string::npos) return false;
++    const size_t n = strtoul(path.c_str() + 4, nullptr, 10);
++    const std::string rel = lower(path.substr(s + 1));
++    if (n >= live.size()) return false;
++    for (const Entry &e : live[n].files)
++        if (lower(e.path) == rel) return e.data->all(out);
++    return false;
++}
++
++// ---- the page
++const std::vector<Mod> &list() { return mods; }
++void refresh() { scan(); }
++static Listed *listed(const std::string &id) {
++    for (Listed &m : now().mods)
++        if (m.id == id) return &m;
++    return nullptr;
++}
++bool set_on(const std::string &id, bool on, std::string &why) {
++    Listed *m = listed(id);
++    if (!m) return false;
++    if (on) {  // (a damaged one is known now, not at the next start)
++        std::vector<Entry> files;
++        bool good = false;
++        try {
++            good = open_mod(id, files, why, true);
++        } catch (const std::bad_alloc &) {
++            why = "It is too large.";
++        }
++        if (!good) {
++            seen[id].second.why = why;
++            scan();
++            return false;
++        }
++    }
++    m->on = on;
++    held_why.clear();
++    save_list();
++    scan();
++    return true;
++}
++void set_all(bool on) {
++    for (Listed &m : now().mods) m.on = on;
++    held_why.clear();
++    save_list();
++    scan();
++}
++bool move(const std::string &id, int dir) {
++    // (past those that are in the list but not in the folder)
++    std::vector<Listed> &v = now().mods;
++    size_t a = 0;
++    while (a < mods.size() && mods[a].id != id) a++;
++    const size_t b = a + (size_t)dir;
++    if (a >= mods.size() || b >= mods.size()) return false;
++    const auto at = [&](const std::string &x) { return std::find_if(v.begin(), v.end(), [&](const Listed &m) { return m.id == x; }); };
++    const auto p = at(mods[a].id), q = at(mods[b].id);
++    if (p == v.end() || q == v.end()) return false;
++    std::iter_swap(p, q);
++    held_why.clear();
++    save_list();
++    scan();
++    return true;
++}
++bool pending() {
++    if (chosen != live_dir) return true;
++    if (!held_why.empty()) return false;
++    std::vector<std::string> v;
++    for (const Listed &m : now().mods)
++        if (m.on && std::any_of(mods.begin(), mods.end(), [&](const Mod &x) { return x.id == m.id; })) v.push_back(m.id);
++    std::vector<std::string> l;
++    for (const std::string &id : live_ids)
++        if (std::any_of(mods.begin(), mods.end(), [&](const Mod &x) { return x.id == id; })) l.push_back(id);
++    return v != l;
++}
++const std::string &held() { return held_why; }
++void release() {
++    held_why.clear();
++    save_list();
++}
++std::string folder() {
++    std::error_code ec;
++    fs::create_directories(upath(mods_dir()), ec);
++    return mods_dir();
++}
++
++const std::vector<Profile> &profiles() {
++    static std::vector<Profile> v;
++    v.clear();
++    for (const Set &s : sets) v.push_back({s.name, s.dir});
++    return v;
++}
++int current() { return (int)(&now() - &sets[0]); }
++int running() {
++    for (size_t i = 0; i < sets.size(); i++)
++        if (sets[i].dir == live_dir) return (int)i;
++    return 0;
++}
++void choose(int i) {
++    if (i < 0 || i >= (int)sets.size()) return;
++    chosen = sets[i].dir;
++    held_why.clear();
++    save_list();
++    scan();
++}
++static std::string clean_name(const std::string &s) {
++    std::string o;
++    for (const char c : s) o += (unsigned char)c < 0x20 ? ' ' : c;
++    o = trim(o);
++    size_t n = std::min<size_t>(o.size(), 60);
++    while (n && n < o.size() && ((unsigned char)o[n] & 0xC0) == 0x80) n--;
++    return o.substr(0, n);
++}
++bool create(const std::string &name, bool copy_save, std::string &why) {
++    Set s;
++    s.name = clean_name(name);
++    std::string base;
++    for (const char c : lower(s.name))
++        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) base += c;
++    base = base.substr(0, 24);
++    if (base.empty() || base == "deleted") base = "profile";
++    std::error_code ec;
++    for (int n = 1;; n++) {
++        s.dir = n == 1 ? base : base + "-" + std::to_string(n);
++        if (std::none_of(sets.begin(), sets.end(), [&](const Set &x) { return x.dir == s.dir; }) && !fs::exists(upath(root() + "/profiles/" + s.dir), ec)) break;
++    }
++    if (s.name.empty()) s.name = s.dir;
++    const fs::path to = upath(root() + "/profiles/" + s.dir);
++    fs::create_directories(to, ec);
++    if (ec) return why = "The profile's folder could not be made.", false;
++    if (copy_save) {
++        if (!save_settled()) {
++            fs::remove(to, ec);
++            return why = "The game is saving: try again in a moment", false;
++        }
++        save_lock();
++        for (const char *part : {"savedata", "savedata.format", "extdata"}) {
++            const fs::path from = upath(data_root()) / part;
++            std::error_code e2;
++            if (fs::exists(from, e2)) fs::copy(from, to / part, fs::copy_options::recursive, ec);
++            if (ec) break;
++        }
++        save_unlock();
++        if (ec) {
++            std::error_code e2;
++            fs::remove_all(to, e2);
++            return why = "The save could not be copied.", false;
++        }
++    }
++    s.mods = now().mods;
++    sets.push_back(std::move(s));
++    save_list();
++    return true;
++}
++bool rename(int i, const std::string &name) {
++    const std::string n = clean_name(name);
++    if (i <= 0 || i >= (int)sets.size() || n.empty()) return false;
++    sets[i].name = n;
++    save_list();
++    return true;
++}
++bool remove(int i) {
++    if (i <= 0 || i >= (int)sets.size() || sets[i].dir == live_dir) return false;
++    const fs::path from = upath(root() + "/profiles/" + sets[i].dir), to = upath(root() + "/profiles/deleted");
++    std::error_code ec;
++    if (fs::exists(from, ec)) {
++        char t[32];
++        const time_t n = time(nullptr);
++        strftime(t, sizeof t, "%Y-%m-%d %H.%M.%S ", localtime(&n));
++        fs::create_directories(to, ec);
++        fs::rename(from, to / (std::string(t) + sets[i].dir), ec);
++        if (ec) return false;
++    }
++    if (chosen == sets[i].dir) chosen = live_dir;
++    sets.erase(sets.begin() + i);
++    save_list();
++    scan();
++    return true;
++}
++
++static bool write_texts_now(std::string &path) {
++    std::vector<std::string> images = {g_game.dir + "/romfs.bin", g_game.dir + "/romfs_update.bin"};
++    if (const std::string s = profile::language_romfs_suffix(); !s.empty()) images.back() = g_game.dir + "/romfs_update_" + s + ".bin";
++    modfs::Layer l(images);
++    Bytes b;
++    std::map<u32, std::u16string> m;
++    if (!l.game_file("pac/system.jarc", b) || !modfs::arc_edit(b, "message/msg_en.jmsg", [&](Bytes &x) { return modfs::msg_read(x, m), false; })) {
++        if (m.empty()) return false;
++    }
++    path = root() + "/game texts.txt";
++    std::ofstream f(upath(path), std::ios::binary);
++    f << "\xEF\xBB\xBF# The game's texts. In a mod, a file text.txt with lines like these changes them.\n";
++    for (const auto &[id, s] : m) {
++        std::string t = modfs::utf8(s), o;
++        for (const char c : t) o += c == '\n' ? std::string("\\n") : c == '\\' ? "\\\\" : std::string(1, c);
++        if (o.empty()) continue;
++        char k[16];
++        snprintf(k, sizeof k, "0x%08x", id);
++        f << k << " = " << o << "\n";
++    }
++    return (bool)f.flush();
++}
++bool write_texts(std::string &path) {
++    try {
++        return write_texts_now(path);
++    } catch (const std::bad_alloc &) {
++        return false;
++    }
++}
++
++}  // namespace mods
+diff --git a/runtime/mods.h b/runtime/mods.h
+new file mode 100644
+index 0000000..4d33ec5
+--- /dev/null
++++ b/runtime/mods.h
+@@ -0,0 +1,75 @@
++// Mods: what players put into the "mods" folder of the game's data folder, a folder or a .zip each. While the game reads
++// its files, the mods' files take the place of its own (modfiles.h); the player's game files are never changed.
++//
++// A mod holds, in any mix:
++//   - files of the game, under the game's own paths ("chara/hair_213a/hair_213a.jtex") or just their names; a folder
++//     named as an archive ("pac/root.jarc/...") holds files inside that archive
++//   - a mod made for the 3DS (Luma's LayeredFS): "luma/titles/<id>/romfs/..." or "romfs/...", used as it is
++//   - pictures as texture packs have them (tex1_<w>x<h>_<hash>_<format>.png or .dds, with an optional pack.json)
++//   - text.txt (and text_fr.txt, text_de.txt, text_it.txt, text_es.txt): "0x<id> = New text" or "Old text => New text"
++//   - mod.json: {"name", "version", "author", "description"}, all optional
++// The list has an order: of two mods that change the same thing, the lower one's change is used.
++//
++// A profile is a set of mods with a save of its own. The first one, Default, is the save the game always had, where it
++// always was. A game that stops during its first minutes with mods on starts without them the next time.
++#pragma once
++#include <memory>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "modfiles.h"
++#include "rt.h"
++
++namespace mods {
++
++void init();        // once the game is loaded: the profile in use (its save is read before anything else)
++void load();        // with the game's profile and its language known, before the first file is read: the mods
++void configure();   // the profile's "extra mods" line: the menu has the page
++bool configured();
++void tick();        // each host frame: notices, and when the start counts as good
++void say(const char *text);  // a notice (an English sentence lang.cpp knows)
++void closing();     // the game is left or started again by the player
++
++// the game's RomFS images: null while no mod changes them
++std::shared_ptr<modfs::View> romfs(const std::string &image);
++// where this session's save, backups and quick saves are (the save folder itself for the Default profile)
++std::string data_root();
++bool own_save();    // a profile with its own save is in use (cloud saves keep to the Default one's)
++
++struct Texture { std::string name, path; bool flip; };  // name: "tex1_..." ; path: for read()
++std::vector<Texture> textures();
++u64 models_stamp();                  // tells sets of mods that change the characters' models apart (0: none does)
++bool brings(const std::string &leaf);  // a mod in use has a file of this name (small letters)
++bool read(const std::string &path, std::vector<u8> &out);  // "mod:<n>/<path in it>"
++
++// ---- the menu's page
++struct Mod {
++    std::string id, name, version, author, description;
++    bool on = false, zip = false;
++    std::string why;                 // why it cannot be used
++    std::vector<modfs::Note> notes;  // from this start: repaired, left out
++    std::vector<std::pair<std::string, std::string>> shared;  // (what, the mod whose version is used)
++    int used = -1;                   // how many things it changed at this start (-1: it was not on)
++};
++const std::vector<Mod> &list();      // in the chosen profile's order
++void refresh();                      // looks at the folder again
++bool set_on(const std::string &id, bool on, std::string &why);
++bool move(const std::string &id, int dir);
++void set_all(bool on);
++bool pending();                      // what is chosen differs from what runs
++const std::string &held();           // mods are left out: why ("" not)
++void release();                      // ...and are used again from the next start
++std::string folder();                // the mods folder (made if there is none)
++
++struct Profile { std::string name, dir; };  // the first one: Default (dir "")
++const std::vector<Profile> &profiles();
++int current();                       // the chosen one (used from the next start if pending)
++int running();
++void choose(int i);
++bool create(const std::string &name, bool copy_save, std::string &why);
++bool rename(int i, const std::string &name);
++bool remove(int i);                  // its save goes into profiles/deleted
++bool write_texts(std::string &path);  // all texts of the game in one file, for people who make mods
++
++}  // namespace mods

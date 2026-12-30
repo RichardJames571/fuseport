@@ -6,17 +6,17 @@
   "inputs": [
     {
       "id": "game",
-      "label": "Your dump of Dragon Ball Fusions, USA release (.3ds or .cci), decrypted (or encrypted, with your own boot9.bin under Add-ons).",
+      "label": "Your dump of Dragon Ball Fusions, US or European release (.3ds or .cci), decrypted (or encrypted, with your own boot9.bin under Add-ons).",
       "formats": [{ "type": "file", "extensions": ["3ds", "cci", "cia"] }],
-      "check": { "ids": ["00040000001AA900"] }
+      "check": { "ids": ["00040000001AA900", "00040000001AAA00"] }
     },
     {
       "id": "update",
-      "label": "Its 2.2.0 update (.cia). Skip it if your game file already has the update in it.",
+      "label": "Its 2.2.0 update (.cia), from the same release. Skip it if your game file already has the update in it.",
       "role": "update",
       "optional": true,
       "formats": [{ "type": "file", "extensions": ["cia"] }],
-      "check": { "ids": ["0004000E001AA900"] }
+      "check": { "ids": ["0004000E001AA900", "0004000E001AAA00"] }
     },
     {
       "id": "textures",
@@ -28,12 +28,20 @@
     },
     {
       "id": "languages",
-      "label": "French, German, Italian and Spanish: the European 2.2.0 update (.cia)",
-      "help": "Only the European release's update, from your own dump, not the European game. Choose the language in the game's settings (Esc, Language).",
+      "label": "French, German, Italian and Spanish for a US game: the European 2.2.0 update (.cia)",
+      "help": "Not needed with a European game, which has them all. Only the European release's update, from your own dump, not the European game. Choose the language in the game's settings (Esc, Language).",
       "role": "update",
       "optional": true,
       "formats": [{ "type": "file", "extensions": ["cia"] }],
       "check": { "ids": ["0004000E001AAA00"] }
+    },
+    {
+      "id": "japanese",
+      "label": "The original signs and sword sounds: your Japanese copy of the game (.3ds, .cci or .cia)",
+      "help": "The US release changed some of Satan City's signs and the sounds of three sword attacks. Only those few files are taken from the Japanese game; the language stays yours. Its update is not needed.",
+      "role": "other",
+      "optional": true,
+      "formats": [{ "type": "file", "extensions": ["3ds", "cci", "cia"] }]
     },
     {
       "id": "save",
@@ -58,6 +66,14 @@
       "role": "key",
       "optional": true,
       "formats": [{ "type": "file", "extensions": ["txt"] }]
+    },
+    {
+      "id": "seeddb",
+      "label": "Your seeddb.bin",
+      "help": "Only for an encrypted digital copy that needs its seed (setup says so). GodMode9 makes it: Build support files, then gm9/out/seeddb.bin on the SD card.",
+      "role": "key",
+      "optional": true,
+      "formats": [{ "type": "file", "extensions": ["bin"] }]
     }
   ],
   "start": {
@@ -71,29 +87,36 @@
       "FUSEPORT_UPDATE": "{input:update}",
       "FUSEPORT_TEXTURES": "{input:textures}",
       "FUSEPORT_LANGUAGES": "{input:languages}",
+      "FUSEPORT_JAPANESE": "{input:japanese}",
       "FUSEPORT_SAVE": "{input:save}",
       "FUSEPORT_BOOT9": "{input:boot9}",
-      "FUSEPORT_AESKEYS": "{input:aeskeys}"
+      "FUSEPORT_AESKEYS": "{input:aeskeys}",
+      "FUSEPORT_SEEDDB": "{input:seeddb}"
     },
     "done": ["{install}/fuseport/build/built.json"],
     "keeps_copy": true
   },
   "saves": [
     "{install}/fuseport/save/00040000001aa900/savedata",
-    "{install}/fuseport/save/00040000001aa900/savedata.format"
+    "{install}/fuseport/save/00040000001aa900/savedata.format",
+    "{install}/fuseport/save/00040000001aaa00/savedata",
+    "{install}/fuseport/save/00040000001aaa00/savedata.format"
   ],
   "config": [
     {
       "id": "main",
       "format": "ini",
-      "file": [{ "path": "{install}/fuseport/save/00040000001aa900/settings.ini" }],
+      "file": [
+        { "path": "{install}/fuseport/save/00040000001aaa00/settings.ini", "if": "{install}/fuseport/games/dof/european.txt" },
+        { "path": "{install}/fuseport/save/00040000001aa900/settings.ini" }
+      ],
       "new": { "fps60": "1", "outlines": "0" }
     }
   ],
   "settings": [
     {
       "id": "fps60", "label": "60 fps",
-      "help": "Runs the game at 60 frames a second instead of 30. Experimental.",
+      "help": "Runs the game at 60 frames a second instead of 30. Some animations may run at the wrong speed.",
       "choices": [
         { "label": "On", "set": { "fps60": "1" } },
         { "label": "Off", "set": { "fps60": "0" } }
@@ -108,12 +131,51 @@
         { "label": "On", "set": { "outlines": "1" } }
       ],
       "defaults": { "outlines": "0" }
+    },
+    {
+      "id": "home_network", "label": "Play on the home network",
+      "help": "Finds other players on the network this PC is in, in the game's Local Multiplayer. Your player card, team and match stay in that network, where others can read them.",
+      "group": "Playing together",
+      "choices": [
+        { "label": "Ask in the game", "set": { "home_network": "0" } },
+        { "label": "On", "set": { "home_network": "1" } },
+        { "label": "Off", "set": { "home_network": "2" } }
+      ],
+      "defaults": { "home_network": "0" }
+    },
+    {
+      "id": "online", "label": "Play over the internet",
+      "help": "Your player card, team and match go through a relay server. Other players never see your internet address.",
+      "group": "Playing together",
+      "choices": [
+        { "label": "Ask in the game", "set": { "online": "0" } },
+        { "label": "On", "set": { "online": "1" } },
+        { "label": "Off", "set": { "online": "2" } }
+      ],
+      "defaults": { "online": "0" }
+    },
+    {
+      "id": "pass_online", "label": "StreetPass over the internet",
+      "help": "The player card and team you registered for StreetPass wait on a relay server for others to meet.",
+      "group": "Playing together",
+      "choices": [
+        { "label": "Ask in the game", "set": { "pass_online": "0" } },
+        { "label": "On", "set": { "pass_online": "1" } },
+        { "label": "Off", "set": { "pass_online": "2" } }
+      ],
+      "defaults": { "pass_online": "0" }
     }
   ],
   "folders": {
     "game": [{ "path": "{install}/fuseport" }],
-    "saves": [{ "path": "{install}/fuseport/save/00040000001aa900" }],
-    "logs": [{ "path": "{install}/fuseport/save/00040000001aa900" }]
+    "saves": [
+      { "path": "{install}/fuseport/save/00040000001aaa00", "if": "{install}/fuseport/games/dof/european.txt" },
+      { "path": "{install}/fuseport/save/00040000001aa900" }
+    ],
+    "logs": [
+      { "path": "{install}/fuseport/save/00040000001aaa00", "if": "{install}/fuseport/games/dof/european.txt" },
+      { "path": "{install}/fuseport/save/00040000001aa900" }
+    ]
   },
   "actions": [
     { "id": "saves", "label": "Saves", "help": "Your save, settings and the game's log.", "open": "saves" }

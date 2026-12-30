@@ -509,7 +509,7 @@ std::string pick_file(SDL_Window *owner, Pick what, const std::string &initial) 
     const char *name = "";  // (for builder.log)
     switch (what) {
     case Pick::Game:
-        title = L"Dragon Ball Fusions (USA), decrypted .3ds / .cci";
+        title = L"Dragon Ball Fusions (USA or Europe), decrypted .3ds / .cci";
         name = "game";
         filter = L"3DS game (*.3ds;*.cci;*.cia)\0*.3ds;*.cci;*.cia\0All files\0*.*\0";
         break;
@@ -530,10 +530,16 @@ std::string pick_file(SDL_Window *owner, Pick what, const std::string &initial) 
         filter = L"3DS update (*.cia)\0*.cia\0All files\0*.*\0";
         name = "eu update";
         break;
+    case Pick::JpGame:
+        // (the original signs and sounds: the Japanese game, builder.py --add-japanese)
+        title = L"Dragon Ball Fusions (Japan), .3ds / .cci / .cia";
+        filter = L"3DS game (*.3ds;*.cci;*.cia)\0*.3ds;*.cci;*.cia\0All files\0*.*\0";
+        name = "japanese game";
+        break;
     case Pick::Key:
-        // (an encrypted dump: the player's own console's boot9.bin or aes_keys.txt; builder.py checks which it is)
-        title = L"Your own 3DS's boot9.bin (or aes_keys.txt for the update)";
-        filter = L"3DS key file (boot9.bin;aes_keys.txt)\0boot9.bin;aes_keys.txt;*.bin;*.txt\0All files\0*.*\0";
+        // (an encrypted dump: the player's own console's boot9.bin, aes_keys.txt or seeddb.bin; builder.py checks which it is)
+        title = L"Your own 3DS's key file (boot9.bin, aes_keys.txt or seeddb.bin)";
+        filter = L"3DS key file (boot9.bin;aes_keys.txt;seeddb.bin)\0boot9.bin;aes_keys.txt;seeddb.bin;*.bin;*.txt\0All files\0*.*\0";
         name = "key";
         break;
     }

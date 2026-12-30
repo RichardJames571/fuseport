@@ -15,9 +15,10 @@
 #   <workdir>/builder-demo/fuseport-builder-demo
 #   FUSEPORT_SHOT=game.png FUSEPORT_SHOT_SCREEN=game xvfb-run -s "-screen 0 1600x1200x24" <that program>
 # Scenes: game, fresh, ready, ready-all, solo-pack, solo-saves, banner, missing, pack, pack-on, pack-busy, saves,
-# saves-none, saves-new, build, build-all, work, work-log, done, error; live (the simulated startup) and live-build
+# saves-none, saves-new, game-european, game-japanese, ready-european, build, build-all, work, work-log, done, error; live (the simulated startup) and live-build
 # (startup, then a simulated build), shot after FUSEPORT_SHOT_DELAY
-# seconds. FUSEPORT_SCALE=1.5 draws at 150%. host_demo.cpp lists its FUSEPORT_DEMO_* settings.
+# seconds. FUSEPORT_SCALE=1.5 draws at 150%, FUSEPORT_SIZE=860x600 sets the size; FUSEPORT_SHOT_MOUSE and
+# FUSEPORT_SHOT_KEYS (FuseportBuilder.cpp, demo_input) show what is under the mouse or has the focus. host_demo.cpp lists its FUSEPORT_DEMO_* settings.
 set -eu
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 W=${1:-$(cd "$HERE/.." && pwd)/fuseport-local}

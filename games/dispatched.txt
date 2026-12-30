@@ -1,4 +1,5 @@
-# functions whose direct calls go through the dispatcher, so the runtime can hook them (profile "uipatch", "uitop")
+# functions whose direct calls go through the dispatcher, so the runtime can hook them (the European release's list is
+# profiles/00040000001aaa00/dispatched.txt, made from this one by tools/region/port_profile.py)
 0x3fa738  # the layout object builder ("uipatch", and placing a "uitop" layout's root)
 0x3fd2e4  # the layout loader ("uitop": which screen a layout is loaded for)
 0x104ff0  # the game start-up, its r1 the locale index (profile rule "language": the chosen text language)
@@ -8,3 +9,23 @@
 0x3a61c0  # the Freeform Fusion partner list (r1 a copy, r2 1: read again): profile "partners" (Solo Freeform Fusion)
 0x3eaf2c  # a list row filled from an entry (r1): the same (the partner page's rows, called from 0x3d14a8)
 0x425d88  # a partner built from an entry (r1 = entry + 0x18): the same (the partner page's pick, called from 0x3d11e0)
+0x499828  # a story scene's step: profile "extra skip" (hold to skip)
+0x370e50  # the menu pages' update: "extra skip" (its third) and "extra portraits" (sharp character icons)
+0x3802e8  # the update of the pages with a list of characters: "extra search"
+0x56ae64  # the running language's name, asked where a sword's scene is chosen: "extra originals"
+0x591654  # is this character of someone else shown in the Character List: "extra characters" (characters mods add)
+0x4f08d0  # the battle camera's step: "extra battlecam"
+0x51ea5c  # the end of an animation: the same
+0x4deba4  # a fighter gets its new look: the same
+0x4f6a6c  # the top screen's scene drawing: the same
+0x3fff30  # Character Creation and the Changing Room, runtime/look.cpp ("extra look"): their lists are filled
+0x368fdc  # the same: a button of the parts page
+0x36a05c  # the same: a list page comes up
+0x3eac74  # the same: a row's words
+0x3ff6c0  # the same: the look goes into the game's data
+0x409fbc  # the same: the clip of a character's motion
+0x409ef8  # the same: a character comes into a battle
+0x41742c  # the flying player turns (r0 the player): runtime/turning.cpp, the "Flight turning" setting
+0x3ada5c  # the character's card shows a character (r1 the character): profile "extra cardnumber"
+0x3ae860  # the same, by its number in the list
+0x3cfd34  # Teachable Characters: may this one learn the move: profile "extra learners"

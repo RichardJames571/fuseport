@@ -1,0 +1,55 @@
+diff --git a/src/render/vulkan/SDL_render_vulkan.c b/src/render/vulkan/SDL_render_vulkan.c
+index 352d9d8..3d5b39e 100644
+--- a/src/render/vulkan/SDL_render_vulkan.c
++++ b/src/render/vulkan/SDL_render_vulkan.c
+@@ -541,6 +541,7 @@ static void VULKAN_DestroyAll(SDL_Renderer *renderer)
+         SDL_free(rendererData->swapchainImages);
+         rendererData->swapchainImages = NULL;
+     }
++    rendererData->currentImageAvailableSemaphore = VK_NULL_HANDLE; // (destroyed below)
+     if (rendererData->swapchain) {
+         vkDestroySwapchainKHR(rendererData->device, rendererData->swapchain, NULL);
+         rendererData->swapchain = VK_NULL_HANDLE;
+@@ -1147,11 +1148,34 @@ static VkResult VULKAN_IssueBatch(VULKAN_RenderData *rendererData)
+     return result;
+ }
+ 
++/* The semaphore of the last vkAcquireNextImageKHR() may not have been signaled yet, and vkQueueWaitIdle() only waits for
++ * it if something submitted to the queue does. Before it is destroyed, submit that wait (with no command buffer);
++ * the caller then waits for the queue or the device. Does nothing if a batch already waited for it, or if no image was acquired. */
++static void VULKAN_WaitForAcquiredImage(VULKAN_RenderData *rendererData)
++{
++    if (rendererData->currentImageAvailableSemaphore == VK_NULL_HANDLE) {
++        return;
++    }
++
++    VkPipelineStageFlags waitDestStageMask = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
++    VkSubmitInfo submitInfo = { 0 };
++    submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
++    submitInfo.waitSemaphoreCount = 1;
++    submitInfo.pWaitSemaphores = &rendererData->currentImageAvailableSemaphore;
++    submitInfo.pWaitDstStageMask = &waitDestStageMask;
++    VkResult result = vkQueueSubmit(rendererData->graphicsQueue, 1, &submitInfo, VK_NULL_HANDLE);
++    rendererData->currentImageAvailableSemaphore = VK_NULL_HANDLE;
++    if (result != VK_SUCCESS) {
++        SET_ERROR_CODE("vkQueueSubmit()", result);
++    }
++}
++
+ static void VULKAN_DestroyRenderer(SDL_Renderer *renderer)
+ {
+     VULKAN_RenderData *rendererData = (VULKAN_RenderData *)renderer->internal;
+     if (rendererData) {
+         if (rendererData->device != VK_NULL_HANDLE) {
++            VULKAN_WaitForAcquiredImage(rendererData);
+             vkDeviceWaitIdle(rendererData->device);
+             VULKAN_DestroyAll(renderer);
+         }
+@@ -2522,6 +2546,7 @@ static VkResult VULKAN_CreateWindowSizeDependentResources(SDL_Renderer *renderer
+ 
+     // Release resources in the current command list
+     VULKAN_IssueBatch(rendererData);
++    VULKAN_WaitForAcquiredImage(rendererData);
+     VULKAN_WaitForGPU(rendererData);
+ 
+     /* The width and height of the swap chain must be based on the display's

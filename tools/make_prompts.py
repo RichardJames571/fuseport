@@ -12,8 +12,11 @@ one), drawn the same way.
 Beside the game's Back button (bottom left of its menus): the word "Back" (and its French, German, Italian and
 Spanish words, for those languages).
 
+On the Results page of playing together: its heading, which the game leaves empty.
+
 Usage: tools/make_prompts.py
 """
+import math
 import os
 from PIL import Image, ImageDraw, ImageFont
 
@@ -174,8 +177,59 @@ LABELS.update({"back_label_de.png": "Zur\u00fcck", "back_label_fr.png": "Retour"
                "back_label_it.png": "Indietro"})
 
 
+def radar_ring(px=384):
+    """The battle radar's rim: a thin gold ring with a dark band inside it and a soft shadow outside, the same as the
+    round field map's (frontend.cpp). The radar's own edge is at 1 / 1.14 of the picture's half."""
+    im = Image.new("RGBA", (px, px))
+    at = im.load()
+    unit = px / 2 / 1.14
+    mix = lambda a, b, t: a + (b - a) * min(1.0, max(0.0, t))
+    for y in range(px):
+        for x in range(px):
+            q = math.hypot(x + 0.5 - px / 2, y + 0.5 - px / 2) / unit  # (1: the radar's edge)
+            low = math.hypot(x + 0.5 - px / 2, y + 0.5 - px / 2 - 0.03 * unit) / unit
+            band = mix(0, 0.62, (q - 0.80) / 0.14)
+            shadow = mix(0.42, 0, (low - 1.02) / 0.09)
+            dark = band if q < 1 else shadow
+            edge = 0.008
+            gold = min(1.0, max(0.0, (q - 0.985) / edge)) * min(1.0, max(0.0, (1.035 - q) / edge))
+            t = (q - 0.985) / 0.05
+            alpha = gold + dark * (1 - gold)
+            if alpha <= 0:
+                continue
+            c = [mix(g0, g1, t) * gold + d * dark * (1 - gold) for g0, g1, d in ((255, 245, 10), (204, 158, 8), (61, 26, 10))]
+            at[x, y] = tuple(round(v / alpha) for v in c) + (round(alpha * 255),)
+    return im
+# the Results page of playing together: the game leaves its heading empty beside the red star; this one looks as its others do
+# (the first letter white on the star, the rest dark grey with a white edge; the letters' height, places and gaps measured on
+# "Rematch Menu")
+TITLES = {"results_title.png": "Results", "results_title_de.png": "Ergebnisse", "results_title_fr.png": "R\u00e9sultats",
+          "results_title_es.png": "Resultados", "results_title_it.png": "Risultati"}
+
+
+def title(text, w=150, h=26, cap=14.4, gap=1.1):
+    """w x h top-screen pixels, the letters `cap` tall with their feet 7 above the lower edge"""
+    k = UP * SS
+    f = ImageFont.truetype(FONT, int(cap * k / 0.73))
+    im = Image.new("RGBA", (w * k, h * k), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    edge = int(1.3 * k)
+    x, at = 2.5 * k, []
+    for c in text:
+        at.append((x - d.textbbox((0, 0), c, font=f)[0], c))
+        x = at[-1][0] + d.textlength(c, font=f) + gap * k
+    for i, (x, c) in enumerate(at[1:]):  # (all the edges first: none over the letter before it)
+        d.text((x, (h - 7) * k), c, font=f, anchor="ls", fill="white", stroke_width=edge, stroke_fill="white")
+    for i, (x, c) in enumerate(at):
+        d.text((x, (h - 7) * k), c, font=f, anchor="ls", fill=(60, 60, 60, 255) if i else "white")
+    return im.resize((w * UP, h * UP), Image.LANCZOS)
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
+    radar_ring().save(os.path.join(OUT, "radar_ring.png"), optimize=True)
+    for name, text in TITLES.items():
+        title(text).save(os.path.join(OUT, name), optimize=True)
     for name, text in LABELS.items():
         im = label(text)
         im.save(os.path.join(OUT, name))

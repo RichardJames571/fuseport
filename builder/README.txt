@@ -5,12 +5,11 @@ A fan PC version of Dragon Ball Fusions (Nintendo 3DS), built on your PC from
 your own copy of the game.
 
   *************************************************************************
-  *  fuseport is an attempt at making a DEFINITIVE EDITION of Dragon Ball  *
-  *  Fusions, with lots of quality-of-life and single-screen additions.    *
+  *  fuseport is an attempt at a definitive edition of the game:          *
+  *  one screen, and many quality-of-life additions.                      *
   *                                                                       *
-  *  EVERYTHING IN IT IS TEMPORARY AND EXTREMELY EXPERIMENTAL.             *
-  *  Expect bugs, crashes and things that change or disappear between      *
-  *  versions. Keep backups of your saves.                                 *
+  *  It is still being worked on, and there can be bugs.                  *
+  *  Keep copies of your saves.                                           *
   *************************************************************************
 
 
@@ -32,40 +31,60 @@ the code to C, compiles it with a compiler it downloads once (llvm-mingw),
 and puts the game together in the fuseport folder. Everything happens on
 your PC. Nothing from the game is downloaded or sent anywhere.
 
-What this edition adds (all still in progress):
+What this edition adds:
 
-  - One screen: everything from the touch screen moved onto the main screen.
-    The main menu, pause menu, battle results and the other menus are laid
-    out on one screen, and the area map sits in a corner during the
-    adventure. Only character creation still shows as a card.
-  - 60 fps: on by default for a new player (switch it in the settings
-    menu). Only partly checked: some animations, effects or camera moves may
-    run at the wrong speed.
-  - Sharp text: every letter of the game's fonts drawn again for this
-    edition, sharp at any size.
-  - The dark outline pass is off by default (switch it in the settings).
-  - Texture packs: Azahar / Citra packs, added from the builder.
-  - Saves from Azahar / Citra, brought over from the builder.
-  - Button prompts that follow the pad in use (Xbox, PlayStation,
-    Nintendo) or the keyboard.
-  - Restore swords: the scenes where the US release swapped swords for
-    wooden sticks use the original versions (on by default; switch it in
-    the settings).
-  - Flight speed and Skip intro settings.
+  - One screen: the touch screen's map, menus and battle info are part of
+    the main picture. "Classic 3DS layout" (Esc, Picture) brings both
+    screens back.
+  - 60 fps (on by default; some animations may run at the wrong speed),
+    and extra in-between pictures for faster displays.
+  - Widescreen, a higher resolution, sharp text and sharp
+    character icons.
+  - Texture packs made for Azahar or Citra, added in the builder.
+  - Saves from Azahar or Citra, brought over in the builder.
+  - Autosave, quick saves, and a copy of your save each time you save.
+  - Freeform Fusion without StreetPass, with your own characters.
+  - Playing together (experimental): battles, Special Move trading and
+    StreetPass, at home or over the internet. Nothing is sent before you
+    say yes.
+  - Mods and profiles: put a mod (a folder or a .zip) into fuseport\save\mods
+    and switch it on in the menu (Esc, Mods). Mods can also add characters.
+    A profile has its own mods and its own save.
+  - Any color for your character, more body types and poses. The Changing
+    Room changes everything about the look, for your allies too.
+  - Search on the character lists (F, or a click of the left stick).
+  - Fast forward, faster flying, Skip intro, and skipping of conversations
+    and story scenes (hold Start).
+  - Gifts, cheats and "Edit characters" (Esc, Cheats).
+  - Every key and gamepad button can be changed. The pictures of buttons
+    follow your keyboard or your Xbox, PlayStation or Nintendo pad.
+  - Original scenes and signs: puts back what the US release changed,
+    swords instead of wooden sticks and Satan City's name on its signs (on
+    by default). The city's banner, one background picture and three
+    attacks' sounds come from your own Japanese copy of the game, if you add
+    one: "Original signs" on the builder's Ready to play screen.
+  - English, French, German, Italian and Spanish.
 
 
 What you need
 -------------
 
-  - Your own copy of Dragon Ball Fusions (USA), dumped from your own 3DS
-    with GodMode9:
+  - Your own copy of Dragon Ball Fusions, USA or Europe, dumped from your
+    own 3DS with GodMode9:
       1. the game: a .3ds or .cci file
       2. its 2.2.0 update: a .cia file (not needed if your game file
          already has the 2.2.0 update in it)
-    Other regions and other update versions do not work (yet).
+    Both must be from the same region: a USA game with the USA update, or a
+    European game with the European update. Other update versions do not
+    work. A Japanese copy cannot be the main game; it can add the last
+    original signs and sounds after the build ("Original signs").
+    The European game has English, French, German, Italian and Spanish in
+    it already. The USA game gets the other four from the European update.
     Decrypted dumps work as they are. For an encrypted one the builder asks
     for your own 3DS's boot9.bin (GodMode9 saves it from the [M:] drive;
     an encrypted update also needs an aes_keys.txt) and decrypts it itself.
+    The European game can also need a seeddb.bin. The builder says so if it
+    does; GodMode9 makes one from your own 3DS.
     Key files Azahar or Citra already have are found on their own.
   - Windows 10 or 11, 64-bit.
   - A graphics card with Vulkan support.
@@ -124,15 +143,18 @@ Keys:
   the ones marked W, Q, Z and A. The buttons the game shows have the letters
   of your keyboard.
 
-The 60 fps, texture pack, flight speed, skip intro and restore swords
-switches are also in the settings menu.
+  F (or click the left stick)     search a list of characters
+
+All keys and buttons can be changed in the menu (Esc, Sound & controls,
+Keys and buttons). Most other things are switched there too.
 
 
 Linux and Steam Deck
 --------------------
 
   *************************************************************************
-  *  The Linux release is newer and LESS TESTED than the Windows one.     *
+  *  The Linux version is barely tested, far less than the Windows one.   *
+  *  Expect bugs, and keep copies of your saves.                          *
   *  If something goes wrong, please report it on the project's GitHub    *
   *  page (github.com/RichardJames571/fuseport/issues) with your          *
   *  distribution (or "Steam Deck") and builder.log, without game files.  *
@@ -202,8 +224,10 @@ size. Not read yet: KTX images, normal maps, separate mip level files.
 Troubleshooting
 ---------------
 
-  - "the ... is not Dragon Ball Fusions (USA)": the file is another game or
-    another region. Only the USA version and its 2.2.0 update work.
+  - "the ... is not Dragon Ball Fusions": the file is another game. The USA
+    and the European version work, each with its own 2.2.0 update.
+  - The builder says the two files are from different regions: use the
+    update that belongs to your game.
   - "the ... file is still encrypted": press "Choose your boot9.bin" (or
     aes_keys.txt) and pick the file from your own 3DS, or dump the game
     again with GodMode9 and choose the decrypted option.
@@ -212,10 +236,13 @@ Troubleshooting
     again.
   - The game does not start or the window stays black: update your graphics
     driver (the game needs Vulkan).
+  - The game does not start after you added a mod: start it again. After
+    a crash in the first minutes it leaves the mods out, and the Mods page
+    says so.
   - A build that keeps failing: delete the fuseport\build folder (your saves
     are in fuseport\save, not there) and build again.
-  - Something looks or plays wrong: it is extremely experimental. Report it
-    on the project's GitHub page, without any game files.
+  - Something looks or plays wrong: please report it on the project's
+    GitHub page, without any game files.
 
 
 Legal

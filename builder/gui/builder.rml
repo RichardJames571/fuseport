@@ -1,6 +1,7 @@
 <rml>
 <head>
 	<!-- The builder's window. FuseportBuilder.cpp binds the data model "b": the variables and the events used below.
+	     On the left what there is to go through (the wizard's steps, the build's), on the right the page itself.
 	     A first build is a wizard (1 game, 2 texture pack, 3 save, 4 build); once the game is built, the window opens
 	     on "ready", from which the pack and save pages open on their own (solo). -->
 	<title>fuseport builder</title>
@@ -9,54 +10,69 @@
 <body>
 <!-- (the data model is bound on a div: on body itself, RmlUi 6.1 does not run data-for) -->
 <div id="app" data-model="b">
-	<div id="top">
+	<!-- the gold disc behind the list of steps (shapes only, see builder.rcss) -->
+	<div id="disc"><div class="r1"/><div class="r2"/><div class="r3"/><div class="r4"/></div>
+
+	<!-- the left side, as the game's own menus have it: what there is to go through, the current one in red -->
+	<div id="rail">
 		<img id="logo" src="logo.png"/>
-		<div id="edition">SINGLE-SCREEN<br/>EDITION</div>
-		<div class="grow"/>
-		<div id="wizsteps" data-if="wiz > 0 &amp;&amp; !solo">
+		<div id="edition">SINGLE-SCREEN EDITION</div>
+		<!-- a first build: the wizard's steps -->
+		<div id="wizsteps" class="list" data-if="wiz > 0 &amp;&amp; !solo">
 			<div class="ws" data-class-on="wiz == 1" data-class-done="wiz > 1" data-event-click="go('game')"><div class="wn"><span data-if="wiz &gt; 1">✓</span><span data-if="wiz &lt;= 1">1</span></div><div class="wl">Game</div></div>
-			<div class="wline" data-class-done="wiz > 1"/>
 			<div class="ws" data-class-on="wiz == 2" data-class-done="wiz > 2" data-event-click="go('pack')"><div class="wn"><span data-if="wiz &gt; 2">✓</span><span data-if="wiz &lt;= 2">2</span></div><div class="wl">Texture pack</div></div>
-			<div class="wline" data-class-done="wiz > 2"/>
 			<div class="ws" data-class-on="wiz == 3" data-class-done="wiz > 3" data-event-click="go('saves')"><div class="wn"><span data-if="wiz &gt; 3">✓</span><span data-if="wiz &lt;= 3">3</span></div><div class="wl">Save</div></div>
-			<div class="wline" data-class-done="wiz > 3"/>
 			<div class="ws" data-class-on="wiz == 4" data-event-click="go('build')"><div class="wn">4</div><div class="wl">Build</div></div>
 		</div>
+		<!-- the game is built: what can be done with it -->
+		<div class="list" data-if="screen == 'ready'">
+			<button class="primary big lit" data-event-click="play">Play</button>
+			<button class="ghost" data-class-off="!can_build" data-event-click="build">Rebuild</button>
+			<button class="ghost" data-event-click="open_folder">Open folder</button>
+		</div>
+		<!-- a page opened on its own from "ready" -->
+		<div class="list" data-if="solo">
+			<div class="ws nav-item" data-class-on="screen == 'pack'" data-class-off="busy" data-event-click="open_pack_page"><div class="wl">Texture pack</div></div>
+			<div class="ws nav-item" data-class-on="screen == 'langs'" data-class-off="busy" data-event-click="open_langs_page"><div class="wl">Languages</div></div>
+			<div class="ws nav-item" data-class-on="screen == 'japanese'" data-class-off="busy" data-event-click="open_japanese_page"><div class="wl">Original signs</div></div>
+			<div class="ws nav-item" data-class-on="screen == 'saves'" data-class-off="busy" data-event-click="open_saves_page"><div class="wl">Save</div></div>
+		</div>
+		<!-- a build, running or over: its steps -->
+		<div class="list" data-if="screen == 'work' || screen == 'done' || screen == 'error'">
+			<div class="step" data-for="s : steps" data-class-active="s.state == 'active'" data-class-done="s.state == 'done'" data-class-fail="s.state == 'fail'">
+				<div class="ico"><span data-if="s.state == 'done'">✓</span><span data-if="s.state == 'fail'">×</span></div>
+				<div class="grow sname">{{ s.name }}</div>
+			</div>
+		</div>
+		<div id="ver" data-if="version != ''">{{ version }}</div>
 	</div>
 
+	<div id="main">
 	<div id="banner" data-if="new_version != ''">
 		<div class="bicon">↑</div>
-		<div class="btitle">A new version is out: {{ new_version }}</div>
+		<div class="btitle" data-if="!update_failed">A new version is out: {{ new_version }}</div>
 		<div class="grow bsub">{{ update_msg }}</div>
-		<button class="accent small" data-if="!updating" data-class-off="busy" data-event-click="update_now">Update now</button>
+		<button class="primary small" data-if="!updating" data-class-off="busy" data-event-click="update_now">Update now</button>
 		<div class="spin" data-if="updating"/>
 	</div>
 
 	<!-- 1: the game's two files -->
 	<div class="page" data-if="screen == 'game'">
-		<div class="cols">
+		<div class="body">
 			<div class="side">
 				<div class="eyebrow">Step 1 · Dragon Ball Fusions for PC</div>
-				<h1>The whole game,<br/>on one screen.</h1>
-				<p>fuseport is a fan attempt at a definitive edition of Dragon Ball Fusions: everything from the touch
+				<h1>The whole game, on one screen.</h1>
+				<p class="intro" data-if="game == '' || (game_release != 'Japanese' &amp;&amp; game_release != 'other' &amp;&amp; file_problem == '' &amp;&amp; new_version == '')">fuseport is a fan attempt at a definitive edition of Dragon Ball Fusions: everything from the touch
 				screen moved onto the main screen, as if the game had been made for one, plus quality-of-life
 				additions, 60 fps and texture packs.</p>
-				<div class="warn">
-					<div class="wicon">!</div>
-					<div class="grow" data-if="!linux"><b>Extremely experimental.</b> Everything in it is temporary: expect bugs,
-					crashes and changes, and keep backups of your saves.</div>
-					<div class="grow" data-if="linux"><b>Linux version: very buggy and barely tested.</b> Expect bugs and
-					crashes, keep backups of your saves, and please report every problem you hit on GitHub
-					(github.com/RichardJames571/fuseport/issues).</div>
-				</div>
 			</div>
-			<div class="card main">
-				<div class="ctitle">Your game</div>
-				<div class="csub">Add <b>either</b> your game file and its 2.2.0 update, <b>or</b> one game file that already has the 2.2.0 update in it. Dumped from your own 3DS with GodMode9, read on this PC only.</div>
+			<div class="part">
+				<div class="sec"><div class="ctitle">Your game</div><div class="rule"/></div>
+				<div class="csub">Add <b>either</b> your game file and its 2.2.0 update, <b>or</b> one game file that already has the 2.2.0 update in it. The US or the European release, both files from the same one. Dumped from your own 3DS with GodMode9, read on this PC only.</div>
 				<div class="file" data-class-ok="game != ''" data-class-off="busy" data-event-click="pick_game">
 					<div class="num">1</div>
 					<div class="grow fbody">
-						<div class="flabel">Dragon Ball Fusions (USA)</div>
+						<div class="flabel">Dragon Ball Fusions ({{ game_where }})</div>
 						<div class="fpath" data-if="game != ''">{{ game_name }}</div>
 						<div class="fpath none" data-if="game == '' &amp;&amp; !extracted">Choose the .3ds or .cci file</div>
 						<div class="fpath none" data-if="game == '' &amp;&amp; extracted">Already read: not needed again</div>
@@ -75,13 +91,24 @@
 					</div>
 					<div class="browse">Browse</div>
 				</div>
-				<div class="grow"/>
 				<div class="drop">You can also drop the files onto this window.</div>
 			</div>
+			<!-- (not under a message about the files: one white strip at a time) -->
+			<div class="warn" data-if="game == '' || (game_release != 'Japanese' &amp;&amp; game_release != 'other' &amp;&amp; file_problem == '')">
+				<div class="mark">!</div>
+				<div class="grow" data-if="!linux"><b>Keep copies of your saves.</b> fuseport is still being worked on,
+				and there can be bugs.</div>
+				<div class="grow" data-if="linux"><b>Linux version: barely tested, expect bugs.</b> Keep copies
+				of your saves, and please report every problem you hit on GitHub
+				(github.com/RichardJames571/fuseport/issues).</div>
+			</div>
 		</div>
+		<div class="msg bad" data-if="game != '' &amp;&amp; game_release == 'Japanese'"><div class="mark">!</div><div class="grow">That is the Japanese release, which fuseport can't be built from: choose the US or the European game. Your Japanese copy is still of use: once the game is built, add it under Original signs.</div></div>
+		<div class="msg bad" data-if="game != '' &amp;&amp; game_release == 'other'"><div class="mark">!</div><div class="grow">That is not the US or the European release of Dragon Ball Fusions.</div></div>
+		<div class="msg bad" data-if="file_problem != '' &amp;&amp; game_release != 'Japanese' &amp;&amp; game_release != 'other'"><div class="mark">!</div><div class="grow">{{ file_problem }}</div></div>
 		<div class="nav">
-			<div class="hint grow" data-if="missing">The builder folder is missing: unpack the whole release first.</div>
-			<div class="hint grow" data-if="!missing &amp;&amp; !can_next">Choose your game and its update (or a game file with 2.2.0 in it) to go on.</div>
+			<div class="hint grow" data-if="missing"><div class="mark">?</div><div class="grow">The builder folder is missing: unpack the whole release first.</div></div>
+			<div class="hint grow" data-if="!missing &amp;&amp; !can_next"><div class="mark">?</div><div class="grow">Choose your game and its update to go on.</div></div>
 			<div class="grow" data-if="!missing &amp;&amp; can_next"/>
 			<button class="primary" data-class-off="!can_next" data-event-click="next">Next</button>
 		</div>
@@ -89,7 +116,7 @@
 
 	<!-- 2: the optional texture pack (also on its own, from "ready") -->
 	<div class="page" data-if="screen == 'pack'">
-		<div class="cols">
+		<div class="body">
 			<div class="side">
 				<div class="eyebrow" data-if="!solo">Step 2 · optional</div>
 				<div class="eyebrow" data-if="solo">HD textures</div>
@@ -102,8 +129,8 @@
 				<p class="small">The text is drawn separately by fuseport (sharp at any size); the pack only upgrades
 				the game's 3D models and world textures.</p>
 			</div>
-			<div class="card main">
-				<div class="ctitle">Installed pack</div>
+			<div class="part">
+				<div class="sec"><div class="ctitle">Installed pack</div><div class="rule"/></div>
 				<div class="state" data-class-ok="pack_installed">
 					<div class="sdot"/>
 					<div class="grow">
@@ -114,30 +141,31 @@
 					</div>
 				</div>
 				<div class="howto">
-					<div class="hstep"><div class="hn">1</div><div class="grow">Download the pack from its page (the link on the left).</div></div>
+					<div class="hstep"><div class="hn">1</div><div class="grow">Download the pack from its page (the link above).</div></div>
 					<div class="hstep"><div class="hn">2</div><div class="grow">Add it here: choose the .zip, .rar or .7z you downloaded, or the folder you unpacked it to.</div></div>
 				</div>
-				<div class="grow"/>
-				<div class="msg" data-if="pack_msg != ''" data-class-ok="pack_msg_kind == 'ok'" data-class-bad="pack_msg_kind == 'bad'">
-					<div class="spin" data-if="pack_busy"/><div class="grow">{{ pack_msg }}</div>
+				<div class="row acts">
+					<button class="act" data-class-primary="!pack_installed" data-class-ghost="pack_installed" data-class-off="busy || !ready" data-event-click="add_pack_zip">Add texture pack…</button>
+					<button class="link" data-class-off="busy || !ready" data-event-click="add_pack_folder">or choose an unpacked folder</button>
 				</div>
-				<button class="primary big wide" data-class-off="busy || !ready" data-event-click="add_pack_zip">Add texture pack…</button>
-				<div class="row center"><button class="link" data-class-off="busy || !ready" data-event-click="add_pack_folder">or choose an unpacked folder</button></div>
 			</div>
 		</div>
+		<div class="msg" data-if="pack_msg != ''" data-class-ok="pack_msg_kind == 'ok'" data-class-bad="pack_msg_kind == 'bad'">
+			<div class="spin" data-if="pack_busy"/><div class="mark" data-if="pack_msg_kind == 'ok'">✓</div><div class="mark" data-if="pack_msg_kind == 'bad'">!</div><div class="grow">{{ pack_msg }}</div>
+		</div>
 		<div class="nav">
-			<div class="hint grow" data-if="!ready &amp;&amp; !missing">Getting ready: adding a pack is possible in a moment.</div>
+			<div class="hint grow" data-if="!ready &amp;&amp; !missing"><div class="mark">?</div><div class="grow">Getting ready: adding a pack is possible in a moment.</div></div>
 			<div class="grow" data-if="ready || missing"/>
 			<button class="ghost" data-if="!solo" data-class-off="busy" data-event-click="back">Back</button>
 			<button class="ghost" data-if="!solo &amp;&amp; !pack_installed" data-class-off="busy" data-event-click="skip">Skip</button>
 			<button class="primary" data-if="!solo &amp;&amp; pack_installed" data-class-off="busy" data-event-click="next">Next</button>
-			<button class="primary" data-if="solo" data-class-off="busy" data-event-click="done_solo">Done</button>
+			<button data-class-primary="pack_installed" data-class-ghost="!pack_installed" data-if="solo" data-class-off="busy" data-event-click="done_solo">Done</button>
 		</div>
 	</div>
 
 	<!-- 3: a save from an emulator (also on its own, from "ready") -->
 	<div class="page" data-if="screen == 'saves'">
-		<div class="cols">
+		<div class="body">
 			<div class="side">
 				<div class="eyebrow" data-if="!solo">Step 3 · optional</div>
 				<div class="eyebrow" data-if="solo">Saves</div>
@@ -146,8 +174,8 @@
 				backed up first, so nothing is lost.</p>
 				<p class="small">fuseport keeps its saves in {{ save_dir }}, next to the game.</p>
 			</div>
-			<div class="card main">
-				<div class="ctitle">Your emulator save</div>
+			<div class="part">
+				<div class="sec"><div class="ctitle">Your emulator save</div><div class="rule"/></div>
 				<div class="csub" data-if="!saves_searched">Look for saves of Dragon Ball Fusions on this PC, or choose the folder yourself.</div>
 				<div class="csub" data-if="saves_searched &amp;&amp; saves.size == 0">No save found on this PC. Choose the save folder yourself.</div>
 				<div class="csub" data-if="saves.size > 0">Choose the one to bring over:</div>
@@ -157,28 +185,29 @@
 						<div class="grow pbody"><div class="plabel">{{ s.label }}</div><div class="ppath">{{ s.path }}</div></div>
 					</div>
 				</div>
-				<div class="grow"/>
-				<div class="msg" data-if="save_msg != ''" data-class-ok="save_msg_kind == 'ok'" data-class-bad="save_msg_kind == 'bad'">
-					<div class="spin" data-if="save_busy"/><div class="grow">{{ save_msg }}</div>
+				<div class="row acts">
+					<button class="act primary" data-if="saves.size == 0" data-class-off="busy || !ready" data-event-click="find_saves">Find my saves</button>
+					<button class="act" data-class-primary="!save_done" data-class-ghost="save_done" data-if="saves.size > 0" data-class-off="busy || !ready || save_sel &lt; 0" data-event-click="import_save">Bring this save over</button>
+					<button class="link" data-class-off="busy || !ready" data-event-click="browse_save">Choose a folder…</button>
 				</div>
-				<button class="primary big wide" data-if="saves.size == 0" data-class-off="busy || !ready" data-event-click="find_saves">Find my saves</button>
-				<button class="primary big wide" data-if="saves.size > 0" data-class-off="busy || !ready || save_sel &lt; 0" data-event-click="import_save">Bring this save over</button>
-				<div class="row center"><button class="link" data-class-off="busy || !ready" data-event-click="browse_save">Choose a folder…</button></div>
 			</div>
 		</div>
+		<div class="msg" data-if="save_msg != ''" data-class-ok="save_msg_kind == 'ok'" data-class-bad="save_msg_kind == 'bad'">
+			<div class="spin" data-if="save_busy"/><div class="mark" data-if="save_msg_kind == 'ok'">✓</div><div class="mark" data-if="save_msg_kind == 'bad'">!</div><div class="grow">{{ save_msg }}</div>
+		</div>
 		<div class="nav">
-			<div class="hint grow" data-if="!ready &amp;&amp; !missing">Getting ready: looking for saves is possible in a moment.</div>
+			<div class="hint grow" data-if="!ready &amp;&amp; !missing"><div class="mark">?</div><div class="grow">Getting ready: looking for saves is possible in a moment.</div></div>
 			<div class="grow" data-if="ready || missing"/>
 			<button class="ghost" data-if="!solo" data-class-off="busy" data-event-click="back">Back</button>
 			<button class="ghost" data-if="!solo &amp;&amp; !save_done" data-class-off="busy" data-event-click="skip">Skip</button>
 			<button class="primary" data-if="!solo &amp;&amp; save_done" data-class-off="busy" data-event-click="next">Next</button>
-			<button class="primary" data-if="solo" data-class-off="busy" data-event-click="done_solo">Done</button>
+			<button data-class-primary="save_done" data-class-ghost="!save_done" data-if="solo" data-class-off="busy" data-event-click="done_solo">Done</button>
 		</div>
 	</div>
 
 	<!-- 4: the summary and the big button -->
 	<div class="page" data-if="screen == 'build'">
-		<div class="cols">
+		<div class="body">
 			<div class="side">
 				<div class="eyebrow">Step 4</div>
 				<h1>Ready to build</h1>
@@ -186,8 +215,8 @@
 				The first build takes a while, many minutes on a slower PC; later builds only redo what changed.</p>
 				<p class="small" data-if="need_cc">The compiler it uses ({{ cc_about }}) is downloaded first, once.</p>
 			</div>
-			<div class="card main">
-				<div class="ctitle">Your choices</div>
+			<div class="part">
+				<div class="sec"><div class="ctitle">Your choices</div><div class="rule"/></div>
 				<div class="csub">Go back to change any of them.</div>
 				<div class="sum">
 					<div class="sk">Game</div>
@@ -211,83 +240,80 @@
 					<div class="sv grow" data-if="save_done">{{ save_from }}</div>
 					<div class="sv grow dim" data-if="!save_done">Skipped</div>
 				</div>
-				<div class="grow"/>
-				<button class="primary big wide" data-class-off="!can_build" data-event-click="build">Build the game</button>
 			</div>
 		</div>
 		<div class="nav">
-			<div class="hint grow" data-if="!ready &amp;&amp; !missing">Getting ready: the build can start in a moment.</div>
+			<div class="hint grow" data-if="!ready &amp;&amp; !missing"><div class="mark">?</div><div class="grow">Getting ready: the build can start in a moment.</div></div>
 			<div class="grow" data-if="ready || missing"/>
 			<button class="ghost" data-class-off="busy" data-event-click="back">Back</button>
+			<button class="primary big" data-class-off="!can_build" data-event-click="build">Build the game</button>
 		</div>
 	</div>
 
 	<!-- ready: the game is built and current -->
-	<div class="page" data-if="screen == 'ready'">
-		<div class="cols">
+	<div class="page ready" data-if="screen == 'ready'">
+		<div class="body">
 			<div class="side">
 				<div class="eyebrow">Dragon Ball Fusions for PC</div>
-				<h1>The whole game,<br/>on one screen.</h1>
-				<p>fuseport is a fan attempt at a definitive edition of Dragon Ball Fusions: everything from the touch
+				<h1>The whole game, on one screen.</h1>
+				<p class="intro" data-if="new_version == ''">fuseport is a fan attempt at a definitive edition of Dragon Ball Fusions: everything from the touch
 				screen moved onto the main screen, as if the game had been made for one, plus quality-of-life
 				additions, 60 fps and texture packs.</p>
-				<div class="warn">
-					<div class="wicon">!</div>
-					<div class="grow" data-if="!linux"><b>Extremely experimental.</b> Everything in it is temporary: expect bugs,
-					crashes and changes, and keep backups of your saves.</div>
-					<div class="grow" data-if="linux"><b>Linux version: very buggy and barely tested.</b> Expect bugs and
-					crashes, keep backups of your saves, and please report every problem you hit on GitHub
-					(github.com/RichardJames571/fuseport/issues).</div>
-				</div>
 			</div>
-			<div class="card main">
-				<div class="row">
-					<div class="ctitle grow">Ready to play</div>
-					<div class="badge">✓ Built and up to date</div>
-				</div>
+			<div class="part">
+				<div class="sec"><div class="ctitle">Ready to play</div><div class="rule"/><div class="badge">✓ Built and up to date</div></div>
 				<div class="csub">Your game is in the fuseport folder, next to the builder. Your original game files aren't needed any more: you can move or delete them.</div>
 				<div class="sum">
 					<div class="sk">Texture pack</div>
 					<div class="sv grow" data-if="pack_installed">{{ pack_name }}</div>
 					<div class="sv grow dim" data-if="!pack_installed">None</div>
-					<button class="link small" data-class-off="busy" data-event-click="open_pack_page">Change</button>
+					<button class="ghost chip" data-class-off="busy" data-event-click="open_pack_page">Change</button>
 				</div>
 				<div class="sum">
 					<div class="sk">Languages</div>
-					<div class="sv grow" data-if="lang_more">English and four more</div>
-					<div class="sv grow dim" data-if="!lang_more">English</div>
-					<button class="link small" data-class-off="busy" data-event-click="open_langs_page">{{ lang_more ? 'Change' : 'Add more' }}</button>
+					<div class="sv grow" data-if="lang_more &amp;&amp; !eu_built">English and four more</div>
+					<div class="sv grow" data-if="eu_built">All five, in your European copy</div>
+					<div class="sv grow dim" data-if="!lang_more &amp;&amp; !eu_built">English</div>
+					<button class="ghost chip" data-if="!eu_built" data-class-off="busy" data-event-click="open_langs_page">{{ lang_more ? 'Change' : 'Add more' }}</button>
+				</div>
+				<div class="sum">
+					<div class="sk">Original signs</div>
+					<div class="sv grow" data-if="jp_there">All of them</div>
+					<div class="sv grow dim" data-if="!jp_there">Without the Japanese copy's</div>
+					<button class="ghost chip" data-class-off="busy" data-event-click="open_japanese_page">{{ jp_there ? 'Change' : 'Add' }}</button>
 				</div>
 				<div class="sum">
 					<div class="sk">Save</div>
 					<div class="sv grow" data-if="save_done">{{ save_from }}</div>
 					<div class="sv grow dim" data-if="!save_done">Kept in {{ save_dir }}</div>
-					<button class="link small" data-class-off="busy" data-event-click="open_saves_page">Bring one over</button>
+					<button class="ghost chip" data-class-off="busy" data-event-click="open_saves_page">Bring one over</button>
 				</div>
 				<div class="csub keys">Keyboard: arrows move, <b>X</b> confirms, <b>Z</b> goes back (<b>Y</b> on German, <b>W</b> on French ones), <b>Enter</b> is Start, <b>Esc</b> opens settings, hold <b>Space</b> (gamepad: RB) to fast-forward. Gamepads work as on the 3DS.</div>
-				<div class="grow"/>
-				<button class="primary big wide" data-event-click="play">Play</button>
-				<div class="row two">
-					<button class="ghost grow" data-class-off="!can_build" data-event-click="build">Rebuild</button>
-					<button class="ghost grow" data-event-click="open_folder">Open folder</button>
-				</div>
+			</div>
+			<div class="warn">
+				<div class="mark">!</div>
+				<div class="grow" data-if="!linux"><b>Keep copies of your saves.</b> fuseport is still being worked on,
+				and there can be bugs.</div>
+				<div class="grow" data-if="linux"><b>Linux version: barely tested, expect bugs.</b> Keep copies
+				of your saves, and please report every problem you hit on GitHub
+				(github.com/RichardJames571/fuseport/issues).</div>
 			</div>
 		</div>
 	</div>
 
 	<!-- more languages (on their own, from "ready") -->
 	<div class="page" data-if="screen == 'langs'">
-		<div class="cols">
+		<div class="body">
 			<div class="side">
 				<div class="eyebrow">Optional</div>
 				<h1>More languages</h1>
 				<p>Play in French, German, Italian or Spanish: the builder takes the text from the European release's
 				update, from your own dump, and keeps everything else of your game as it is.</p>
-				<p class="small">Choose the language in the game's settings (Esc, Language). It applies from the next
+				<p class="small">Choose the language in the game's settings (Esc, Game). It applies from the next
 				start. English is always there.</p>
 			</div>
-			<div class="card main">
-				<div class="ctitle">Languages</div>
+			<div class="part">
+				<div class="sec"><div class="ctitle">Languages</div><div class="rule"/></div>
 				<div class="state" data-class-ok="lang_more">
 					<div class="sdot"/>
 					<div class="grow">
@@ -300,30 +326,57 @@
 					<div class="hstep"><div class="hn">1</div><div class="grow">Dump the European release's 2.2.0 update (.cia) from your own 3DS, as you did the game's.</div></div>
 					<div class="hstep"><div class="hn">2</div><div class="grow">Add it here. The European game itself is not needed.</div></div>
 				</div>
-				<div class="grow"/>
-				<div class="msg" data-if="lang_msg != ''" data-class-ok="lang_msg_kind == 'ok'" data-class-bad="lang_msg_kind == 'bad'">
-					<div class="spin" data-if="lang_busy"/><div class="grow">{{ lang_msg }}</div>
-				</div>
-				<button class="primary big wide" data-class-off="busy || !ready" data-event-click="add_languages">Add the European update…</button>
+				<div class="row acts"><button class="act" data-class-primary="!lang_more" data-class-ghost="lang_more" data-class-off="busy || !ready" data-event-click="add_languages">Add the European update…</button></div>
 			</div>
+		</div>
+		<div class="msg" data-if="lang_msg != ''" data-class-ok="lang_msg_kind == 'ok'" data-class-bad="lang_msg_kind == 'bad'">
+			<div class="spin" data-if="lang_busy"/><div class="mark" data-if="lang_msg_kind == 'ok'">✓</div><div class="mark" data-if="lang_msg_kind == 'bad'">!</div><div class="grow">{{ lang_msg }}</div>
 		</div>
 		<div class="nav">
 			<div class="grow"/>
-			<button class="primary" data-class-off="busy" data-event-click="done_solo">Done</button>
+			<button data-class-primary="lang_more" data-class-ghost="!lang_more" data-class-off="busy" data-event-click="done_solo">Done</button>
+		</div>
+	</div>
+
+	<!-- the Japanese copy (on its own, from "ready") -->
+	<div class="page" data-if="screen == 'japanese'">
+		<div class="body">
+			<div class="side">
+				<div class="eyebrow">Optional</div>
+				<h1>Original signs</h1>
+				<p>The US release swapped swords for wooden sticks and took the name off Satan City's signs. The game
+				puts the swords, the posters and most signs back by itself.</p>
+				<p class="small">The city's banner, one background picture and the sounds of three sword attacks are
+				only in the Japanese release. The language stays yours.</p>
+			</div>
+			<div class="part">
+				<div class="sec"><div class="ctitle">Japanese copy</div><div class="rule"/></div>
+				<div class="state" data-class-ok="jp_there">
+					<div class="sdot"/>
+					<div class="grow">
+						<div class="slabel">{{ jp_there ? 'Added' : 'Not added' }}</div>
+						<div class="ssub" data-if="jp_there">Kept by every build. You can move or delete the Japanese copy.</div>
+						<div class="ssub" data-if="!jp_there">The game works without it.</div>
+					</div>
+				</div>
+				<div class="howto">
+					<div class="hstep"><div class="hn">1</div><div class="grow">Dump the Japanese game (.3ds, .cci or .cia) from your own copy. Its update is not needed.</div></div>
+					<div class="hstep"><div class="hn">2</div><div class="grow">Add it here. Only those few files are taken from it.</div></div>
+				</div>
+				<div class="row acts"><button class="act" data-class-primary="!jp_there" data-class-ghost="jp_there" data-class-off="busy || !ready" data-event-click="add_japanese">Add the Japanese copy…</button></div>
+			</div>
+		</div>
+		<div class="msg" data-if="jp_msg != ''" data-class-ok="jp_msg_kind == 'ok'" data-class-bad="jp_msg_kind == 'bad'">
+			<div class="spin" data-if="jp_busy"/><div class="mark" data-if="jp_msg_kind == 'ok'">✓</div><div class="mark" data-if="jp_msg_kind == 'bad'">!</div><div class="grow">{{ jp_msg }}</div>
+		</div>
+		<div class="nav">
+			<div class="grow"/>
+			<button data-class-primary="jp_there" data-class-ghost="!jp_there" data-class-off="busy" data-event-click="done_solo">Done</button>
 		</div>
 	</div>
 
 	<!-- work: the steps and the progress -->
-	<div class="page cols" data-if="screen == 'work'">
-		<div class="card steps">
-			<div class="ctitle">Steps</div>
-			<div class="step" data-for="s : steps" data-class-active="s.state == 'active'" data-class-done="s.state == 'done'" data-class-fail="s.state == 'fail'">
-				<div class="ico"><span data-if="s.state == 'done'">✓</span><span data-if="s.state == 'fail'">×</span></div>
-				<div class="grow sname">{{ s.name }}</div>
-			</div>
-			<div class="grow"/>
-			<div class="tip">You can keep using your PC meanwhile. Later builds only redo what changed.</div>
-		</div>
+	<div class="page" data-if="screen == 'work'">
 		<div class="workmain">
 			<div class="eyebrow">{{ cancelling ? 'Stopping' : 'Building' }}</div>
 			<h2>{{ work_title }}</h2>
@@ -334,6 +387,7 @@
 				<div class="elapsed">{{ elapsed }}</div>
 			</div>
 			<div class="bar"><div class="fill" data-style-width="bar_width"/></div>
+			<div class="warn tip"><div class="mark">?</div><div class="grow">You can keep using your PC meanwhile. Later builds only redo what changed.</div></div>
 			<div class="row actions">
 				<button class="link" data-event-click="toggle_log">{{ show_log ? 'Hide details' : 'Show details' }}</button>
 				<div class="grow"/>
@@ -345,7 +399,7 @@
 
 	<!-- done -->
 	<div class="page done" data-if="screen == 'done'">
-		<div class="bigcheck">✓</div>
+		<div class="bigcheck"><div class="bc1"/><div class="bc2">✓</div></div>
 		<h2>Ready to play</h2>
 		<div class="detail">{{ done_detail }}</div>
 		<div class="row center actions">
@@ -359,11 +413,12 @@
 	<div class="page errpage" data-if="screen == 'error'">
 		<div class="eyebrow bad">Something went wrong</div>
 		<h2>{{ work_title }}</h2>
-		<div class="errbox">{{ error }}</div>
+		<div class="errbox"><div class="mark">!</div><div class="grow">{{ error }}</div></div>
 		<div id="errlog" class="log" data-rml="log_rml"/>
+		<div class="hint">Also in builder.log, {{ log_where }}.</div>
 		<div class="row actions">
 			<button class="link" data-event-click="copy_log">{{ copied ? 'Copied' : 'Copy the details' }}</button>
-			<div class="hint grow">Also in builder.log, {{ log_where }}.</div>
+			<div class="grow"/>
 			<button class="ghost" data-event-click="back">Back</button>
 			<button class="ghost" data-if="need_key != ''" data-event-click="build">Try again</button>
 			<button class="primary" data-if="need_key != ''" data-event-click="pick_key">Choose your {{ need_key }}</button>
@@ -372,12 +427,14 @@
 	</div>
 
 	<div id="foot">
-		<div class="grow">Nothing from the game is downloaded or sent anywhere: it is built on this PC from your own dump.</div>
-		<div id="status" data-if="status != ''">
+		<div id="status" data-if="status != '' &amp;&amp; !missing">
 			<div class="spin" data-if="status_busy"/><div>{{ status }}</div>
 			<button class="link" data-if="status_retry" data-event-click="retry_startup">Try again</button>
 		</div>
-		<div id="ver" data-if="version != ''">{{ version }}</div>
+		<div data-if="status == '' || missing">Nothing from the game is downloaded or sent anywhere: it is built on this PC from your own dump.</div>
+		<div class="grow"/>
+		<button id="support" class="link" data-if="support &amp;&amp; (screen == 'ready' || screen == 'done')" data-event-click="open_support">Donate (Ko-fi)</button>
+	</div>
 	</div>
 </div>
 </body>
