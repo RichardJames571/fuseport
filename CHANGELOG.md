@@ -4,7 +4,7 @@ Versions are `major.minor.patch`. 1.0.0 is kept for a version that is complete a
 
 ## 0.7.1
 
-- **Fill all Energy** could always say "try again in the field" when the game was played in Italian or some other languages, in the USA and the European version (#18). It now works in every language.
+- **Fill all Energy** could always say "try again in the field" when the game was played in French or Italian, and in the European version (#18). It now works in every language.
 - **All seven Dragon Balls** (Esc > Cheats) could do nothing for the same reason.
 
 ## 0.7.0
