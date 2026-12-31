@@ -2451,23 +2451,23 @@ extra steam
 
 # Cheats (the menu's Cheats page; "cheat" lines, see runtime/profile.cpp). Gives write values the game itself can
 # reach, once, when chosen; the game keeps them in its save the next time it saves.
-# Energy: the game's variables ([[0x6fd854]+0xe48], in the save manager; until 0.7.0 [[0x6fdc04]+0x5100], which only
+# Energy: the game's variables ([[0x6fcdf4]+0x4988]; until 0.7.0 [[0x6fdc04]+0x5100], which only
 # measures the way to a neighbouring block of memory: it differs by release and language, #18; words; the game keeps each at most 999): what is held of each
 # colour at +0x147c (Red, Blue, Purple, Yellow, Green, as the pause menu lists them), what can be held at +0x14a4
 # (it grows with the allies recruited). Filled to what can be held, in every scene but the boot logos, the opening
 # and the title (its "scene" numbers: see the top), in battle too (a battle's own energy is added at its end, and the
 # game itself caps each at 999). Not "world == 9 and bptr == 0" as before 0.6.3: a player was refused wherever they
 # tried, a battle among them (RecompLauncher).
-value e_red = u32 0x6fd854 > 0xe48 > 0x147c
-value e_blue = u32 0x6fd854 > 0xe48 > 0x1480
-value e_purple = u32 0x6fd854 > 0xe48 > 0x1484
-value e_yellow = u32 0x6fd854 > 0xe48 > 0x1488
-value e_green = u32 0x6fd854 > 0xe48 > 0x148c
-value e_red_max = u32 0x6fd854 > 0xe48 > 0x14a4
-value e_blue_max = u32 0x6fd854 > 0xe48 > 0x14a8
-value e_purple_max = u32 0x6fd854 > 0xe48 > 0x14ac
-value e_yellow_max = u32 0x6fd854 > 0xe48 > 0x14b0
-value e_green_max = u32 0x6fd854 > 0xe48 > 0x14b4
+value e_red = u32 0x6fcdf4 > 0x4988 > 0x147c
+value e_blue = u32 0x6fcdf4 > 0x4988 > 0x1480
+value e_purple = u32 0x6fcdf4 > 0x4988 > 0x1484
+value e_yellow = u32 0x6fcdf4 > 0x4988 > 0x1488
+value e_green = u32 0x6fcdf4 > 0x4988 > 0x148c
+value e_red_max = u32 0x6fcdf4 > 0x4988 > 0x14a4
+value e_blue_max = u32 0x6fcdf4 > 0x4988 > 0x14a8
+value e_purple_max = u32 0x6fcdf4 > 0x4988 > 0x14ac
+value e_yellow_max = u32 0x6fcdf4 > 0x4988 > 0x14b0
+value e_green_max = u32 0x6fcdf4 > 0x4988 > 0x14b4
 cheat "Fill all Energy" e_red = e_red_max when scene != 25 and scene != 33 and scene != 34 and scene != 35
 cheat "Fill all Energy" e_blue = e_blue_max when scene != 25 and scene != 33 and scene != 34 and scene != 35
 cheat "Fill all Energy" e_purple = e_purple_max when scene != 25 and scene != 33 and scene != 34 and scene != 35

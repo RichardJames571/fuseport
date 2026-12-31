@@ -119,6 +119,7 @@ relocate 0x6fbd28 0x6fbd28
 relocate 0x6fbeec 0x6fbeec
 relocate 0x6fc140 0x6fc140
 relocate 0x6fc1d0 0x6fc1d0
+relocate 0x6fcdf4 0x6fcdf4
 relocate 0x6fced8 0x6fced8
 relocate 0x6fd7e8 0x6fd7e8
 relocate 0x6fd80c 0x6fd80c
@@ -1323,16 +1324,16 @@ quicksave withdraw qsreq
 extra mods
 extra characters 0x591dc4 0x45ef28
 extra steam
-value e_red = u32 0x6fd854 > 0xe48 > 0x147c
-value e_blue = u32 0x6fd854 > 0xe48 > 0x1480
-value e_purple = u32 0x6fd854 > 0xe48 > 0x1484
-value e_yellow = u32 0x6fd854 > 0xe48 > 0x1488
-value e_green = u32 0x6fd854 > 0xe48 > 0x148c
-value e_red_max = u32 0x6fd854 > 0xe48 > 0x14a4
-value e_blue_max = u32 0x6fd854 > 0xe48 > 0x14a8
-value e_purple_max = u32 0x6fd854 > 0xe48 > 0x14ac
-value e_yellow_max = u32 0x6fd854 > 0xe48 > 0x14b0
-value e_green_max = u32 0x6fd854 > 0xe48 > 0x14b4
+value e_red = u32 0x6fcdf4 > 0x4988 > 0x147c
+value e_blue = u32 0x6fcdf4 > 0x4988 > 0x1480
+value e_purple = u32 0x6fcdf4 > 0x4988 > 0x1484
+value e_yellow = u32 0x6fcdf4 > 0x4988 > 0x1488
+value e_green = u32 0x6fcdf4 > 0x4988 > 0x148c
+value e_red_max = u32 0x6fcdf4 > 0x4988 > 0x14a4
+value e_blue_max = u32 0x6fcdf4 > 0x4988 > 0x14a8
+value e_purple_max = u32 0x6fcdf4 > 0x4988 > 0x14ac
+value e_yellow_max = u32 0x6fcdf4 > 0x4988 > 0x14b0
+value e_green_max = u32 0x6fcdf4 > 0x4988 > 0x14b4
 cheat "Fill all Energy" e_red = e_red_max when scene != 25 and scene != 33 and scene != 34 and scene != 35
 cheat "Fill all Energy" e_blue = e_blue_max when scene != 25 and scene != 33 and scene != 34 and scene != 35
 cheat "Fill all Energy" e_purple = e_purple_max when scene != 25 and scene != 33 and scene != 34 and scene != 35

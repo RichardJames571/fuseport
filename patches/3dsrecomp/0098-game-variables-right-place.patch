@@ -1,5 +1,5 @@
 diff --git a/runtime/gifts.cpp b/runtime/gifts.cpp
-index 7fac65c..87e0e57 100644
+index 7fac65c..42351bd 100644
 --- a/runtime/gifts.cpp
 +++ b/runtime/gifts.cpp
 @@ -24,7 +24,7 @@ namespace {
@@ -7,7 +7,7 @@ index 7fac65c..87e0e57 100644
  // the game's globals
  GameAddr kSaveMgr{0x6fd854}, kChars{0x6fc1d0}, kLooks{0x6fc140}, kText{0x6fe9b8}, kField{0x6fced8},
 -    kBattle{0x6fbcdc}, kEvents{0x6fdc04};
-+    kBattle{0x6fbcdc};
++    kBattle{0x6fbcdc}, kGame{0x6fcdf4};
  // its functions
  GameAddr kIndexOfId{0x58fff4},  // (manager, id) -> record number or -1
      kCharById{0x58ecb8},             // (manager, id, mask) -> the character's object
@@ -15,7 +15,7 @@ index 7fac65c..87e0e57 100644
  // the game's table of what its QR codes and special rewards give: (bit, id) pairs, characters then clothes
  GameAddr kBonusChars{0x5e3c58}, kBonusItems{0x5e3c90};
  constexpr u32 kBonusCharsN = 7, kBonusItemsN = 15;
-+constexpr u32 kVariables = 0xe48;     // in the save manager: the game's variables (the same in every release and language)
++constexpr u32 kVariables = 0x4988;    // in kGame's object: the game's variables (its own code reads them there)
  constexpr u32 kDragonBalls = 0x14d8;  // in the game's variables: seven words, 1 = held
  constexpr u32 kStorage = 0x792c770e;  // the save's Special Move Storage
  constexpr int kBonusLevel = 30;
@@ -26,7 +26,7 @@ index 7fac65c..87e0e57 100644
 -        const u32 ev = r32(r32(kEvents) + 0x5100);
 -        for (int i = 0; i < 7; i++) w32(ev + kDragonBalls + 4 * i, 1);
 -        finished(lang::tr("You have all seven Dragon Balls"));
-+        const u32 save = r32(kSaveMgr), vars = readable(save + kVariables, 4) ? r32(save + kVariables) : 0;
++        const u32 game = r32(kGame), vars = game && readable(game + kVariables, 4) ? r32(game + kVariables) : 0;
 +        const bool there = readable(vars, 4) && readable(vars + kDragonBalls, 4 * 7);
 +        if (there)
 +            for (int i = 0; i < 7; i++) w32(vars + kDragonBalls + 4 * i, 1);
