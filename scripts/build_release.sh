@@ -158,6 +158,7 @@ fi
 python3 "$HERE/tools/audit.py" --dir "$OUT"
 # the zip's name has the version, the processor and the system (what RecompLauncher picks a file by), and ends in
 # -windows.zip, which the builders of 0.1.0 look for when they check for updates
-ZIP="fuseport-v$VERSION-x64-windows.zip"
+# (the test robot has to have passed this source: scripts/robot_gate.sh)
+ZIP="fuseport-v$VERSION-x64-windows$("$HERE/scripts/robot_gate.sh" "$W").zip"
 (cd "$W/release" && rm -f "$ZIP" && zip -qr "$ZIP" "fuseport-$VERSION-windows")
 echo "release: $W/release/$ZIP"

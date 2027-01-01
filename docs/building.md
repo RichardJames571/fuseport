@@ -27,6 +27,10 @@ Run `scripts/build_release_linux.sh [workdir]` on the oldest distribution the re
 
 It uses the USA version's profile with every address moved by a tool. `scripts/port_regions.sh` makes `profiles/00040000001aaa00/` from the USA profile. It needs both games' code, so whoever makes a release runs it. `--check` says if the result is out of date.
 
+## The test robot
+
+A release file is only named as a release when the test robot passed the same source. Otherwise its name ends in `-NOT-TESTED`. See [test-robot.md](test-robot.md).
+
 ## Versions
 
 Versions are `major.minor.patch`, kept in the `VERSION` file. The patch number goes up for fixes and the minor number for new features. 1.0.0 is kept for a version that is complete and stable. Changes go into `CHANGELOG.md`.

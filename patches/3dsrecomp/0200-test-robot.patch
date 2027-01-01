@@ -1,0 +1,1018 @@
+diff --git a/runtime/audio/host_sdl.cpp b/runtime/audio/host_sdl.cpp
+index 629d9eb..3f727f3 100644
+--- a/runtime/audio/host_sdl.cpp
++++ b/runtime/audio/host_sdl.cpp
+@@ -113,6 +113,11 @@ void host_output(const Sample *samples, size_t n) {
+ 
+ namespace audio {
+ 
++float volume() {
++    hle::Host &h = hle::host();
++    std::lock_guard lk(h.lock);
++    return h.volume;
++}
+ void set_volume(float v) {
+     using namespace hle;
+     Host &h = host();
+diff --git a/runtime/audio_iface.h b/runtime/audio_iface.h
+index 5083b55..4685881 100644
+--- a/runtime/audio_iface.h
++++ b/runtime/audio_iface.h
+@@ -12,6 +12,7 @@ std::vector<u8> pipe_read(u32 pipe, u32 size);       // ReadPipe / ReadPipeIfPos
+ u32 pipe_readable(u32 pipe);                         // GetPipeReadableSize
+ u16 recv_data(u32 reg);                              // RecvData: 0 when on, 1 when off/asleep
+ void set_volume(float v);  // host output gain (0..1), from the in-game menu
++float volume();            // the one in use
+ void flush();              // drops the sound waiting to be played (after fast forward: no lag behind the picture)
+ bool tick();  // one audio frame (160 samples at 32728 Hz); true if the DSP is running (-> interrupt)
+ }  // namespace audio
+diff --git a/runtime/frontend.cpp b/runtime/frontend.cpp
+index 65ff6d0..ff968a4 100644
+--- a/runtime/frontend.cpp
++++ b/runtime/frontend.cpp
+@@ -42,6 +42,7 @@
+ #include "newversion.h"
+ #include "stacks.h"
+ #include "touch.h"
++#include "robot.h"
+ #include "uiview.h"
+ #include "look.h"
+ #include "search.h"
+@@ -454,6 +455,7 @@ static bool ff_input;                    // the button is held (this frame's inp
+ static bool ff_on;                       // fast forward is in effect
+ static std::atomic<int> speed_now{100};  // the speed in effect, in percent: the setting's, or fast forward's
+ static int game_speed() { return speed_now.load(std::memory_order_relaxed); }
++int frontend_speed_now() { return game_speed(); }
+ bool frontend_fast_forward() { return ff_on; }
+ // The fast forward speed in effect for a setting: the setting, or, when it is not above the game speed (which made
+ // holding the button do nothing), the next of 200 / 300 / 400 / 800% that is (the menu shows this one too). 0: off.
+@@ -814,6 +816,7 @@ static std::condition_variable gpu_cv;
+ static bool gpu_wake;
+ 
+ namespace kernel {
++size_t live_lines_read();  // (services/hid.cpp)
+ void frontend_wake() {
+     std::lock_guard<std::mutex> lk(gpu_m);
+     gpu_wake = true;
+@@ -1143,6 +1146,10 @@ extern std::string g_start_game;  // main.cpp: (multi-game app) the game playing
+ #endif
+     LOG("frontend: restarting\n");
+     unsetenv("RECOMP_INPUT");  // a test script runs once
++    if (robot::on()) {  // (the robot's goes on after the lines it has written so far)
++        setenv("RECOMP_LIVE_SKIP", std::to_string(kernel::live_lines_read()).c_str(), 1);
++        robot::note("restart");
++    }
+     if (g_exit_hook) g_exit_hook();
+     mods::closing();
+     rt_log_pause(true);
+@@ -2646,6 +2653,7 @@ static int present(int gen = -1, SDL_Texture *top_over = nullptr, bool fresh = t
+         return 2;
+     }
+     write_window_shot(renderer, "window");
++    robot::present(renderer, frame_count + 1);
+     present_renderer(renderer);
+     repeats::drawn(std::chrono::duration<double, std::milli>(steady_clock::now() - t).count(), pass_present_ms);
+     if (new_top && !top_over) pacing::shown(), pacing::moment(top_moment, false);
+diff --git a/runtime/gifts.cpp b/runtime/gifts.cpp
+index 42351bd..f9d24ae 100644
+--- a/runtime/gifts.cpp
++++ b/runtime/gifts.cpp
+@@ -405,6 +405,14 @@ void set_move(u32 id, int slot, const Move &mv) {
+     std::lock_guard<std::mutex> l(m_);
+     edits[id].moves[slot] = mv;
+ }
++int dragon_balls() {
++    if (blocked()) return -1;
++    const u32 game = kernel::guest_readable(kGame, 4) ? r32(kGame) : 0, vars = game && readable(game + kVariables, 4) ? r32(game + kVariables) : 0;
++    if (!readable(vars, 4) || !readable(vars + kDragonBalls, 4 * 7)) return -1;
++    int n = 0;
++    for (int i = 0; i < 7; i++) n += r32(vars + kDragonBalls + 4 * i) != 0;
++    return n;
++}
+ void recruit(u32 id) {
+     std::lock_guard<std::mutex> l(m_);
+     edits[id].recruit = true;
+diff --git a/runtime/gifts.h b/runtime/gifts.h
+index da222c6..fed990b 100644
+--- a/runtime/gifts.h
++++ b/runtime/gifts.h
+@@ -40,5 +40,6 @@ constexpr int kMaxLevel = 100;
+ void set_level(u32 id, int level);
+ void set_move(u32 id, int slot, const Move &m);
+ void recruit(u32 id);
++int dragon_balls();  // how many are held (-1: cannot be read now), for the test robot (robot.h)
+ 
+ }  // namespace gifts
+diff --git a/runtime/lang.cpp b/runtime/lang.cpp
+index 1282899..215e0f1 100644
+--- a/runtime/lang.cpp
++++ b/runtime/lang.cpp
+@@ -1666,7 +1666,11 @@ const Entry *find(std::string_view en) {
+ 
+ }  // namespace
+ 
++bool known(const std::string &english) { return find(english) != nullptr; }
++static thread_local bool as_written;
++void english(bool on) { as_written = on; }
+ int current() {
++    if (as_written) return 0;
+     std::lock_guard<std::mutex> lock(m);
+     if (cur < 0) {
+         const std::string s = profile::language_code();  // (the European version has no update RomFS of its own for each)
+diff --git a/runtime/lang.h b/runtime/lang.h
+index f0fad40..c95d04b 100644
+--- a/runtime/lang.h
++++ b/runtime/lang.h
+@@ -8,6 +8,8 @@
+ namespace lang {
+ int current();   // 0 English, 1 French, 2 German, 3 Italian, 4 Spanish
+ void refresh();  // the game's language may have changed (profile::set_language)
++bool known(const std::string &english);  // the table has it (a name of the player's or a mod's is not in it)
++void english(bool on);  // (robot.h) this thread's words in English for now
+ void test_only(const std::string &code);  // (tests) the menu's words in that language from now on
+ const char *code();  // "en", "fr", "de", "it", "es"
+ // the text in the game's language: the table's (which lives as long as the program), else the one given
+diff --git a/runtime/menu.cpp b/runtime/menu.cpp
+index 7042255..03db591 100644
+--- a/runtime/menu.cpp
++++ b/runtime/menu.cpp
+@@ -17,6 +17,7 @@
+ #include <vector>
+ 
+ #include "air.h"
++#include "robot.h"
+ #include "audio_iface.h"
+ #include "bind.h"
+ #include "cloud.h"
+@@ -278,7 +279,7 @@ void cloud_rows(Rows &r) {
+            "Copy your bucket's line first - s3://<key ID>:<application key>@<endpoint>/<bucket> - then select this. "
+            "Every game on this " + std::string(kDevice) + " uses it.",
+            [] {
+-               char *str = SDL_GetClipboardText();
++               char *str = robot::on() ? SDL_strdup("") : SDL_GetClipboardText();  // (a test never reads the clipboard)
+                std::string why;
+                if (cloud_connect(str ? str : "", &why)) say("Connected");
+                else say(T("Can't connect: ") + T(why));
+@@ -919,6 +920,7 @@ Rows rows(Page p) {
+                    std::ofstream(to, std::ios::binary) << report::text();
+                    return say("Copied: now paste it into your report");
+                }
++               if (robot::instead("clipboard", report::text())) return say("Copied: now paste it into your report");
+                say(SDL_SetClipboardText(report::text().c_str()) ? "Copied: now paste it into your report" : "Could not copy it");
+            });
+         break;
+@@ -1302,6 +1304,7 @@ void skip_ring(float k, float done) {
+ }
+ 
+ #include "menu_together.h"
++#include "menu_robot.h"
+ #include "menu_fps.h"
+ 
+ // ---- software keyboard (swkbd.h): a text field over the game while it waits for typed text
+@@ -1418,7 +1421,7 @@ bool kb_event(const SDL_Event &ev) {
+             if (cmd) kb_text.clear();
+             else kb_backspace();
+         } else if (cmd && k == SDL_SCANCODE_V) {
+-            if (char *c = SDL_GetClipboardText()) {
++            if (char *c = robot::on() ? SDL_strdup("") : SDL_GetClipboardText()) {
+                 kb_insert(c);
+                 SDL_free(c);
+             }
+@@ -2149,6 +2152,7 @@ bool handle_event(const SDL_Event &ev, const bind::Input &in) {
+ 
+ void update() {
+     if (kept_anew > 0) kept_anew = -1;
++    if (robot::on()) robot_update();
+     if (const std::string m = gifts::take_message(); !m.empty()) notice(m, 4000);
+     swkbd::Request r;
+     if (swkbd::pending(&r) && (!kb_open || r.serial != kb.serial)) {
+diff --git a/runtime/menu.h b/runtime/menu.h
+index 2c6b501..9c0e86e 100644
+--- a/runtime/menu.h
++++ b/runtime/menu.h
+@@ -46,6 +46,8 @@ bool frontend_typing();  // the game's own keyboard is up and the host keyboard
+ void frontend_set_split(bool on);  // separate windows, one per screen
+ void frontend_set_scale_mode(int mode);  // 0 auto, 1-4
+ int frontend_current_scale();            // the internal resolution in use (0 without Metal)
++int frontend_speed_now();                // the speed in effect, in percent (fast forward's while it is held)
++std::string frontend_prompt_kind();      // whose buttons the prompts show: "xbox", "keyboard", ...
+ void frontend_controls_changed();        // a key or button was changed (bind.h): the prompts show the new one
+ void frontend_pad_prompts_changed();     // the "Button prompts" setting (g_settings.pad_prompts) changed
+ [[noreturn]] void frontend_restart();
+diff --git a/runtime/menu_robot.h b/runtime/menu_robot.h
+new file mode 100644
+index 0000000..4ae332b
+--- /dev/null
++++ b/runtime/menu_robot.h
+@@ -0,0 +1,121 @@
++// The test robot's questions to the menu (robot.h). A part of menu.cpp, which includes it inside its own namespace.
++
++// in English while it lives, whatever the game's language: the names the robot's list knows the rows by
++struct InEnglish {
++    InEnglish() { lang::english(true); }
++    ~InEnglish() { lang::english(false); }
++};
++
++// the page at that place of the stack: its title, or for one of many (a mod, a profile) the page it was opened from
++std::string robot_page(size_t i) {
++    const Page p = stack[i].page;
++    const std::string t = p == MAIN ? "Menu" : title(p);
++    return p == MAIN || lang::known(t) ? t : (i ? robot_page(i - 1) : "") + " > one";
++}
++const char *robot_kind(const Row &r) {
++    return r.kind == SECTION ? "section" : r.kind == INFO ? "info" : r.kind == TEXT ? "text" : r.sw >= 0 ? "switch"
++           : r.change ? "value" : r.opens != NONE ? "page" : r.activate ? "action" : "dead";
++}
++std::string robot_row(const Row &e, const Row &shown, int i) {
++    return "\"row\": " + std::to_string(i) + ", \"kind\": \"" + robot_kind(e) + "\", \"label\": " + robot::quote(e.label) +
++           ", \"shown\": " + robot::quote(shown.label) + ", \"value\": " + robot::quote(e.value) + ", \"on\": " + std::to_string(e.sw) +
++           ", \"acts\": " + (e.activate ? "true" : "false") + ", \"note\": " + robot::quote(e.note);
++}
++Rows robot_rows(Page p) {
++    InEnglish e;
++    return rows(p);
++}
++
++// every page that a row opens, from the list of pages on
++void robot_list() {
++    std::set<std::string> been;
++    const std::vector<Level> kept = stack;
++    std::function<void(const std::string &, int)> visit = [&](const std::string &way, int depth) {
++        const Page p = stack.back().page;
++        const Rows en = robot_rows(p), now = rows(p);
++        std::string name;
++        {
++            InEnglish e;
++            name = robot_page(stack.size() - 1);
++        }
++        if (!been.insert(std::to_string((int)p) + "|" + name).second) return;
++        robot::note("page", "\"page\": " + robot::quote(name) + ", \"id\": " + std::to_string((int)p) + ", \"way\": [" + way + "]");
++        for (int i = 0; i < (int)en.size(); i++)
++            robot::note("item", "\"page\": " + robot::quote(name) + ", " + robot_row(en[i], i < (int)now.size() ? now[i] : en[i], i));
++        if (depth > 7) return;
++        for (const Row &r : en) {
++            if (r.opens == NONE || !r.activate) continue;
++            const std::vector<Level> here = stack;
++            r.activate();  // (only opens its page)
++            if (stack.size() > here.size()) visit(way + (way.empty() ? "" : ", ") + robot::quote(r.label), depth + 1);
++            stack = here;
++        }
++    };
++    stack = {{MAIN, 0}};
++    visit("", 0);
++    stack = kept;
++    robot::note("list_end");
++}
++
++void robot_see(const std::string &tag) {
++    std::string s = "\"tag\": " + robot::quote(tag) + ", \"open\": " + (open_ ? "true" : "false") + ", \"keyboard\": " + (kb_open ? "true" : "false");
++    s += ", \"language\": " + robot::quote(lang::code());
++    s += ", \"waits\": " + std::string(waiting != bind::NONE ? "true" : "false");
++    s += ", \"message\": " + robot::quote(SDL_GetTicks() < toast_until ? toast : "");
++    {
++        std::lock_guard<std::mutex> g(notice_m);
++        s += ", \"notice\": " + robot::quote(SDL_GetTicks() < notice_until ? notice_text : "");
++    }
++    s += ", \"question\": [";
++    if (asked != together::NONE)
++        for (size_t i = 0; i < ask_choices.size(); i++) s += (i ? ", " : "") + robot::quote(ask_choices[i].label);
++    s += "], \"choice\": " + std::to_string(asked != together::NONE ? ask_sel : -1);
++    if (open_ && !stack.empty()) {
++        const Page p = stack.back().page;
++        const Rows en = robot_rows(p), now = rows(p);
++        InEnglish e;
++        s += ", \"page\": " + robot::quote(robot_page(stack.size() - 1)) + ", \"id\": " + std::to_string((int)p) + ", \"depth\": " + std::to_string(stack.size());
++        s += ", \"at\": " + std::to_string(stack.back().sel) + ", \"rows\": [";
++        for (int i = 0; i < (int)en.size(); i++) s += (i ? ", {" : "{") + robot_row(en[i], i < (int)now.size() ? now[i] : en[i], i) + "}";
++        s += "]";
++    }
++    robot::note("see", s);
++}
++
++void robot_facts(const std::string &tag) {
++    std::string s = "\"tag\": " + robot::quote(tag) + ", \"cheats\": [";
++    for (int i = 0; i < (int)profile::cheats().size(); i++) s += (i ? ", " : "") + profile::robot_cheat(i);
++    s += "], \"blocked\": " + robot::quote(gifts::configured() && gifts::blocked() ? gifts::blocked() : "");
++    std::vector<gifts::Character> all;
++    if (gifts::configured() && gifts::characters(all)) {
++        int allies = 0, low = 1000, high = 0;
++        for (const gifts::Character &c : all)
++            if (c.ally) allies++, low = std::min(low, c.level), high = std::max(high, c.level);
++        s += ", \"characters\": " + std::to_string(all.size()) + ", \"allies\": " + std::to_string(allies) + ", \"lowest\": " + std::to_string(low) +
++             ", \"highest\": " + std::to_string(high);
++    }
++    if (gifts::configured()) s += ", \"dragon_balls\": " + std::to_string(gifts::dragon_balls());
++    s += ", \"values\": " + profile::robot_values();
++    // what the program goes by now, asked where it is used and not from the settings
++    s += ", \"works\": {\"Resolution\": " + std::to_string(gpu::scale()) + ", \"Volume\": " + std::to_string(std::lround(audio::volume() * 100)) +
++         ", \"Texture pack\": " + (texpack::enabled() ? "1" : "0") + ", \"Game speed\": " + std::to_string(frontend_speed_now()) +
++         ", \"Button prompts\": " + robot::quote(frontend_prompt_kind()) + ", \"clock\": " + robot::quote(clock_text("%Y %m %d %H %M")) + "}";
++    robot::note("facts", s);
++}
++
++void robot_update() {
++    std::string q;
++    while (robot::next(q)) {
++        const size_t at = q.find(' ');
++        const std::string what = q.substr(0, at), rest = at == std::string::npos ? "" : q.substr(at + 1);
++        if (what == "LIST") robot_list();
++        else if (what == "SEE") robot_see(rest);
++        else if (what == "FACTS") robot_facts(rest);
++        else if (what == "SPOIL") robot::note("spoilt", "\"cheat\": " + robot::quote(rest) + ", \"values\": " + std::to_string(profile::robot_spoil(rest)));
++        else if (what == "WATCH") robot::watch(rest == "1");
++        else if (what == "OPEN" || what == "PAUSE" || what == "BATTLE") {
++            if (!robot::jump(q)) robot::note("jump", "\"to\": " + robot::quote(q) + ", \"done\": false");
++        } else if (what == "MARK") robot::note("mark", "\"text\": " + robot::quote(rest));
++        else robot::note("unknown", "\"asked\": " + robot::quote(q));
++    }
++}
+diff --git a/runtime/newversion.cpp b/runtime/newversion.cpp
+index 73a7e82..099dc9f 100644
+--- a/runtime/newversion.cpp
++++ b/runtime/newversion.cpp
+@@ -23,6 +23,7 @@
+ #endif
+ 
+ #include "lang.h"
++#include "robot.h"
+ #include "loader.h"
+ #include "menu.h"
+ #include "profile.h"
+@@ -194,7 +195,7 @@ std::string this_version() { return current.empty() || current[0] == 'v' ? curre
+ bool open_page() {
+     const std::string url = "https://github.com/" + repo + "/releases/latest";
+     LOG("[update] opening %s\n", url.c_str());
+-    return SDL_OpenURL(url.c_str());
++    return robot::instead("page", url) || SDL_OpenURL(url.c_str());
+ }
+ 
+ }  // namespace newversion
+diff --git a/runtime/platform_posix.cpp b/runtime/platform_posix.cpp
+index 0baf8aa..68ffb12 100644
+--- a/runtime/platform_posix.cpp
++++ b/runtime/platform_posix.cpp
+@@ -21,6 +21,7 @@
+ #include <string>
+ #include <vector>
+ 
++#include "robot.h"
+ #include "uiview.h"
+ 
+ namespace platform {
+@@ -39,7 +40,7 @@ std::string app_data_dir() {
+ 
+ const char *module_suffix() { return ".so"; }
+ 
+-void open_folder(const std::string &path) { SDL_OpenURL(("file://" + path).c_str()); }
++void open_folder(const std::string &path) { if (!robot::instead("folder", path)) SDL_OpenURL(("file://" + path).c_str()); }
+ 
+ std::string device_name() {
+     char name[HOST_NAME_MAX + 1] = {};
+diff --git a/runtime/platform_win32.cpp b/runtime/platform_win32.cpp
+index 40a26a1..9858a8b 100644
+--- a/runtime/platform_win32.cpp
++++ b/runtime/platform_win32.cpp
+@@ -14,6 +14,7 @@
+ #include <exception>
+ #include <string>
+ 
++#include "robot.h"
+ #include "uiview.h"
+ 
+ // files are opened in binary mode (MinGW's default is text, which would mangle game data)
+@@ -57,7 +58,7 @@ std::string app_data_dir() {
+ 
+ const char *module_suffix() { return ".dll"; }
+ 
+-void open_folder(const std::string &path) { SDL_OpenURL(("file:///" + path).c_str()); }
++void open_folder(const std::string &path) { if (!robot::instead("folder", path)) SDL_OpenURL(("file:///" + path).c_str()); }
+ 
+ std::string device_name() {
+     char name[(MAX_COMPUTERNAME_LENGTH + 1) * 4] = {};
+diff --git a/runtime/profile.cpp b/runtime/profile.cpp
+index 1aa6d58..870ea27 100644
+--- a/runtime/profile.cpp
++++ b/runtime/profile.cpp
+@@ -482,6 +482,7 @@
+ #include "mods.h"
+ #include "modchars.h"
+ #include "modforms.h"
++#include "robot.h"
+ extern std::string g_screens_shot;  // (frontend.cpp)
+ 
+ // the game's classes (tools/recomp/rtti.py), for symbols
+@@ -1692,6 +1693,10 @@ bool parse_line(const std::string &line, std::string &err) {
+             streetpass::install();
+             return true;
+         }
++        if (n.size() + 2 == t.size() && k == "robot" && n.size() == 11) {
++            robot::install_game(n);
++            return true;
++        }
+         if (n.size() == 1 && k == "gifts") {
+             gifts::install(n[0]);
+             return true;
+@@ -3446,6 +3451,10 @@ void ui_top_hook(CPU *c) {
+         if (r.hide >= 0) hook_root_show(root, dl);
+         roots_changed();
+     };
++    if (robot::on() && kernel::guest_readable(c->r[2], 64)) {  // (every layout the game loads, whether a rule names it or not)
++        const char *n = (const char *)(g_mem + c->r[2]);
++        robot::note("layout", "\"file\": " + robot::quote(std::string(n, strnlen(n, 64))) + ", \"top\": " + (c->r[3] & 0x01000000u ? "false" : "true"));
++    }
+     for (const UiTop &r : ui_tops) {
+         if (r.fn != pc) continue;
+         const u32 name = c->r[2];
+@@ -3635,6 +3644,7 @@ void ui_top_hook(CPU *c) {
+ 
+ // (on a game thread, as it dispatches to a "cheat ... returns" function) an entry that is on, and whose "if" holds,
+ // makes the call return its number at once
++static std::atomic<u32> cheat_returned[64];  // (robot.h: how often the game got an entry's answer)
+ static void cheat_return_hook(CPU *c) {
+     if (air::in_company()) return;  // (no cheats against, or with, another player)
+     const u32 pc = c->pc & ~1u;
+@@ -3652,6 +3662,7 @@ static void cheat_return_hook(CPU *c) {
+         static std::atomic<int> logged;
+         if (logged++ < 8)
+             LOG("[cheat] %s: %08x returns %u at once (lr=%08x)\n", cheat_list[r.cheat].label.c_str(), pc, r.ret, c->r[14]);
++        if (r.cheat < 64) cheat_returned[r.cheat]++;
+         c->r[0] = r.ret;
+         c->pc = c->r[14];
+         return;
+@@ -4728,4 +4739,51 @@ bool cheat_use(int i) {
+     return done;
+ }
+ 
++
++// ---- the test robot (robot.h)
++std::string robot_cheat(int i) {
++    const Cheat &ch = cheat_list[i];
++    std::string s = "{\"label\": " + robot::quote(ch.label) + ", \"switch\": " + (ch.toggle ? "true" : "false") + ", \"on\": " + (ch.on ? "true" : "false") +
++                    ", \"remember\": " + (ch.remember ? "true" : "false") + ", \"ready\": " + (cheat_ready(i) ? "true" : "false");
++    int returns = 0;
++    for (const CheatReturn &r : cheat_returns) returns += r.cheat == i;
++    s += ", \"returns\": " + std::to_string(returns) + ", \"returned\": " + std::to_string(i < 64 ? (u32)cheat_returned[i] : 0) + ", \"writes\": [";
++    bool first = true;
++    for (const CheatWrite &w : cheat_writes) {
++        if (w.cheat != i || w.value < 0) continue;
++        s64 is = 0, want = w.n;
++        u32 at = 0;
++        const bool ok = value_now(w.value, is, &at) && (w.from < 0 || value_now(w.from, want));
++        char b[200];
++        snprintf(b, sizeof b, ", \"readable\": %s, \"at\": %u, \"is\": %lld, \"want\": %lld, \"when\": %s}", ok ? "true" : "false", at, (long long)is,
++                 (long long)want, w.cond < 0 || cond_now(w.cond) ? "true" : "false");
++        s += (first ? "{\"value\": " : ", {\"value\": ") + robot::quote(values[w.value].name) + b;
++        first = false;
++    }
++    return s + "]}";
++}
++int robot_spoil(const std::string &label) {
++    int n = 0;
++    for (const CheatWrite &w : cheat_writes) {
++        if (cheat_list[w.cheat].label != label || w.value < 0 || !cond_now(w.cond)) continue;
++        Value v = values[w.value];
++        read_value(v);
++        s64 want = w.n;
++        if (!v.ok || v.type == 'r' || v.type == 'd' || (w.from >= 0 && !value_now(w.from, want))) continue;
++        if (want <= 0) continue;  // (nothing smaller to set it to)
++        write_value(v, want / 2);
++        n++;
++    }
++    return n;
++}
++std::string robot_values() {
++    std::string s = "{";
++    for (int i = 0; i < (int)values.size(); i++) {
++        s64 v;
++        if (values[i].name.empty()) continue;
++        s += (s.size() > 1 ? ", " : "") + robot::quote(values[i].name) + ": " + (value_now(i, v) ? std::to_string(v) : "null");
++    }
++    return s + "}";
++}
++
+ }  // namespace profile
+diff --git a/runtime/profile.h b/runtime/profile.h
+index dab0b3b..322f629 100644
+--- a/runtime/profile.h
++++ b/runtime/profile.h
+@@ -277,6 +277,10 @@ struct Partners {
+ };
+ const Partners &partners();
+ bool cheat_ready(int i, bool tell = false);  // its values are there and their conditions hold
++// (robot.h) what entry i writes, as JSON; those numbers set to something else (how many); every value read now
++std::string robot_cheat(int i);
++int robot_spoil(const std::string &label);
++std::string robot_values();
+ bool cheat_use(int i);    // a give: written now (false: not ready); a toggle: switched
+ // read from guest memory now, from any thread (runtime flags: as of the last update)
+ bool value_now(int i, s64 &v, u32 *at = nullptr);
+diff --git a/runtime/robot.cpp b/runtime/robot.cpp
+new file mode 100644
+index 0000000..58b9fd4
+--- /dev/null
++++ b/runtime/robot.cpp
+@@ -0,0 +1,128 @@
++// The test robot's side of the program (robot.h).
++#include "robot.h"
++
++#include <cstdio>
++#include <cstdlib>
++#include <mutex>
++
++#include "rt.h"
++
++namespace robot {
++namespace {
++
++std::mutex file_m, ask_m;
++std::deque<std::string> asked;
++bool watching = false;
++
++const char *path() {
++    static const char *p = getenv("RECOMP_ROBOT");
++    return p && *p ? p : nullptr;
++}
++
++}  // namespace
++
++bool on() { return path() != nullptr; }
++
++std::string quote(const std::string &s) {
++    std::string o = "\"";
++    for (const char ch : s) {
++        const unsigned char c = (unsigned char)ch;
++        if (c == '"' || c == '\\') o += '\\', o += ch;
++        else if (c == '\n') o += "\\n";
++        else if (c < 0x20) {
++            char b[8];
++            snprintf(b, sizeof b, "\\u%04x", c);
++            o += b;
++        } else o += ch;
++    }
++    return o + "\"";
++}
++
++void note(const char *event, const std::string &fields) {
++    if (!on()) return;
++    std::lock_guard<std::mutex> lock(file_m);
++    static FILE *f = fopen(path(), "ab");  // (added to: a restart of the game goes on in the same file)
++    if (!f) return;
++    fprintf(f, "{\"ev\": \"%s\", \"frame\": %llu%s%s}\n", event, (unsigned long long)g_frame, fields.empty() ? "" : ", ", fields.c_str());
++    fflush(f);
++}
++
++void ask(const std::string &what) {
++    if (!on()) return;
++    std::lock_guard<std::mutex> lock(ask_m);
++    asked.push_back(what);
++}
++bool next(std::string &what) {
++    std::lock_guard<std::mutex> lock(ask_m);
++    if (asked.empty()) return false;
++    what = asked.front();
++    asked.pop_front();
++    return true;
++}
++
++bool instead(const char *what, const std::string &detail) {
++    if (!on()) return false;
++    note("outside", "\"what\": " + quote(what) + ", \"detail\": " + quote(detail));
++    return true;
++}
++
++bool Flashes::add(unsigned long long frame, const Cells &c, Flash &out) {
++    seen.push_back({frame, c});
++    // (the picture before a flash, the flash, and the one after it: this one)
++    while (seen.size() > (size_t)kLongest + 2) seen.pop_front();
++    const int n = (int)seen.size();
++    for (int len = 1; len <= n - 2; len++) {
++        const Cells &before = seen[n - 2 - len].c;
++        int light = 0, dark = 0;
++        for (int i = 0; i < W * H; i++) {
++            const int lo = std::min(before[i], c[i]), hi = std::max(before[i], c[i]);
++            bool l = true, d = true;
++            for (int k = n - 1 - len; k < n - 1; k++) l &= seen[k].c[i] >= hi + kStep, d &= seen[k].c[i] <= lo - kStep;
++            light += l, dark += d;
++        }
++        if (std::max(light, dark) < kCells) continue;
++        out = {seen[n - 1 - len].frame, len, std::max(light, dark), light >= dark};
++        const Seen last = seen.back();
++        seen.clear();  // (told once)
++        seen.push_back(last);
++        return true;
++    }
++    return false;
++}
++
++void watch(bool w) { watching = w; }
++
++void present(SDL_Renderer *r, unsigned long long frame) {
++    if (!on()) return;
++    static Flashes *flashes;
++    if (!watching) return void((delete flashes, flashes = nullptr));
++    if (!flashes) flashes = new Flashes;
++    int lw = 0, lh = 0;
++    SDL_RendererLogicalPresentation mode = SDL_LOGICAL_PRESENTATION_DISABLED;
++    SDL_GetRenderLogicalPresentation(r, &lw, &lh, &mode);
++    SDL_SetRenderLogicalPresentation(r, 0, 0, SDL_LOGICAL_PRESENTATION_DISABLED);  // (all of the window)
++    SDL_Surface *s = SDL_RenderReadPixels(r, nullptr);
++    SDL_SetRenderLogicalPresentation(r, lw, lh, mode);
++    if (!s) return;
++    SDL_Surface *c = SDL_ConvertSurface(s, SDL_PIXELFORMAT_ABGR8888);
++    SDL_DestroySurface(s);
++    if (!c) return;
++    Flashes::Cells cells{};
++    for (int y = 0; y < Flashes::H; y++)
++        for (int x = 0; x < Flashes::W; x++) {  // (64 points of each cell)
++            int sum = 0;
++            for (int k = 0; k < 64; k++) {
++                const int px = (int)((x + (k % 8 + 0.5f) / 8) * c->w / Flashes::W), py = (int)((y + (k / 8 + 0.5f) / 8) * c->h / Flashes::H);
++                const u8 *p = (const u8 *)c->pixels + (size_t)py * c->pitch + (size_t)px * 4;
++                sum += (p[0] * 77 + p[1] * 150 + p[2] * 29) >> 8;
++            }
++            cells[y * Flashes::W + x] = (unsigned char)(sum / 64);
++        }
++    SDL_DestroySurface(c);
++    Flashes::Flash f;
++    if (flashes->add(frame, cells, f))
++        note("flash", "\"from\": " + std::to_string(f.from) + ", \"pictures\": " + std::to_string(f.length) + ", \"percent\": " +
++                          std::to_string(f.cells * 100 / (Flashes::W * Flashes::H)) + ", \"light\": " + (f.light ? "true" : "false"));
++}
++
++}  // namespace robot
+diff --git a/runtime/robot.h b/runtime/robot.h
+new file mode 100644
+index 0000000..b19ccaa
+--- /dev/null
++++ b/runtime/robot.h
+@@ -0,0 +1,66 @@
++// The test robot's side of the program (tools/robot in fuseport's repository): what it needs to see and to ask, as
++// lines of JSON in the file RECOMP_ROBOT names. Nothing here runs without that variable. With it, what would reach
++// outside the test's own folder (a folder or a web page opened, the clipboard) is only noted down.
++//
++// Asked for with RECOMP_LIVE's "ROBOT <what>" (services/hid.cpp), done by the menu between two pictures:
++//   ROBOT LIST              every page of the menu and every row on it, in English (menu_robot.h)
++//   ROBOT SEE <tag>         what the menu shows now: the page, its rows, the chosen one, a message
++//   ROBOT FACTS <tag>       the cheats and what they write, the allies, the profile's values
++//   ROBOT SPOIL <cheat>     what that cheat writes set to something else first, so that its work can be seen
++//   ROBOT WATCH 1 | 0       the pictures watched for flashes from now on, or no longer
++//   ROBOT MARK <text>       a note of the robot's own
++//   ROBOT OPEN <n> | PAUSE | BATTLE <group>   straight into one of the game's menus or a battle (robot_game.cpp)
++#pragma once
++#include <SDL3/SDL.h>
++
++#include <array>
++#include <deque>
++#include <string>
++#include <vector>
++
++namespace robot {
++
++bool on();
++std::string quote(const std::string &s);  // as a JSON string
++// one line: {"ev": "<event>", "frame": <n>, <fields>}; fields is JSON without its braces ("" for none)
++void note(const char *event, const std::string &fields = "");
++
++void ask(const std::string &what);           // (any thread) "LIST", "SEE x", ...
++bool next(std::string &what);                // (the menu) the next thing asked for
++
++// something outside that would have been opened: noted instead (true: done with)
++bool instead(const char *what, const std::string &detail);
++
++// Flashes: a picture much lighter (or darker) in a good part of the screen than what was there before AND what comes
++// after it, gone again within a few pictures. A change that stays is no flash, and neither is a fade.
++class Flashes {
++public:
++    static constexpr int W = 16, H = 9;
++    using Cells = std::array<unsigned char, W * H>;  // the picture's brightness, cell by cell
++    struct Flash {
++        unsigned long long from = 0;  // the first picture of it
++        int length = 0;               // pictures
++        int cells = 0;                // how much of the screen, of W * H
++        bool light = true;            // lighter than what is around it, else darker
++    };
++    // the next picture; true: a flash ended just before it
++    bool add(unsigned long long frame, const Cells &c, Flash &out);
++    static constexpr int kLongest = 12;   // pictures (0.2 s at 60 a second)
++    static constexpr int kStep = 64;      // of 255
++    static constexpr int kCells = W * H / 4;
++
++private:
++    struct Seen {
++        unsigned long long frame;
++        Cells c;
++    };
++    std::deque<Seen> seen;
++};
++
++void present(SDL_Renderer *r, unsigned long long frame);  // (frontend.cpp) the finished picture, before it is shown
++void watch(bool on);
++
++void install_game(const std::vector<Uint32> &places);  // (profile.cpp) the "extra robot" line
++bool jump(const std::string &to);                      // false: this game has no such line
++
++}  // namespace robot
+diff --git a/runtime/robot_game.cpp b/runtime/robot_game.cpp
+new file mode 100644
+index 0000000..74c5878
+--- /dev/null
++++ b/runtime/robot_game.cpp
+@@ -0,0 +1,84 @@
++// The test robot's ways into the game's own menus and into a battle (robot.h), for games whose profile has an
++// "extra robot" line (Dragon Ball Fusions 2.2.0). Only asked for with "ROBOT OPEN <n>", "ROBOT PAUSE" and
++// "ROBOT BATTLE <group>"; each is what the game itself does when the player talks to somebody, presses Start or is
++// caught by an enemy, asked for from the field's update.
++#include <deque>
++#include <mutex>
++
++#include "cpu.h"
++#include "kernel.h"
++#include "robot.h"
++#include "rt.h"
++
++namespace robot {
++namespace {
++
++// (in the line's order)
++enum At { FIELD_UPDATE, SERVICE /* (who, which, text) */, SET_WORD /* (where, what) */, FIELD /* the field's object */,
++          PAUSE /* (scenes, sound) */, SCENES, GROUP_LOAD /* (groups, list, group) */, BATTLE_ASK /* (field, 0, group) */,
++          GROUP_DONE /* (groups) */, GROUPS, GAME, PLACES };
++u32 at[PLACES];
++std::mutex m;
++std::deque<std::string> wanted;
++
++void field_step(CPU *c) {
++    static bool inside;
++    if (inside) return;
++    std::string w;
++    {
++        std::lock_guard<std::mutex> lock(m);
++        if (wanted.empty()) return;
++        w = wanted.front();
++        wanted.pop_front();
++    }
++    inside = true;
++    auto word = [](u32 a) { return kernel::guest_readable(a, 4) ? r32(a) : 0u; };
++    bool done = false;
++    if (w.rfind("OPEN ", 0) == 0) {  // a service of the field's people, by its number, from a made-up person
++        static u32 who;
++        if (!who) who = mem::hle_alloc(0x1000);
++        const int n = atoi(w.c_str() + 5);
++        const u32 field = word(at[FIELD]);
++        if (who && field && n >= 0 && n < 12) {  // (a higher number would be written past the game's twelve flags)
++            w32(who + 0x14, who + 0x100);
++            rt_guest_call(c, at[SERVICE], who, (u32)n, 0xffffffffu, 0);
++            rt_guest_call(c, at[SET_WORD], field + 0x10b4, 0x64, 0, 0);  // (straight to its menu, without the talk)
++            done = true;
++        }
++    } else if (w == "PAUSE") {
++        if (const u32 s = word(at[SCENES])) rt_guest_call(c, at[PAUSE], s, 0, 0, 0), done = true;
++    } else if (w.rfind("BATTLE ", 0) == 0) {
++        const u32 group = (u32)strtoul(w.c_str() + 7, nullptr, 16), field = word(at[FIELD]), groups = word(at[GROUPS]), game = word(at[GAME]);
++        if (group && field && groups && game) {
++            w8(game + 0xc704, 1);
++            const u32 sp = c->r[13];
++            c->r[13] = (sp - 0x100) & ~7u;
++            w32(c->r[13], 0);
++            rt_guest_call(c, at[GROUP_LOAD], groups, 0, group, 0);
++            c->r[13] = sp;
++            w32(game + 0x968, 0), w32(game + 0x96c, 0), w32(field + 0xd0c, 0);  // (no enemy of the field behind it)
++            rt_guest_call(c, at[BATTLE_ASK], field, 0, group, 0);
++            w8(game + 0xc704, 0);
++            rt_guest_call(c, at[GROUP_DONE], groups, 0, 0, 0);
++            done = true;
++        }
++    }
++    note("jump", "\"to\": " + quote(w) + ", \"done\": " + (done ? "true" : "false"));
++    inside = false;
++}
++
++}  // namespace
++
++void install_game(const std::vector<u32> &places) {
++    if (!on() || places.size() != PLACES) return;
++    for (int i = 0; i < PLACES; i++) at[i] = places[i];
++    if (!rt_try_add_dispatch_hook(at[FIELD_UPDATE], field_step)) at[FIELD_UPDATE] = 0;
++}
++bool jump(const std::string &to) {
++    if (!at[FIELD_UPDATE]) return false;
++    std::lock_guard<std::mutex> lock(m);
++    wanted.push_back(to);
++    return true;
++}
++
++}  // namespace robot
+diff --git a/runtime/services/hid.cpp b/runtime/services/hid.cpp
+index 99c193d..f5eb3a4 100644
+--- a/runtime/services/hid.cpp
++++ b/runtime/services/hid.cpp
+@@ -15,6 +15,7 @@
+ #include "../settings.h"
+ #include "../look.h"
+ #include "../speedup.h"
++#include "../robot.h"
+ #include "../search.h"
+ 
+ extern std::atomic<bool> g_test_nodraw;       // (gpu.cpp)
+@@ -251,6 +252,11 @@ LiveCmd parse_live(const std::string &line) {
+         c.frames = 1;
+         return c;
+     }
++    if (line.rfind("ROBOT ", 0) == 0) {  // a question of the test robot's (robot.h)
++        c.memdump = "@robot:" + line.substr(6);
++        c.frames = 1;
++        return c;
++    }
+     if (line == "QUIT") {  // the run ends here (as RECOMP_FRAMES), once the commands before it are done
+         c.memdump = "@quit";
+         c.frames = 1;
+@@ -312,6 +318,7 @@ LiveCmd parse_live(const std::string &line) {
+ }  // namespace
+ // (runtime/quicksave.cpp) the lines a quick load's restart skips: through the command that asked for it
+ size_t live_resume_line() { return live_load_line; }
++size_t live_lines_read() { return live_lines; }
+ namespace {
+ bool live_lean = false;  // "DRAW 0"
+ bool live_shot_asked = false;
+@@ -404,6 +411,8 @@ void live_input(u32 &buttons, s16 &cx, s16 &cy, bool &touch, u16 &tx, u16 &ty) {
+         LOG("[live] command %zu starts (%d frames)\n", live.next, live.cur.frames);
+         if (live.cur.memdump == "@quit") {
+             frontend_live_key("@quit");
++        } else if (live.cur.memdump.rfind("@robot:", 0) == 0) {
++            robot::ask(live.cur.memdump.substr(7));
+         } else if (live.cur.memdump == "@QUICKSAVE") {
+             quicksave::save();
+         } else if (live.cur.memdump == "@QUICKLOAD") {
+diff --git a/tests/robot_test.cpp b/tests/robot_test.cpp
+new file mode 100644
+index 0000000..5b399a5
+--- /dev/null
++++ b/tests/robot_test.cpp
+@@ -0,0 +1,167 @@
++// The test robot's hooks (runtime/robot.h) without a game: the flashes it must see and the ones it must not, and the
++// list of the menu, walked through with real key presses.
++// Linked with all of the runtime's objects but main.cpp (see tools/robot/selftest.sh in fuseport's repository):
++//   robot_test <an empty folder>
++//   robot_test serve          in a run's own folder: the menu alone, answering RECOMP_LIVE as the game does (the robot's
++//                             own tests: tools/robot/selftest.py)
++#include <SDL3/SDL.h>
++
++#include <cstdio>
++#include <filesystem>
++#include <fstream>
++#include <string>
++
++#include "bind.h"
++#include "lang.h"
++#include "loader.h"
++#include "menu.h"
++#include "robot.h"
++#include "rt.h"
++#include "settings.h"
++
++char **g_argv;  // (main.cpp's)
++std::string g_save_base, g_start_game;
++
++static int fails, checks;
++#define CHECK(c) do { checks++; if (!(c)) printf("FAILED line %d: %s\n", __LINE__, #c), fails++; } while (0)
++
++static robot::Flashes::Cells plain(int v) {
++    robot::Flashes::Cells c;
++    c.fill((unsigned char)v);
++    return c;
++}
++// the flashes found in a row of pictures, each a brightness (or brightness + 1000: only the left half of the screen)
++static int found(const std::vector<int> &pictures, robot::Flashes::Flash *last = nullptr) {
++    robot::Flashes f;
++    robot::Flashes::Flash out;
++    int n = 0;
++    unsigned long long frame = 100;
++    for (const int v : pictures) {
++        auto c = plain(v >= 1000 ? 60 : v);
++        if (v >= 1000)
++            for (int i = 0; i < (int)c.size(); i++)
++                if (i % robot::Flashes::W < robot::Flashes::W / 2) c[i] = (unsigned char)(v - 1000);
++        if (f.add(frame++, c, out)) {
++            n++;
++            if (last) *last = out;
++        }
++    }
++    return n;
++}
++
++static std::string read(const std::string &p) {
++    std::ifstream f(p, std::ios::binary);
++    return {std::istreambuf_iterator<char>(f), {}};
++}
++static void press(SDL_Scancode k) {
++    SDL_Event e{};
++    e.type = SDL_EVENT_KEY_DOWN;
++    e.key.scancode = k;
++    bind::Input in;
++    in.dev = bind::KEY, in.code = k;
++    menu::handle_event(e, in);
++}
++
++namespace kernel { static size_t lines; size_t live_lines_read() { return lines; } }  // (in place of services/hid.cpp's)
++static int serve(char **argv) {
++    g_argv = argv;
++    g_save_base = "save";
++    std::filesystem::create_directories("save/00040000001aa900");
++    g_game.program_id = 0x00040000001aa900;
++    settings_load();
++    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
++    SDL_Window *w = nullptr;
++    SDL_Renderer *r = nullptr;
++    if (!SDL_Init(SDL_INIT_VIDEO) || !SDL_CreateWindowAndRenderer("t", 1280, 720, 0, &w, &r)) return 2;
++    menu::init(w, r);
++    const size_t skip = getenv("RECOMP_LIVE_SKIP") ? strtoul(getenv("RECOMP_LIVE_SKIP"), nullptr, 10) : 0;
++    FILE *f = fopen(getenv("RECOMP_LIVE"), "r");
++    std::string part;
++    int wait = 0;
++    robot::note("start");
++    for (const Uint64 end = SDL_GetTicks() + 120000; f && SDL_GetTicks() < end; g_frame++) {
++        char b[512];
++        clearerr(f);
++        if (wait > 0) wait--;
++        else if (fgets(b, sizeof b, f)) part += b;
++        if (!part.empty() && part.back() == '\n') {
++            part.pop_back();
++            const std::string line = part;
++            part.clear();
++            if (++kernel::lines > skip) {
++                if (line.rfind("ROBOT ", 0) == 0) robot::ask(line.substr(6));
++                else if (line.rfind("KEY ", 0) == 0) press(SDL_GetScancodeFromName(line.c_str() + 4));
++                else if (line.rfind("WAIT ", 0) == 0) wait = atoi(line.c_str() + 5);
++                else if (line == "QUIT") return 0;
++            }
++        }
++        menu::update();
++        SDL_RenderClear(r);
++        menu::draw();
++        robot::present(r, g_frame);
++        SDL_RenderPresent(r);
++        SDL_Delay(1);
++    }
++    return 3;
++}
++
++int main(int argc, char **argv) {
++    if (argc > 1 && std::string(argv[1]) == "serve") return serve(argv);
++    robot::Flashes::Flash f;
++    CHECK(found({60, 60, 250, 60, 60}, &f) == 1 && f.light && f.length == 1 && f.from == 102 && f.cells == 144);
++    CHECK(found({60, 60, 250, 250, 250, 60, 60}, &f) == 1 && f.length == 3);
++    CHECK(found({20, 250, 120}) == 1);              // between two different screens
++    CHECK(found({200, 200, 10, 200}, &f) == 1 && !f.light);
++    CHECK(found({60, 1250, 60}, &f) == 1 && f.cells == 72);   // half of the screen
++    CHECK(found({60, 60, 250, 250, 250, 250}) == 0);          // a change that stays
++    CHECK(found({60, 90, 120, 150, 180, 210, 240}) == 0);     // a fade
++    CHECK(found({60, 100, 60, 100, 60}) == 0);                // a flicker too faint to be one
++    std::vector<int> slow(40, 250);
++    slow.insert(slow.begin(), 60), slow.push_back(60);
++    CHECK(found(slow) == 0);                                  // a white page shown for a while
++    CHECK(found({60, 250, 60, 250, 60}) == 2);
++
++    if (argc < 2) return printf("usage: robot_test <folder>\n"), 2;
++    std::filesystem::current_path(argv[1]);
++    std::filesystem::remove("robot.jsonl");
++    setenv("RECOMP_ROBOT", "robot.jsonl", 1);
++    setenv("RECOMP_LIVE", "/dev/null", 1);
++    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
++    if (!SDL_Init(SDL_INIT_VIDEO)) return printf("SDL: %s\n", SDL_GetError()), 2;
++    SDL_Window *w = nullptr;
++    SDL_Renderer *r = nullptr;
++    if (!SDL_CreateWindowAndRenderer("t", 1280, 720, 0, &w, &r)) return printf("SDL: %s\n", SDL_GetError()), 2;
++    menu::init(w, r);
++    lang::test_only("fr");
++    auto step = [&] {
++        menu::update();
++        SDL_RenderClear(r);
++        menu::draw();
++        robot::present(r, 1);
++        SDL_RenderPresent(r);
++    };
++    step();
++    robot::ask("LIST");
++    step();
++    std::string out = read("robot.jsonl");
++    CHECK(out.find("\"ev\": \"list_end\"") != std::string::npos);
++    CHECK(out.find("\"page\": \"Picture\"") != std::string::npos);
++    CHECK(out.find("\"label\": \"Volume\"") != std::string::npos);
++    CHECK(out.find("\"label\": \"Show frame rate\"") != std::string::npos);
++    CHECK(!menu::is_open());  // (the list leaves the menu as it was)
++
++    // the frame rate counter switched on with the keys, as a player would
++    press(SDL_SCANCODE_ESCAPE);
++    step();
++    CHECK(menu::is_open());
++    robot::ask("SEE start");
++    step();
++    out = read("robot.jsonl");
++    CHECK(out.rfind("\"tag\": \"start\", \"open\": true") != std::string::npos && out.rfind("\"page\": \"Menu\"") != std::string::npos);
++    CHECK(out.find("\"language\": \"fr\"") != std::string::npos && out.find("\"shown\": \"Reprendre\"") != std::string::npos);
++    press(SDL_SCANCODE_ESCAPE);
++    CHECK(!menu::is_open());
++    CHECK(robot::instead("folder", "a \"b\"\n") && read("robot.jsonl").find("\"detail\": \"a \\\"b\\\"\\n\"") != std::string::npos);
++    printf("%d checks, %d failed\n", checks, fails);
++    return fails != 0;
++}

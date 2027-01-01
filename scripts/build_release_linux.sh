@@ -336,9 +336,11 @@ echo "audit: clean (programs and libraries over the size limit: $(printf '%s\n' 
 
 # --- the .tar.gz (the same files, unpacked anywhere: ./FuseportBuilder) and the AppImage ------------------------------------
 # (named like the Windows zip, with the system: fuseport-v<version>-x64-linux; builder.py's updater looks for them)
-TGZ="fuseport-v$VERSION-x64-linux.tar.gz"
+# (the test robot has to have passed this source: scripts/robot_gate.sh)
+TESTED=$("$HERE/scripts/robot_gate.sh" "$W")
+TGZ="fuseport-v$VERSION-x64-linux$TESTED.tar.gz"
 (cd "$B" && rm -f "$TGZ" && tar --owner=0 --group=0 --numeric-owner -czf "$TGZ" "fuseport-$VERSION-linux")
 echo "release: $B/$TGZ"
-if "$HERE/scripts/pack_appimage.sh" "$OUT" "$B/fuseport-v$VERSION-x64-linux.AppImage"; then :; else
+if "$HERE/scripts/pack_appimage.sh" "$OUT" "$B/fuseport-v$VERSION-x64-linux$TESTED.AppImage"; then :; else
   r=$?; [ $r = 3 ] || exit $r   # (3: no appimagetool here; the AppDir and the .tar.gz are made)
 fi
