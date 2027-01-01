@@ -1,6 +1,7 @@
 """One configuration, from the title to the last page: every row of the menu is reached with real presses, used, and its
 result read back from the game."""
 import glob
+import importlib
 import json
 import os
 import re
@@ -167,13 +168,14 @@ class Walk:
             code = {'English': 'en', 'French': 'fr', 'German': 'de', 'Italian': 'it', 'Spanish': 'es'}[self.language]
             got = self.s.see()['language']
             self.record(item_id('effect', 'Game', 'Language'), PASS if got == code else FAIL, 'the menu is in "%s" (%s wanted)' % (got, code))
-        for part in (self.inventory, self.pages, self.rows, self.cheats, self.gifts, self.kept, self.actions, self.game_pages, self.texts):
-            if self.only and part.__name__ not in self.only:
+        own = (self.inventory, self.pages, self.rows, self.cheats, self.gifts, self.kept, self.actions, self.game_pages, self.texts)
+        for name, part in [(p.__name__, lambda w, p=p: p()) for p in own] + EXTRA_PARTS:
+            if self.only and name not in self.only:
                 continue
             try:
-                part()
+                part(self)
             except Stopped as e:
-                self.stopped(part.__name__, e)
+                self.stopped(name, e)
         self.finish()
 
     def stopped(self, doing, e):
@@ -723,3 +725,12 @@ ACTIONS = {
     ('Advanced', 'Copy info for a report'): report_text,
 }
 LAST = (restarts, deletes_save, quits)
+
+# Further parts, each in a file of its own (part_<name>.py): PARTS = [(name, function of the walk)] run after the ones
+# above, and ACTIONS, EFFECTS, LOOKS as here, for the rows of their pages.
+EXTRA_PARTS = []
+for _f in sorted(glob.glob(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'part_*.py'))):
+    _m = importlib.import_module(os.path.basename(_f)[:-3])
+    EXTRA_PARTS += getattr(_m, 'PARTS', [])
+    for _t, _n in ((ACTIONS, 'ACTIONS'), (EFFECTS, 'EFFECTS'), (LOOKS, 'LOOKS')):
+        _t.update(getattr(_m, _n, {}))
